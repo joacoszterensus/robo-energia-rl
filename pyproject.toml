@@ -1,3 +1,9 @@
+[project]
+name = "robo-energia"
+version = "0.1.0"
+description = "TPF I404: inspecciones por robo de energía con RL offline (IQL)"
+requires-python = ">=3.11"
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]

@@ -1,4 +1,4 @@
-"""Crea labels, milestones e issues en GitHub a partir de issues.json.
+"""Crea o sincroniza labels, milestones e issues en GitHub a partir de scripts/issues.json.
 
 Uso:
     python scripts/crear_issues.py --repo joacoszterensus/robo-energia-rl --dry-run
@@ -6,6 +6,8 @@ Uso:
 
 Requiere: gh CLI logueado con permiso `repo`.
 Es idempotente: no duplica labels, milestones ni issues con el mismo título.
+Si un issue ya existe y su cuerpo en el JSON cambió, actualiza el cuerpo en GitHub
+(el JSON es la fuente de verdad del texto; los comentarios y checks en GitHub no se tocan).
 Los issues se crean en el orden del JSON, así que en un repo nuevo quedan numerados 1..N.
 """
 
@@ -37,7 +39,7 @@ def gh_json(*args: str) -> list | dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", required=True, help="dueño/nombre del repo")
-    parser.add_argument("--archivo", default=str(RAIZ / "issues.json"))
+    parser.add_argument("--archivo", default=str(RAIZ / "scripts" / "issues.json"))
     parser.add_argument("--dry-run", action="store_true", help="solo muestra qué haría")
     args = parser.parse_args()
 
@@ -55,7 +57,7 @@ def main() -> None:
             sys.exit(f"Issue {i} usa milestone inexistente: {issue['milestone']}")
 
     # Labels
-    existentes = set() if seco else {
+    existentes = {
         l["name"] for l in gh_json("label", "list", "--repo", repo, "--limit", "200", "--json", "name")
     }
     for label in datos["labels"]:
@@ -66,7 +68,7 @@ def main() -> None:
                "--color", label["color"], "--description", label["description"])
 
     # Milestones
-    existentes_m = set() if seco else {
+    existentes_m = {
         m["title"] for m in gh_json("api", f"repos/{repo}/milestones?state=all&per_page=100")
     }
     for m in datos["milestones"]:
@@ -81,13 +83,20 @@ def main() -> None:
                "-f", f"due_on={m['due_on']}T23:59:00Z")
 
     # Issues
-    existentes_i = set() if seco else {
-        i["title"] for i in gh_json("issue", "list", "--repo", repo, "--state", "all",
-                                    "--limit", "500", "--json", "title")
+    existentes_i = {
+        i["title"]: i for i in gh_json("issue", "list", "--repo", repo, "--state", "all",
+                                       "--limit", "500", "--json", "title,number,body")
     }
     for n, issue in enumerate(datos["issues"], start=1):
-        if issue["title"] in existentes_i:
-            print(f"[issue {n:2d}] ya existe: {issue['title']}")
+        actual = existentes_i.get(issue["title"])
+        if actual is not None:
+            if actual["body"].strip() == issue["body"].strip():
+                print(f"[issue {n:2d}] sin cambios: {issue['title']}")
+            else:
+                print(f"[issue {n:2d}] actualizar cuerpo de #{actual['number']}: {issue['title']}")
+                if not seco:
+                    gh("issue", "edit", str(actual["number"]), "--repo", repo,
+                       "--body-file", "-", entrada=issue["body"])
             continue
         print(f"[issue {n:2d}] crear: {issue['title']}  "
               f"<{issue['milestone']}> {','.join(issue['labels'])}")

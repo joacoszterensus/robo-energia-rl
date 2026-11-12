@@ -59,9 +59,22 @@ src/robo_energia/ código del proyecto
 tests/            tests con pytest
 ```
 
+## Reparto
+
+| Quién | Issues |
+|---|---|
+| Simulador | #4, #5, #6, #7 |
+| IQL / BC / DQN en el juguete | #10, #11, #12, #13 |
+| Datos, clasificador y evaluación | #2, #3, #8, #9, #14 |
+| Joaquin (setup) | #1, con el contrato de interfaces acordado entre los tres el primer día |
+
+Los issues son la fuente de verdad del trabajo; su texto vive en `scripts/issues.json` y se
+sincroniza con `python scripts/crear_issues.py --repo joacoszterensus/robo-energia-rl`.
+
 ## Cómo trabajamos
 
 - Una rama por issue (`feature/<n>-descripcion`), PR chico hacia `main`, revisado por otro.
+  CI corre `pytest` en cada PR.
 - **Toda corrida guarda config, semilla y commit** en `runs/<fecha>_<nombre>/`. Sin eso no
   podemos citarla en el informe.
 - Callejones sin salida, bugs raros y decisiones van a `docs/bitacora.md` el mismo día.
