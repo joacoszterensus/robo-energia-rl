@@ -1,0 +1,75 @@
+# Robo de energía con RL offline
+
+TPF de **I404 Aprendizaje por Refuerzo** (UdeSA, primavera 2026).
+Grupo: Martin Bianchi, Joaquin Szterensus, Matias Lein.
+
+## Problema
+
+Una cooperativa eléctrica tiene que elegir qué casas inspeccionar por robo de energía.
+Solo tiene un historial **sesgado** de inspecciones pasadas, así que aprendemos la política
+**offline**. Implementamos **IQL desde cero en PyTorch** (sin librerías de RL) y lo comparamos
+contra otras políticas en un simulador propio.
+
+## Diseño en una página
+
+| Tema | Decisión |
+|---|---|
+| Pueblo | 2.000 casas, 20 transformadores de 100 casas, 3 inspecciones por semana (7,8 % del pueblo por año) |
+| Paso / año | Un paso = una visita; un año = 156 pasos |
+| Consumos | [ECD-UY](https://www.nature.com/articles/s41597-022-01122-x): sampleamos ~5.000 hogares y agregamos a diario y mensual |
+| Robos con medidor | Las 6 recetas de [TDD2022](https://data.mendeley.com/datasets/c3c7329tjj/3) |
+| Robos sin medidor | 30 % de la energía robada; solo se ven en el balance del transformador (entra − facturado − 7 % de pérdidas técnicas, con ruido, mensual) |
+| Dinámica | 5 % roba al inicio. Al encontrado lo frenamos 26 semanas y vuelve con prob. 0,5. Por cada 3 robos encontrados, 1 vecino del transformador deja de robar 8 semanas (Rincke y Traxler, 2011). Se reponen ladrones para que la cantidad quede estable. Cobro hacia atrás: hasta 12 meses, se cobra la mitad |
+| Historial | 2 años de visitas con el criterio actual (zona + reincidencia + denuncias con ruido) + fracción ε al azar. 50 pueblos de entrenamiento, 10 de test (hogares distintos) |
+| Calibración | El criterio actual acierta entre 13 y 25 de cada 100 visitas |
+| Estado (POMDP) | Por casa: cambio de consumo vs su historia y su zona, meses en cero, balance del transformador, resultados de inspecciones pasadas, si ya fue elegida esta semana |
+| Acción | Elegir las 3 casas de la semana de a una, sin repetir |
+| Descuento | 1 dentro de la semana, 0,98 entre semanas |
+| Red | Deep Sets: Q(s,i) = f(casa i, resumen del pueblo); V(s) = g(resumen); política = softmax sobre casas no elegidas |
+| Recompensa | Económica: cobrado − costo de visita − energía perdida. Simple (para depurar): +1 por robo encontrado, −0,1 por visita vacía |
+
+**Métodos:** IQL, behavioral cloning, DQN offline sin correcciones, clasificador + top-k
+(logística y gradient boosting, variante prob × energía esperada), criterio actual, azar, oráculo.
+
+**Experimentos:** E1 todos los métodos con ε = 5 %. E2 valor estimado vs real (DQN vs IQL).
+E3 τ = 0,5/0,7/0,9 × con/sin efecto vecinos. E4 ε = 0/5/20 % para IQL e imitación.
+Métricas: resultado neto por año, robos cada 100 visitas, semanas hasta encontrar, energía no
+recuperada. 3 semillas.
+
+## Fechas
+
+| Fecha | Hito |
+|---|---|
+| 15/11 | Simulador calibrado |
+| 19/11 | Métodos andando |
+| 22/11 | Corte para extensiones |
+| 24/11 | Experimentos E1–E4 |
+| 29/11 23:59 | Entrega en Campus |
+| ~10/12 | Defensa oral |
+
+## Estructura
+
+```
+configs/          configuraciones YAML de pueblos, métodos y experimentos
+data/             datos crudos y procesados (no se versionan)
+docs/bitacora.md  bitácora para el caso de diagnóstico del informe
+runs/             salidas de corridas (no se versionan)
+scripts/          utilidades (crear issues, descargar datos, correr experimentos)
+src/robo_energia/ código del proyecto
+tests/            tests con pytest
+```
+
+## Cómo trabajamos
+
+- Una rama por issue (`feature/<n>-descripcion`), PR chico hacia `main`, revisado por otro.
+- **Toda corrida guarda config, semilla y commit** en `runs/<fecha>_<nombre>/`. Sin eso no
+  podemos citarla en el informe.
+- Callejones sin salida, bugs raros y decisiones van a `docs/bitacora.md` el mismo día.
+
+## Instalación
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+pytest
+```

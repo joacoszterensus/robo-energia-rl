@@ -1,0 +1,148 @@
+{
+  "labels": [
+    {"name": "infra", "color": "5319e7", "description": "Repo, entorno, registro de corridas"},
+    {"name": "datos", "color": "0e8a16", "description": "ECD-UY, TDD2022, preprocesamiento"},
+    {"name": "simulador", "color": "1d76db", "description": "Pueblo, robos, dinámica, historial"},
+    {"name": "metodos", "color": "d93f0b", "description": "IQL, BC, DQN, clasificadores, baselines"},
+    {"name": "evaluacion", "color": "fbca04", "description": "Métricas y protocolo de evaluación"},
+    {"name": "experimentos", "color": "c2e0c6", "description": "E1–E4"},
+    {"name": "informe", "color": "bfdadc", "description": "Informe, bitácora y defensa"},
+    {"name": "extension", "color": "ededed", "description": "Solo si el mínimo está antes del 22/11"},
+    {"name": "prioridad-alta", "color": "b60205", "description": "Bloquea a otros issues"}
+  ],
+  "milestones": [
+    {"title": "M1 Simulador calibrado", "due_on": "2026-11-15", "description": "Pueblo completo, historial generado y criterio actual calibrado (13–25 aciertos cada 100 visitas)."},
+    {"title": "M2 Métodos andando", "due_on": "2026-11-19", "description": "IQL, BC, DQN offline, clasificadores y baselines entrenan y se evalúan en el pueblo."},
+    {"title": "M3 Corte para extensiones", "due_on": "2026-11-22", "description": "Si el mínimo está listo, se arrancan extensiones; si no, se descartan."},
+    {"title": "M4 Experimentos", "due_on": "2026-11-24", "description": "E1–E4 corridos con 3 semillas, figuras y tablas generadas."},
+    {"title": "M5 Entrega", "due_on": "2026-11-29", "description": "Informe entregado en Campus (29/11 23:59)."}
+  ],
+  "issues": [
+    {
+      "title": "Setup: entorno, tests y registro de corridas",
+      "labels": ["infra", "prioridad-alta"],
+      "milestone": "M1 Simulador calibrado",
+      "body": "## Objetivo\nQue cualquiera del grupo pueda clonar, instalar y correr algo que deje rastro reproducible.\n\n## Tareas\n- [ ] `pip install -r requirements.txt` + `pytest` andan en las tres máquinas\n- [ ] `src/robo_energia/registro.py`: crea `runs/<fecha>_<nombre>/` y guarda `config.yaml`, semilla, hash de commit (y si hay cambios sin commitear), métricas en CSV\n- [ ] Helper de semillas (numpy, torch, random)\n- [ ] Carga de configs YAML desde `configs/`\n\n## Terminado cuando\nUna corrida de prueba deja `runs/.../config.yaml` con commit y semilla, y hay un test que lo verifica.\n\nNecesario para el caso de diagnóstico del informe: sin config, semilla y commit no podemos citar corridas."
+    },
+    {
+      "title": "Datos: descargar ECD-UY, samplear ~5.000 hogares y agregar a diario/mensual",
+      "labels": ["datos", "prioridad-alta"],
+      "milestone": "M1 Simulador calibrado",
+      "body": "## Objetivo\nTener consumos reales livianos para el simulador. ECD-UY es pesado: samplear y agregar **el primer día**.\n\nFuente: https://www.nature.com/articles/s41597-022-01122-x (link de descarga en el paper; CC0). 110.953 hogares de Uruguay, cada 15 min, 23 meses.\n\n## Tareas\n- [ ] `scripts/descargar_ecd_uy.py` (o instrucciones en el README si la descarga es manual)\n- [ ] Samplear ~5.000 hogares con semilla fija; descartar los que tienen demasiados huecos (documentar el umbral)\n- [ ] Agregar a diario y mensual → `data/processed/consumo_diario.parquet` y `consumo_mensual.parquet`\n- [ ] Partir hogares en dos grupos disjuntos: entrenamiento (50 pueblos) y test (10 pueblos)\n- [ ] Notebook o script con estadísticas básicas: consumo medio, estacionalidad, % de meses en cero\n\n## Terminado cuando\nLos parquet procesados pesan poco, se regeneran con un comando y los dos grupos de hogares no se solapan (test)."
+    },
+    {
+      "title": "Recetas de robo con medidor de TDD2022 como funciones",
+      "labels": ["datos", "simulador"],
+      "milestone": "M1 Simulador calibrado",
+      "body": "## Objetivo\nImplementar las 6 recetas de adulteración de TDD2022 como funciones `serie_real -> serie_facturada`.\n\nFuente: https://data.mendeley.com/datasets/c3c7329tjj/3 — **verificar en la página cuáles son exactamente** y anotar la definición de cada una (parámetros y rangos) en el docstring.\n\n## Tareas\n- [ ] Leer la descripción del dataset y anotar las 6 recetas en `docs/bitacora.md`\n- [ ] `src/robo_energia/robos.py` con una función por receta, parámetros sampleables con semilla\n- [ ] Tests: lo facturado nunca supera lo real; cada receta reduce la energía facturada en el rango esperado\n- [ ] Gráfico de ejemplo: un hogar real con las 6 adulteraciones superpuestas\n\n## Terminado cuando\nLas 6 funciones existen, están testeadas y el gráfico está en `docs/`."
+    },
+    {
+      "title": "Pueblo v0: versión mínima del simulador",
+      "labels": ["simulador", "prioridad-alta"],
+      "milestone": "M1 Simulador calibrado",
+      "body": "## Objetivo\nUn simulador mínimo que ya se pueda usar para enchufar métodos. Después se agregan mecanismos de a uno, con tests.\n\n## Alcance v0\n- 2.000 casas en 20 transformadores de 100, consumos de ECD-UY (#2)\n- 5 % de ladrones fijos (sin dinámica), robo con medidor usando las recetas de #3\n- 3 inspecciones por semana elegidas de a una sin repetir; paso = una visita, año = 156 pasos\n- Descuento 1 dentro de la semana y 0,98 entre semanas (el ambiente devuelve el γ de cada paso)\n- Recompensa simple: +1 por robo encontrado, −0,1 por visita vacía\n- API tipo `reset(seed)` / `step(casa)` → `obs, r, gamma, done, info`; `info` con la verdad (quién roba) para el oráculo\n\n## Tareas\n- [ ] `src/robo_energia/pueblo.py`\n- [ ] Tests: no se puede repetir casa en la semana, el año dura 156 pasos, la recompensa coincide con la verdad\n- [ ] Políticas azar y oráculo corriendo un año\n\n## Terminado cuando\nAzar y oráculo corren un año completo y el oráculo saca claramente más que el azar."
+    },
+    {
+      "title": "Robos sin medidor y balance del transformador",
+      "labels": ["simulador"],
+      "milestone": "M1 Simulador calibrado",
+      "body": "## Objetivo\nAgregar los robos que no pasan por el medidor y la única señal que dejan.\n\n## Mecanismo\n- El 30 % de la energía robada se toma sin pasar por el medidor (no aparece en la serie facturada de la casa)\n- Balance mensual por transformador: energía que entra − facturado − 7 % de pérdidas técnicas, con ruido\n- El balance es la única pista de ese robo y entra en el estado y en la recompensa económica (energía perdida)\n\n## Tareas\n- [ ] Extender `pueblo.py` detrás de un flag de config\n- [ ] Tests: sin ladrones el balance ronda 0 (± ruido); con ladrones crece con la energía robada\n- [ ] Elegir y documentar el nivel de ruido (bitácora)\n\n## Terminado cuando\nUn gráfico muestra que el balance separa transformadores con y sin ladrones, pero con ruido."
+    },
+    {
+      "title": "Dinámica: reincidencia, efecto vecinos, reposición y cobro hacia atrás",
+      "labels": ["simulador"],
+      "milestone": "M1 Simulador calibrado",
+      "body": "## Objetivo\nLa parte que el profe pidió pensar bien: qué pasa con el ladrón y con sus vecinos después de una inspección.\n\n## Mecanismo\n- Al encontrado se lo frena 26 semanas; después vuelve a robar con prob. 0,5\n- Por cada 3 robos encontrados en un transformador, 1 vecino del mismo transformador deja de robar 8 semanas (Rincke y Traxler, 2011)\n- Ladrones nuevos y ladrones que dejan, para mantener la cantidad estable (~5 %)\n- Cobro hacia atrás: hasta 12 meses de energía robada, se cobra la mitad\n- Cada mecanismo con un flag de config (E3 necesita apagar el efecto vecinos)\n\n## Tareas\n- [ ] Implementar cada mecanismo por separado, con su test\n- [ ] Test: en una corrida larga la proporción de ladrones se mantiene estable\n- [ ] Test: con efecto vecinos apagado, inspeccionar no cambia a los vecinos\n- [ ] Escribir en la bitácora la justificación de cada número\n\n## Terminado cuando\nLos cuatro mecanismos están, cada uno se apaga por config y tiene test."
+    },
+    {
+      "title": "Historial: criterio actual + ε, 50/10 pueblos y calibración",
+      "labels": ["simulador", "prioridad-alta"],
+      "milestone": "M1 Simulador calibrado",
+      "body": "## Objetivo\nGenerar el dataset offline sesgado del que aprenden todos los métodos.\n\n## Mecanismo\n- Criterio actual: puntaje por zona + reincidencia + denuncias (con ruido); elige las 3 de mayor puntaje\n- Con prob. ε la visita se elige al azar (ε = 0 / 5 / 20 % para E4)\n- 2 años de visitas por pueblo; 50 pueblos de entrenamiento y 10 de test con grupos de hogares distintos (#2)\n- Guardar transiciones `(obs, acción, r_simple, r_económica, gamma, obs', done)` + la probabilidad de la acción del criterio\n\n## Calibración\nAjustar el ruido de las denuncias y el peso de la zona hasta que el criterio actual acierte **entre 13 y 25 de cada 100 visitas**. Dejar el valor final y cómo se llegó en la bitácora.\n\n## Tareas\n- [ ] `src/robo_energia/historial.py` + `scripts/generar_historial.py`\n- [ ] Datasets para ε = 0, 5, 20 %\n- [ ] Tabla de calibración (aciertos cada 100 visitas por pueblo)\n\n## Terminado cuando\nLos datasets se regeneran con un comando y la tasa de acierto queda dentro de 13–25 en los pueblos de entrenamiento."
+    },
+    {
+      "title": "Estado POMDP: observación por casa y resumen del pueblo",
+      "labels": ["simulador", "metodos"],
+      "milestone": "M1 Simulador calibrado",
+      "body": "## Objetivo\nUna sola función de features que usan todos los métodos (clasificador, BC, DQN, IQL), para que la comparación sea justa.\n\n## Features por casa\n- Cambio de consumo vs su propia historia y vs su zona\n- Meses en cero\n- Balance del transformador al que pertenece\n- Resultados de inspecciones pasadas (cuándo, qué se encontró)\n- Si ya fue elegida esta semana\n- Contexto de la semana: cuántas visitas quedan\n\n## Tareas\n- [ ] `src/robo_energia/estado.py` → tensor `[n_casas, n_features]` + máscara de disponibles\n- [ ] Normalización calculada solo con datos de entrenamiento\n- [ ] Test: ninguna feature usa información de la verdad (quién roba) que no esté en el historial\n\n## Terminado cuando\nLa misma función alimenta al clasificador y a las redes, y el test de no-leakage pasa."
+    },
+    {
+      "title": "Clasificador + heurística top-k (logística y gradient boosting)",
+      "labels": ["metodos"],
+      "milestone": "M2 Métodos andando",
+      "body": "## Objetivo\nEl baseline obvio que pidió el profe: problema supervisado + ir siempre a las casas con mayor probabilidad.\n\n## Tareas\n- [ ] Dataset supervisado a partir de las visitas del historial (solo casas inspeccionadas tienen etiqueta: anotar el sesgo de selección)\n- [ ] Regresión logística y gradient boosting (scikit-learn) sobre las features de #8\n- [ ] Política top-k: elegir las 3 de mayor probabilidad\n- [ ] Variante prob × energía esperada recuperada\n- [ ] Métricas de clasificación (AUC, precisión en el top-k) en pueblos de test\n\n## Terminado cuando\nLas dos variantes corren como políticas en el simulador y se evalúan con #14."
+    },
+    {
+      "title": "Ambiente de juguete de 50 casas para validar IQL",
+      "labels": ["metodos", "prioridad-alta"],
+      "milestone": "M2 Métodos andando",
+      "body": "## Objetivo\nDepurar IQL sin referencia externa: un ambiente donde la mejor política es obvia. Se puede hacer en paralelo al simulador.\n\n## Diseño\n- 50 casas, misma API que el pueblo (`reset`/`step`, máscara, γ por paso)\n- Recompensa simple (+1 / −0,1)\n- Una feature muy informativa (p. ej. \"meses en cero\" correlaciona fuerte con robar) para que la política óptima sea conocida\n- Dataset offline con política de comportamiento sesgada + ε al azar\n\n## Tareas\n- [ ] `src/robo_energia/juguete.py` + generador de dataset\n- [ ] Política óptima analítica u oráculo para comparar\n\n## Terminado cuando\nBC y el oráculo dan los valores esperados en el juguete, así sirve de banco de pruebas para #12 y #13."
+    },
+    {
+      "title": "Red estilo Deep Sets: Q(s,i), V(s) y política",
+      "labels": ["metodos"],
+      "milestone": "M2 Métodos andando",
+      "body": "## Objetivo\nUna arquitectura que funcione con cualquier número de casas y sea invariante al orden.\n\n## Diseño\n- Resumen del pueblo: φ por casa → pooling (media y máximo) → ρ\n- Q(s, i) = f(casa i, resumen)\n- V(s) = g(resumen)\n- Política = softmax de puntajes sobre casas **no elegidas** (máscara → −inf)\n\n## Tareas\n- [ ] `src/robo_energia/redes.py` en PyTorch\n- [ ] Tests: permutar las casas permuta las salidas; casas enmascaradas tienen prob. 0; funciona con 50 y con 2.000 casas\n\n## Terminado cuando\nLos tests de invarianza y máscara pasan y la red entra en memoria con 2.000 casas y batch razonable."
+    },
+    {
+      "title": "IQL desde cero en PyTorch",
+      "labels": ["metodos", "prioridad-alta"],
+      "milestone": "M2 Métodos andando",
+      "body": "## Objetivo\nImplementar Implicit Q-Learning (Kostrikov et al., 2021) sin librerías de RL.\n\n## Piezas\n- V con regresión expectil sobre Q objetivo (τ configurable: 0,5 / 0,7 / 0,9 para E3)\n- Q con TD usando V(s') y el γ de cada paso (1 dentro de la semana, 0,98 entre semanas)\n- Red objetivo con actualización suave\n- Extracción de política por advantage-weighted regression (β, recorte de pesos)\n- Logueo: pérdidas, Q medio, advantage, normas de gradiente\n\n## Tareas\n- [ ] `src/robo_energia/metodos/iql.py`\n- [ ] Validar primero en el juguete (#10) con recompensa simple: debe acercarse al oráculo\n- [ ] Con τ = 0,5, V debe aproximar la esperanza (sanity check)\n- [ ] Todo problema de depuración va a la bitácora (candidato al caso de diagnóstico)\n\n## Terminado cuando\nEn el juguete IQL supera a BC y se acerca al oráculo, con 3 semillas."
+    },
+    {
+      "title": "Behavioral cloning y DQN offline sin correcciones",
+      "labels": ["metodos"],
+      "milestone": "M2 Métodos andando",
+      "body": "## Objetivo\nLos dos extremos contra los que se compara IQL: imitar el historial y hacer Q-learning ingenuo offline.\n\n## Tareas\n- [ ] BC: misma red de #11, máxima verosimilitud de las acciones del historial\n- [ ] DQN offline: misma red, objetivo max sobre casas disponibles, sin correcciones de distribución\n- [ ] Loguear Q estimado durante el entrenamiento (lo usa E2 para mostrar sobreestimación)\n- [ ] Validar ambos en el juguete (#10)\n\n## Terminado cuando\nAmbos entrenan en el juguete y en el pueblo; en el juguete BC ≈ política de comportamiento."
+    },
+    {
+      "title": "Evaluación: métricas, baselines y protocolo común",
+      "labels": ["evaluacion", "prioridad-alta"],
+      "milestone": "M2 Métodos andando",
+      "body": "## Objetivo\nUna sola función que evalúa cualquier política en los 10 pueblos de test, igual para todos.\n\n## Métricas\n- Resultado neto por año (recompensa económica)\n- Robos encontrados cada 100 visitas\n- Semanas hasta encontrar a un ladrón\n- Energía no recuperada\n- Media e intervalo sobre 3 semillas\n\n## Baselines\n- [ ] Criterio actual\n- [ ] Azar\n- [ ] Oráculo (conoce la verdad)\n\n## Tareas\n- [ ] `src/robo_energia/evaluacion.py` + `scripts/evaluar.py`\n- [ ] Interfaz común de política: `elegir(obs, mascara) -> casa`\n- [ ] Resultados guardados con el registro de #1\n\n## Terminado cuando\nLos tres baselines se evalúan en test y el orden oráculo > criterio actual > azar se cumple."
+    },
+    {
+      "title": "Entrenar todos los métodos en el pueblo completo",
+      "labels": ["metodos", "experimentos"],
+      "milestone": "M3 Corte para extensiones",
+      "body": "## Objetivo\nPasar de \"anda en el juguete\" a \"anda en el pueblo\" con el historial de 50 pueblos.\n\n## Tareas\n- [ ] Configs por método en `configs/`\n- [ ] Pasar de recompensa simple a económica una vez que la simple funciona\n- [ ] Ajuste mínimo de hiperparámetros (documentado; nada de tunear en test)\n- [ ] Revisar tiempos: si 2.000 casas es lento, medir y anotar\n\n## Terminado cuando\nIQL, BC, DQN, clasificadores y baselines tienen una corrida cada uno en el pueblo, evaluada con #14. Si esto está antes del 22/11 se habilitan extensiones (#20)."
+    },
+    {
+      "title": "E1: todos los métodos con ε = 5 %",
+      "labels": ["experimentos"],
+      "milestone": "M4 Experimentos",
+      "body": "## Pregunta\n¿Cuánto mejora cada método sobre el criterio actual y sobre el clasificador + top-k?\n\n## Diseño\n- Dataset con ε = 5 %\n- IQL, BC, DQN offline, logística top-k, GB top-k, prob × energía, criterio actual, azar, oráculo\n- 3 semillas, 10 pueblos de test, todas las métricas de #14\n\n## Entregables\n- [ ] Tabla principal del informe\n- [ ] Gráfico de resultado neto acumulado por semana\n- [ ] Análisis de comportamientos aprendidos: qué casas elige IQL vs el clasificador (features, transformadores, reinspecciones)"
+    },
+    {
+      "title": "E2: valor estimado vs real (DQN vs IQL)",
+      "labels": ["experimentos"],
+      "milestone": "M4 Experimentos",
+      "body": "## Pregunta\n¿DQN offline sobreestima el valor por elegir casas fuera de la distribución del historial, e IQL no?\n\n## Diseño\n- Q/V estimado al inicio de la evaluación vs retorno descontado real en el simulador\n- Curva a lo largo del entrenamiento para ambos métodos\n- 3 semillas\n\n## Entregables\n- [ ] Gráfico estimado vs real por método\n- [ ] Si hay algo raro en las curvas, candidato al caso de diagnóstico (bitácora)"
+    },
+    {
+      "title": "E3: τ = 0,5/0,7/0,9 × con/sin efecto vecinos",
+      "labels": ["experimentos"],
+      "milestone": "M4 Experimentos",
+      "body": "## Pregunta\n¿Cuándo y por qué IQL le gana (o empata) al clasificador? La hipótesis es que la ventaja viene de los efectos de largo plazo (vecinos, reincidencia), que un clasificador miope no ve.\n\n## Diseño\n- IQL con τ ∈ {0,5; 0,7; 0,9}\n- Simulador con y sin efecto vecinos (flag de #6), historial regenerado para cada caso\n- Clasificador top-k como referencia en ambos\n- 3 semillas\n\n## Entregables\n- [ ] Tabla 3×2 + referencia del clasificador\n- [ ] Párrafo explicando el resultado, sea cual sea"
+    },
+    {
+      "title": "E4: ε = 0/5/20 % para IQL e imitación",
+      "labels": ["experimentos"],
+      "milestone": "M4 Experimentos",
+      "body": "## Pregunta\n¿Cómo depende cada método de cuánta exploración al azar tiene el historial?\n\n## Diseño\n- Datasets con ε ∈ {0, 5, 20 %} (#7)\n- IQL y BC (y clasificador como referencia)\n- 3 semillas\n\n## Entregables\n- [ ] Gráfico resultado neto vs ε por método\n- [ ] Discusión: con ε = 0 no hay cobertura fuera del criterio actual; ¿IQL sigue mejorando?"
+    },
+    {
+      "title": "Extensiones (solo si el mínimo está antes del 22/11)",
+      "labels": ["extension"],
+      "milestone": "M3 Corte para extensiones",
+      "body": "## Regla\nNo se toca nada de esto si #15 no está cerrado el 22/11. Elegir **una o dos**, no todas.\n\n## Candidatas\n- [ ] CQL como otro método offline\n- [ ] PPO entrenado online en el simulador (cota de lo que se puede con interacción)\n- [ ] Recompensa simple vs económica como experimento\n- [ ] FQE para evaluación off-policy (comparar con el valor real del simulador)\n- [ ] Probar con datos reales de robo (SGCC) o consumos de Londres (LCL)\n- [ ] Escalar a 10.000 casas\n\n## Terminado cuando\nLas elegidas tienen resultados con 3 semillas o se documenta en la bitácora por qué se abandonaron."
+    },
+    {
+      "title": "Informe (≤ 10 páginas), caso de diagnóstico y defensa",
+      "labels": ["informe"],
+      "milestone": "M5 Entrega",
+      "body": "## Estructura obligatoria (máximo 10 páginas)\n- [ ] Objetivos\n- [ ] Introducción, incluido el ambiente (simulador, supuestos y de dónde sale cada número)\n- [ ] Desarrollo cronológico, con callejones sin salida (sale de `docs/bitacora.md`)\n- [ ] Resultados E1–E4\n- [ ] Análisis de los comportamientos aprendidos por la política\n- [ ] Conclusiones\n\n## Caso de estudio de diagnóstico (~1 página)\n- [ ] Síntoma con curva concreta\n- [ ] ≥ 2 hipótesis\n- [ ] Experimento discriminante\n- [ ] Evidencia con referencia a corridas y commits\n- [ ] Lección\n\n## Fuera del límite de páginas\n- [ ] Declaración de uso de IA: herramienta, versión, para qué\n\n## Fechas\n- Entrega: 29/11 23:59 en Campus\n- Defensa oral: ~10/12 (preparar slides y repartir partes)"
+    }
+  ]
+}

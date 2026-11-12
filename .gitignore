@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Datos y corridas (pesados; se regeneran con scripts)
+data/raw/
+data/processed/
+runs/
+*.parquet
+*.pt
+*.ckpt
+
+# Entorno
+.env
+.DS_Store
+.vscode/
+.idea/
