@@ -1,0 +1,108 @@
+import pytest
+import torch
+
+from robo_energia.redes import RedPolitica, RedQ, RedV
+
+
+def test_permutar_casas_preserva_v_y_permuta_q_y_politica():
+    torch.manual_seed(12)
+    casas = torch.randn(3, 50, 8)
+    visitas = torch.tensor([1, 2, 3])
+    mascara = torch.rand(3, 50) > 0.25
+    permutacion = torch.randperm(50)
+    casas_permutadas = casas[:, permutacion]
+    mascara_permutada = mascara[:, permutacion]
+
+    q, v, politica = RedQ(8), RedV(8), RedPolitica(8)
+    torch.testing.assert_close(
+        q(casas_permutadas, visitas[:, None]), q(casas, visitas)[:, permutacion]
+    )
+    torch.testing.assert_close(v(casas_permutadas, visitas[:, None]), v(casas, visitas))
+    torch.testing.assert_close(
+        politica(casas_permutadas, visitas[:, None], mascara_permutada),
+        politica(casas, visitas, mascara)[:, permutacion],
+    )
+
+
+def test_politica_normaliza_solo_sobre_casas_elegibles():
+    torch.manual_seed(25)
+    casas = torch.randn(2, 50, 8)
+    visitas = torch.tensor([1, 2])
+    mascara = torch.zeros(2, 50, dtype=torch.bool)
+    mascara[0, 4] = True
+    mascara[1, 9:15] = True
+    politica = RedPolitica(8)
+
+    logits = politica.logits(casas, visitas, mascara)
+    probabilidades = politica(casas, visitas, mascara)
+
+    assert torch.isneginf(logits[~mascara]).all()
+    assert torch.isfinite(logits[mascara]).all()
+    assert torch.count_nonzero(probabilidades[~mascara]) == 0
+    assert probabilidades[0, 4] == 1
+    assert (probabilidades[mascara] > 0).all()
+    torch.testing.assert_close(probabilidades.sum(dim=1), torch.ones(2))
+    torch.testing.assert_close(probabilidades, logits.softmax(dim=1))
+
+
+def test_politica_rechaza_fila_sin_acciones_validas():
+    casas = torch.zeros(2, 50, 8)
+    visitas = torch.tensor([1, 0])
+    mascara = torch.ones(2, 50, dtype=torch.bool)
+    mascara[1] = False
+    politica = RedPolitica(8)
+
+    with pytest.raises(ValueError, match="al menos una acción válida"):
+        politica(casas, visitas, mascara)
+    with pytest.raises(ValueError, match="al menos una acción válida"):
+        politica.logits(casas, visitas, mascara)
+
+
+def test_visitas_y_casas_no_elegibles_aportan_al_contexto():
+    torch.manual_seed(36)
+    casas = torch.randn(1, 50, 8)
+    casas_modificadas = casas.clone()
+    casas_modificadas[:, 0] += 10.0
+    visitas = torch.tensor([1])
+    mascara = torch.ones(1, 50, dtype=torch.bool)
+    mascara[:, 0] = False
+    q, v, politica = RedQ(8), RedV(8), RedPolitica(8)
+    assert not torch.allclose(
+        politica.logits(casas_modificadas, visitas, mascara)[mascara],
+        politica.logits(casas, visitas, mascara)[mascara],
+    )
+    assert not torch.allclose(q(casas, visitas), q(casas, visitas + 1))
+    assert not torch.allclose(v(casas, visitas), v(casas, visitas + 1))
+    assert not torch.allclose(
+        politica.logits(casas, visitas, mascara)[mascara],
+        politica.logits(casas, visitas + 1, mascara)[mascara],
+    )
+
+
+def test_forward_y_backward_en_cpu_con_2000_casas():
+    torch.manual_seed(47)
+    casas = torch.randn(16, 2000, 8, device="cpu")
+    visitas = torch.randint(1, 4, (16,), device="cpu")
+    mascara = torch.ones(16, 2000, dtype=torch.bool, device="cpu")
+    mascara[:, -2:] = False
+    q, v, politica = RedQ(8).cpu(), RedV(8).cpu(), RedPolitica(8).cpu()
+
+    valores_q = q(casas, visitas)
+    valores_v = v(casas, visitas)
+    probabilidades = politica(casas, visitas, mascara)
+
+    assert valores_q.shape == probabilidades.shape == (16, 2000)
+    assert valores_v.shape == (16,)
+    for salida in (valores_q, valores_v, probabilidades):
+        assert torch.isfinite(salida).all()
+
+    perdida = (
+        valores_q.square().mean()
+        + valores_v.square().mean()
+        - probabilidades[:, 0].log().mean()
+    )
+    perdida.backward()
+    for red in (q, v, politica):
+        for parametro in red.parameters():
+            assert parametro.grad is not None
+            assert torch.isfinite(parametro.grad).all()

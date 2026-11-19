@@ -1,0 +1,125 @@
+"""Redes Deep Sets para las inspecciones, con parámetros independientes por instancia."""
+
+import torch
+from torch import Tensor, nn
+
+
+def _mlp(n_entradas: int, dim_oculta: int, n_salidas: int) -> nn.Sequential:
+    return nn.Sequential(
+        nn.Linear(n_entradas, dim_oculta),
+        nn.ReLU(),
+        nn.Linear(dim_oculta, n_salidas),
+    )
+
+
+class _ResumenPueblo(nn.Module):
+    def __init__(self, n_features: int, dim_oculta: int) -> None:
+        super().__init__()
+        self.n_features = n_features
+        self.phi = _mlp(n_features, dim_oculta, dim_oculta)
+        self.rho = _mlp(2 * dim_oculta, dim_oculta, dim_oculta)
+
+    def forward(
+        self, casas: Tensor, visitas_restantes: Tensor
+    ) -> tuple[Tensor, Tensor]:
+        if casas.ndim != 3 or casas.shape[2] != self.n_features:
+            raise ValueError(f"casas debe tener shape [B, N, {self.n_features}]")
+        if casas.shape[1] == 0:
+            raise ValueError("cada pueblo debe tener al menos una casa")
+        if visitas_restantes.shape not in ((casas.shape[0],), (casas.shape[0], 1)):
+            raise ValueError("visitas_restantes debe tener shape [B] o [B, 1]")
+
+        por_casa = self.phi(casas)
+        pooling = torch.cat((por_casa.mean(dim=1), por_casa.amax(dim=1)), dim=-1)
+        resumen = self.rho(pooling)
+        visitas = visitas_restantes.to(resumen).reshape(casas.shape[0], 1)
+        return por_casa, torch.cat((resumen, visitas), dim=-1)
+
+
+class _PuntajesPorCasa(nn.Module):
+    def __init__(self, n_features: int, dim_oculta: int = 64) -> None:
+        super().__init__()
+        self.resumen = _ResumenPueblo(n_features, dim_oculta)
+        self.cabeza = _mlp(2 * dim_oculta + 1, dim_oculta, 1)
+
+    def forward(self, casas: Tensor, visitas_restantes: Tensor) -> Tensor:
+        por_casa, contexto = self.resumen(casas, visitas_restantes)
+        contexto_por_casa = contexto.unsqueeze(1).expand(-1, casas.shape[1], -1)
+        entrada = torch.cat((por_casa, contexto_por_casa), dim=-1)
+        return self.cabeza(entrada).squeeze(-1)
+
+
+class RedQ(_PuntajesPorCasa):
+    """Valores Q(s, i) por casa con salida de shape [B, N].
+
+    `casas` tiene shape [B, N, F] con F = n_features y N casas reales
+    por pueblo. N puede variar entre llamadas. `visitas_restantes` tiene
+    shape [B] o [B, 1]. Aplicá la máscara de acciones a la salida
+    cuando busques una acción válida.
+
+    Con 8 features por casa, `RedQ(8)(casas, visitas)` devuelve los
+    valores de Q.
+    """
+
+
+class RedV(nn.Module):
+    """Valor V(s) por pueblo con salida de shape [B].
+
+    `casas` tiene shape [B, N, F] con F = n_features y N casas reales
+    por pueblo. N puede variar entre llamadas. `visitas_restantes` tiene
+    shape [B] o [B, 1].
+
+    Con 8 features por casa, `RedV(8)(casas, visitas)` devuelve los
+    valores de V.
+    """
+
+    def __init__(self, n_features: int, dim_oculta: int = 64) -> None:
+        super().__init__()
+        self.resumen = _ResumenPueblo(n_features, dim_oculta)
+        self.cabeza = _mlp(dim_oculta + 1, dim_oculta, 1)
+
+    def forward(self, casas: Tensor, visitas_restantes: Tensor) -> Tensor:
+        _, contexto = self.resumen(casas, visitas_restantes)
+        return self.cabeza(contexto).squeeze(-1)
+
+
+class RedPolitica(nn.Module):
+    """Distribución de acciones por pueblo con salida de shape [B, N].
+
+    `casas` tiene shape [B, N, F] con F = n_features y N casas reales
+    por pueblo. `visitas_restantes` tiene shape [B] o [B, 1]. La máscara
+    booleana [B, N] vale True para las casas elegibles. Todas las casas
+    aportan al resumen del pueblo.
+
+    Con 8 features por casa, `RedPolitica(8)(casas, visitas, mascara)`
+    devuelve probabilidades.
+    Para entrenar con entropía cruzada usá `politica.logits(casas, visitas, mascara)`.
+    """
+
+    def __init__(self, n_features: int, dim_oculta: int = 64) -> None:
+        super().__init__()
+        self.red_puntajes = _PuntajesPorCasa(n_features, dim_oculta)
+
+    def logits(
+        self, casas: Tensor, visitas_restantes: Tensor, mascara: Tensor
+    ) -> Tensor:
+        """Devuelve puntajes con -inf en las casas excluidas.
+
+        Cada pueblo debe tener al menos una acción válida. Filtrá las
+        filas terminales con máscara vacía antes de llamar a la política.
+        """
+        if mascara.dtype != torch.bool:
+            raise TypeError("mascara debe ser un tensor booleano")
+        if mascara.shape != casas.shape[:2]:
+            raise ValueError("mascara debe tener shape [B, N]")
+        if not mascara.any(dim=-1).all():
+            raise ValueError("cada pueblo debe tener al menos una acción válida")
+
+        puntajes = self.red_puntajes(casas, visitas_restantes)
+        return puntajes.masked_fill(~mascara, -torch.inf)
+
+    def forward(
+        self, casas: Tensor, visitas_restantes: Tensor, mascara: Tensor
+    ) -> Tensor:
+        """Devuelve probabilidades con cero exacto en las casas excluidas."""
+        return self.logits(casas, visitas_restantes, mascara).softmax(dim=-1)

@@ -61,3 +61,16 @@ control se hicieron con el código `31f24c1` y el árbol limpio.
 [Resultados por semilla](../outputs/results/pueblo_v0.csv).
 El simulador, las pruebas y el notebook se desarrollaron con asistencia de Codex
 y un subagente GPT-6.2 Sol (xhigh).
+
+### 2026-11-19 — Qué casas entran en el resumen de Deep Sets (#11)
+
+Una casa ya visitada sigue aportando información sobre su transformador.
+`RedQ`, `RedV` y `RedPolitica` resumen todas las casas por media y máximo
+y reciben las visitas restantes de la semana. La máscara se aplica al elegir
+la próxima casa. Al terminar el año, el ambiente devuelve una máscara vacía y
+el indicador de fin permite al método cortar el cálculo del retorno.
+
+Las pruebas verifican que reordenar las casas conserva V y reordena Q y las
+probabilidades de la misma manera. También calculan gradientes en CPU para
+16 pueblos de 2.000 casas. La implementación y las pruebas se desarrollaron
+con asistencia de Codex y un subagente GPT-6.2 Sol (xhigh).
