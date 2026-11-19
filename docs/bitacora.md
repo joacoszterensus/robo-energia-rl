@@ -103,3 +103,38 @@ visita es un supuesto del simulador v0. [Tabla por semilla](../outputs/results/p
 
 Se usó Codex con dos subagentes GPT-6.2 Sol (xhigh) para implementar y probar
 las señales semanales, la regla y el conteo de domicilios distintos.
+
+### 2026-11-19 — Cómo medir el robo sin medidor (#5)
+
+Tomamos el 30 % como fracción de los kWh robados por cada infractor (opción A
+de la issue). Sea C el consumo habitual que pasaría por el medidor. Con la
+configuración de este experimento, el robo total S equivale al 35 % de C en
+una casa infractora. El 70 % de S reduce la factura por adulteración y el otro
+30 % se consume como carga adicional fuera del medidor. Así el segundo componente
+aparece por primera vez al comparar lo que entra al transformador con lo facturado.
+
+Usamos el 7 % de la energía entrante como pérdida técnica. Sumamos al balance un
+error de media cero con desvío igual al 1 % de esa entrada. Elegimos ese nivel
+como supuesto de simulación, del mismo orden que el faltante esperado en una
+zona con pocos robos. Conservamos los balances negativos que pueden aparecer
+por error de medición. La política recibe el último balance mensual cerrado
+y una marca que indica si ya hay una lectura disponible.
+
+Para el control mantuvimos 2.000 casas y las semillas 0, 1 y 2. Las agrupamos
+en 100 transformadores de 20 casas para tener suficientes zonas con y sin
+infractores dentro del mismo pueblo. A la prevalencia del 5 %, una zona de
+100 casas casi siempre contiene algún infractor. Comparamos las distribuciones
+de los doce balances mensuales de cada transformador. Esperamos una mediana
+mayor en las zonas con robo en cada semilla y solapamiento entre ambos grupos.
+Los meses de un mismo transformador comparten casas y se interpretan en conjunto.
+
+Con el código `78aface` y el árbol limpio, la mediana fue de −0,5 kWh en las
+108 zonas sin robo y de 137,0 kWh en las 192 zonas con robo (doce lecturas por
+zona). El orden se mantuvo en cada semilla. Hay lecturas de ambos grupos en el
+mismo rango, por lo que una inspección sigue siendo necesaria para identificar
+una casa. El balance que corresponde a cada mes queda disponible una vez en
+`info["balances_cerrados_kwh"]` para contabilizar la energía perdida en la
+recompensa económica de #6. [Gráfico](../outputs/figures/balance_transformador.png).
+
+Usamos Codex y subagentes GPT-6.2 Sol (xhigh) para implementar el mecanismo,
+escribir pruebas y construir el diagnóstico.

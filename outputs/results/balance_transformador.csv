@@ -1,0 +1,7 @@
+semilla,grupo,transformadores,mediciones,mediana_kwh,p10_kwh,p90_kwh
+0,Con infractores,63,756,137.141598,23.534889,315.479082
+0,Sin infractores,37,444,6.945146,-70.918630,83.345385
+1,Con infractores,65,780,131.716138,17.635304,287.425388
+1,Sin infractores,35,420,-2.617414,-78.057227,78.805383
+2,Con infractores,64,768,139.783350,32.118866,308.358365
+2,Sin infractores,36,432,-8.479091,-80.568911,81.272368

@@ -18,7 +18,7 @@ contra otras políticas en un simulador propio.
 | Paso / año | Un paso = una visita; un año = 156 pasos |
 | Consumos | [ECD-UY](https://www.nature.com/articles/s41597-022-01122-x): sampleamos ~5.000 hogares y agregamos a diario y mensual |
 | Robos con medidor | Las 6 recetas de [TDD2022](https://data.mendeley.com/datasets/c3c7329tjj/3) |
-| Robos sin medidor | 30 % de la energía robada; solo se ven en el balance del transformador (entra − facturado − 7 % de pérdidas técnicas, con ruido, mensual) |
+| Robos sin medidor | Con `usar_balance`, el 30 % de los kWh robados por cada infractor se consume fuera del medidor. El transformador mide el balance al cierre de cada mes, con 7 % de pérdidas técnicas sobre la entrada y ruido configurable. |
 | Dinámica | 5 % roba al inicio. Al encontrado lo frenamos 26 semanas y vuelve con prob. 0,5. Por cada 3 robos encontrados, 1 vecino del transformador deja de robar 8 semanas (Rincke y Traxler, 2011). Se reponen ladrones para que la cantidad quede estable. Cobro hacia atrás: hasta 12 meses, se cobra la mitad |
 | Historial | 2 años de visitas con el criterio actual (zona + reincidencia + denuncias con ruido) + fracción ε al azar. 50 pueblos de entrenamiento, 10 de test (hogares distintos) |
 | Calibración | El criterio actual acierta entre 13 y 25 de cada 100 visitas |
@@ -51,10 +51,12 @@ recuperada. 3 semillas.
 
 ```
 parte1_pueblo.ipynb  primer notebook, compara azar, regla fija y oráculo
+parte2_balance.ipynb segundo notebook, mide el faltante mensual por transformador
 configs/          configuraciones YAML de pueblos, métodos y experimentos
 data/             datos crudos y procesados (no se versionan)
 docs/bitacora.md  bitácora para el caso de diagnóstico del informe
 outputs/results/  tablas consolidadas que se muestran en los notebooks
+outputs/figures/  figuras de los experimentos
 runs/             configuración y métricas por corrida (no se versionan)
 scripts/          utilidades (crear issues, descargar datos, correr experimentos)
 src/robo_energia/ código del proyecto
@@ -93,7 +95,7 @@ python -m pip install -r requirements.txt -e .
 python -m pytest -q
 ```
 
-### Primer notebook
+### Notebooks
 
 Desde la raíz, instalá JupyterLab en el mismo entorno y abrí la parte 1.
 
@@ -108,6 +110,12 @@ prioriza denuncias, antecedentes de inspección y aciertos previos en la zona.
 El oráculo conoce de antemano qué casas roban. Cada política dispone de 156
 visitas por pueblo. La tabla muestra el porcentaje de visitas con hallazgo y
 cuántos domicilios distintos se descubrieron. [Resultados por semilla](outputs/results/pueblo_v0.csv).
+
+[Parte 2 — Balance mensual](parte2_balance.ipynb) activa el robo sin medidor
+y compara zonas con y sin infractores. Podés correrla directamente desde la
+raíz con la misma instalación. Regenera las cifras y el gráfico a partir de
+[su configuración](configs/balance_transformador.yaml).
+[Distribución del balance por zona](outputs/figures/balance_transformador.png).
 
 ## Contrato y registro de corridas
 
