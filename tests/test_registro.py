@@ -1,0 +1,132 @@
+import csv
+import random
+import subprocess
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+
+from robo_energia import registro
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    subprocess.run(["git", "init", "-q"], check=True)
+    (tmp_path / ".gitignore").write_text("runs/\n", encoding="utf-8")
+    (tmp_path / "fuente.txt").write_text("original\n", encoding="utf-8")
+    subprocess.run(["git", "add", ".gitignore", "fuente.txt"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c", "user.name=Pruebas",
+            "-c", "user.email=pruebas@example.com",
+            "-c", "commit.gpgsign=false",
+            "-c", "core.hooksPath=" + str(tmp_path / "sin-hooks"),
+            "commit", "-qm", "Inicial",
+        ],
+        check=True,
+    )
+    return tmp_path
+
+
+def test_crear_corrida_registra_config_semilla_y_commit(repo, monkeypatch):
+    class Reloj:
+        @staticmethod
+        def now(zona):
+            return datetime(2026, 11, 19, 12, 30, tzinfo=zona)
+
+    monkeypatch.setattr(registro, "datetime", Reloj)
+    config = {
+        "metodo": {"nombre": "imitación"},
+        "semilla": 0,
+        "commit": "anterior",
+        "dirty": True,
+    }
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+
+    primera = registro.crear_corrida("prueba", config, 42)
+    segunda = registro.crear_corrida("prueba", config, 84)
+
+    assert primera.parent == segunda.parent == Path("runs")
+    assert primera.name == "20261119T123000Z_prueba"
+    assert segunda.name == "20261119T123000Z_prueba_2"
+    assert registro.cargar_config(primera / "config.yaml") == {
+        "metodo": {"nombre": "imitación"},
+        "semilla": 42,
+        "commit": commit,
+        "dirty": False,
+    }
+    assert registro.cargar_config(segunda / "config.yaml")["semilla"] == 84
+    assert config["semilla"] == 0
+
+
+@pytest.mark.parametrize(
+    ("archivo", "staged"),
+    [("fuente.txt", False), ("fuente.txt", True), ("nuevo.txt", False)],
+)
+def test_crear_corrida_detecta_cambios_en_el_repo(repo, archivo, staged):
+    (repo / archivo).write_text("modificación\n", encoding="utf-8")
+    if staged:
+        subprocess.run(["git", "add", archivo], check=True)
+
+    corrida = registro.crear_corrida("prueba", {}, 0, raiz=repo / "salidas")
+
+    assert corrida.parent == repo / "salidas"
+    assert registro.cargar_config(corrida / "config.yaml")["dirty"] is True
+
+
+@pytest.mark.parametrize("nombre", ["", ".", "..", "../afuera", "/absoluto", r"a\b"])
+def test_crear_corrida_rechaza_nombres_invalidos(tmp_path, nombre):
+    with pytest.raises(ValueError, match="nombre de la corrida"):
+        registro.crear_corrida(nombre, {}, 1, raiz=tmp_path / "runs")
+
+    assert not (tmp_path / "runs").exists()
+
+
+def test_crear_corrida_requiere_un_commit(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    subprocess.run(["git", "init", "-q"], check=True)
+
+    with pytest.raises(RuntimeError, match="commit y el estado de Git"):
+        registro.crear_corrida("sin_commit", {}, 0)
+
+    assert not (tmp_path / "runs").exists()
+
+
+def test_cargar_config_requiere_un_mapa(tmp_path):
+    ruta = tmp_path / "config.yaml"
+    ruta.write_text("- item\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="mapa YAML"):
+        registro.cargar_config(ruta)
+
+
+def test_fijar_semilla_repite_numpy_python_y_torch():
+    registro.fijar_semilla(42)
+    esperados = (np.random.rand(), random.random(), torch.rand(3).tolist())
+
+    registro.fijar_semilla(42)
+
+    assert (np.random.rand(), random.random(), torch.rand(3).tolist()) == esperados
+
+
+def test_guardar_metricas_serializa_y_reemplaza_filas(tmp_path):
+    registro.guardar_metricas(
+        tmp_path, [{"visitas": 3, "nota": "zona céntrica, norte"}, {"visitas": 6, "aciertos": 2}]
+    )
+
+    ruta = tmp_path / "metricas.csv"
+    with ruta.open(encoding="utf-8", newline="") as archivo:
+        lector = csv.DictReader(archivo)
+        assert lector.fieldnames == ["visitas", "nota", "aciertos"]
+        assert list(lector) == [
+            {"visitas": "3", "nota": "zona céntrica, norte", "aciertos": ""},
+            {"visitas": "6", "nota": "", "aciertos": "2"},
+        ]
+
+    registro.guardar_metricas(tmp_path, [])
+
+    assert ruta.read_text(encoding="utf-8") == ""

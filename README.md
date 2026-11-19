@@ -73,8 +73,8 @@ sincroniza con `python scripts/crear_issues.py --repo joacoszterensus/robo-energ
 
 ## Cómo trabajamos
 
-- Una rama por issue (`feature/<n>-descripcion`), PR chico hacia `main`, revisado por otro.
-  CI corre `pytest` en cada PR.
+- Una rama por issue (`feature/<n>-descripcion`). Corré `pytest` antes de integrar
+  en `main`. CI corre la suite en los PRs y en cada push a `main`.
 - **Toda corrida guarda config, semilla y commit** en `runs/<fecha>_<nombre>/`. Sin eso no
   podemos citarla en el informe.
 - Callejones sin salida, bugs raros y decisiones van a `docs/bitacora.md` el mismo día.
@@ -82,7 +82,23 @@ sincroniza con `python scripts/crear_issues.py --repo joacoszterensus/robo-energ
 ## Instalación
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-pytest
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt -e .
+python -m pytest -q
 ```
+
+## Contrato y registro de corridas
+
+El ambiente devuelve una observación con una fila por casa, una máscara de casas
+disponibles y las visitas restantes de la semana. Cada llamada a `step(casa)`
+devuelve también la recompensa, el descuento del paso, el indicador de fin y un
+diccionario de diagnóstico. La política recibe únicamente la observación. El
+contrato completo y los campos de una transición offline están en
+[`interfaces.py`](src/robo_energia/interfaces.py).
+
+Desde la raíz del repo, `crear_corrida` guarda los parámetros, la semilla, el
+commit y si había cambios locales en `runs/<fecha>_<nombre>/config.yaml`.
+`guardar_metricas` escribe `metricas.csv` en esa misma carpeta. Las funciones
+para leer la configuración YAML y fijar las semillas están en
+[`registro.py`](src/robo_energia/registro.py).

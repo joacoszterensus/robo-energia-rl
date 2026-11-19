@@ -1,0 +1,123 @@
+"""Configuración, semillas y artefactos reproducibles de una corrida."""
+
+import csv
+import random
+import re
+import shutil
+import subprocess
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
+from itertools import count
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import Any
+
+import numpy as np
+import torch
+import yaml
+
+
+def cargar_config(ruta: str | Path) -> dict[str, Any]:
+    """Leer un mapa YAML desde una ruta explícita, por ejemplo en `configs/`."""
+    with Path(ruta).open(encoding="utf-8") as archivo:
+        config = yaml.safe_load(archivo)
+    if not isinstance(config, dict) or not all(isinstance(clave, str) for clave in config):
+        raise ValueError(f"La configuración de {ruta} debe ser un mapa YAML con claves de texto")
+    return config
+
+
+def fijar_semilla(semilla: int) -> None:
+    """Sembrar los generadores globales de NumPy, Python y PyTorch.
+
+    La semilla debe estar entre 0 y 2**32 - 1, inclusive. Los generadores
+    independientes se inicializan con su propia semilla al crearlos.
+    """
+    np.random.seed(semilla)
+    random.seed(semilla)
+    torch.manual_seed(semilla)
+
+
+def crear_corrida(
+    nombre: str,
+    config: Mapping[str, Any],
+    semilla: int,
+    *,
+    raiz: str | Path = Path("runs"),
+) -> Path:
+    """Crear una carpeta única y guardar `config.yaml` con su procedencia.
+
+    El nombre comienza con una letra ASCII o un dígito y puede contener
+    además guiones y guiones bajos. La fecha de la carpeta usa UTC.
+    El repositorio Git se resuelve desde el directorio de ejecución.
+    `semilla`, `commit` y `dirty` son claves reservadas. `dirty` registra
+    los cambios sin commitear, incluidos los archivos nuevos sin ignorar,
+    antes de crear la carpeta de la corrida.
+    """
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", nombre) is None:
+        raise ValueError(
+            "El nombre de la corrida debe comenzar con una letra ASCII o un dígito "
+            "y solo puede contener letras ASCII, dígitos, guiones y guiones bajos"
+        )
+
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        estado = subprocess.run(
+            ["git", "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all"],
+            check=True,
+            capture_output=True,
+        ).stdout
+    except (FileNotFoundError, subprocess.CalledProcessError) as error:
+        raise RuntimeError(
+            "No se pudo registrar el commit y el estado de Git "
+            "desde el directorio de ejecución de la corrida"
+        ) from error
+
+    datos = dict(config, semilla=semilla, commit=commit, dirty=bool(estado))
+    contenido = yaml.safe_dump(datos, allow_unicode=True, sort_keys=False)
+
+    raiz = Path(raiz)
+    raiz.mkdir(parents=True, exist_ok=True)
+    fecha = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    for numero in count(1):
+        sufijo = f"_{numero}" if numero > 1 else ""
+        corrida = raiz / f"{fecha}_{nombre}{sufijo}"
+        try:
+            corrida.mkdir()
+        except FileExistsError:
+            continue
+        break
+
+    try:
+        (corrida / "config.yaml").write_text(contenido, encoding="utf-8")
+    except OSError:
+        shutil.rmtree(corrida, ignore_errors=True)
+        raise
+    return corrida
+
+
+def guardar_metricas(corrida: str | Path, filas: Sequence[Mapping[str, Any]]) -> None:
+    """Guardar las filas en `metricas.csv`, sustituyendo la versión anterior.
+
+    Las columnas siguen el orden en que aparecen en las filas. Los campos
+    ausentes quedan vacíos y una secuencia vacía produce un archivo vacío.
+    """
+    corrida = Path(corrida)
+    columnas = list(dict.fromkeys(clave for fila in filas for clave in fila))
+    archivo = NamedTemporaryFile(
+        dir=corrida, mode="w", encoding="utf-8", newline="", prefix=".metricas-", delete=False
+    )
+    temporal = Path(archivo.name)
+    try:
+        with archivo:
+            if columnas:
+                escritor = csv.DictWriter(archivo, fieldnames=columnas)
+                escritor.writeheader()
+                escritor.writerows(filas)
+        temporal.replace(corrida / "metricas.csv")
+    finally:
+        temporal.unlink(missing_ok=True)
