@@ -15,6 +15,7 @@ NOMBRES_FEATURES = (
     "antecedente_positivo",
     "tasa_hallazgos_zona",
 )
+_NOMBRES_FEATURES_BALANCE = ("balance_transformador_kwh", "balance_disponible")
 
 _MESES_POR_ANIO = 12
 _HALLAZGOS_PREVIOS_PRIOR = 1
@@ -34,6 +35,10 @@ class ConfiguracionPueblo:
     descuento_entre_semanas: float = 0.98
     prob_denuncia_con_robo: float = 0.15
     prob_denuncia_sin_robo: float = 0.05
+    usar_balance: bool = False
+    fraccion_robo_sin_medidor: float = 0.30
+    perdida_tecnica: float = 0.07
+    ruido_balance_relativo: float = 0.01
 
     def __post_init__(self) -> None:
         for nombre in (
@@ -48,10 +53,16 @@ class ConfiguracionPueblo:
             raise ValueError("Las visitas por semana deben estar entre 1 y el número de casas.")
         for nombre in (
             "prevalencia", "fraccion_facturada", "descuento_entre_semanas",
-            "prob_denuncia_con_robo", "prob_denuncia_sin_robo",
+            "prob_denuncia_con_robo", "prob_denuncia_sin_robo", "fraccion_robo_sin_medidor",
         ):
             if not 0 <= getattr(self, nombre) <= 1:
                 raise ValueError(f"{nombre} debe estar entre 0 y 1.")
+        if not isinstance(self.usar_balance, (bool, np.bool_)):
+            raise ValueError("usar_balance debe ser booleano.")
+        if not 0 <= self.perdida_tecnica < 1:
+            raise ValueError("perdida_tecnica debe ser mayor o igual a 0 y menor que 1.")
+        if not np.isfinite(self.ruido_balance_relativo) or self.ruido_balance_relativo < 0:
+            raise ValueError("ruido_balance_relativo debe ser finito y mayor o igual a 0.")
 
     @property
     def n_casas(self) -> int:
@@ -65,9 +76,10 @@ class ConfiguracionPueblo:
 class Pueblo:
     """Un paso por visita y un episodio por año.
 
-    Las columnas de `features` siguen el orden de `NOMBRES_FEATURES`.
+    Las columnas de `features` siguen el orden de `nombres_features`.
     El calendario reparte las semanas del episodio proporcionalmente entre
     los 12 meses. La factura visible cambia al entrar en un mes nuevo.
+    Con `usar_balance`, el balance visible corresponde al último mes cerrado.
     Cada inspección revela si la casa roba. Los robos persisten todo el año
     y la casa vuelve a estar disponible al comenzar la siguiente semana.
     Las denuncias se generan al comenzar cada semana. Los antecedentes y la
@@ -77,6 +89,12 @@ class Pueblo:
     def __init__(self, **parametros: int | float) -> None:
         self.configuracion = ConfiguracionPueblo(**parametros)
         self._visitas: int | None = None
+
+    @property
+    def nombres_features(self) -> tuple[str, ...]:
+        if self.configuracion.usar_balance:
+            return NOMBRES_FEATURES + _NOMBRES_FEATURES_BALANCE
+        return NOMBRES_FEATURES
 
     def reset(self, seed: int) -> Observacion:
         """Genera el pueblo con la semilla dada y arranca en la primera semana."""
@@ -90,8 +108,14 @@ class Pueblo:
         meses = np.arange(_MESES_POR_ANIO)[:, None]
         estacionalidad = 1 + 0.18 * np.cos(2 * np.pi * meses / _MESES_POR_ANIO)
         variacion_mensual = rng.lognormal(sigma=0.15, size=(_MESES_POR_ANIO, config.n_casas))
-        facturas = consumo_tipico * estacionalidad * variacion_mensual
-        facturas[:, self._verdad] *= config.fraccion_facturada
+        consumo_base = consumo_tipico * estacionalidad * variacion_mensual
+        semillas = np.random.SeedSequence(seed).spawn(3)
+        if config.usar_balance:
+            rng_balance = np.random.default_rng(semillas[2])
+            facturas, self._balances = self._calcular_facturas_y_balances(consumo_base, rng_balance)
+        else:
+            facturas = consumo_base
+            facturas[:, self._verdad] *= config.fraccion_facturada
         self._facturas = facturas.astype(np.float32)
 
         facturas_por_transformador = self._facturas.reshape(
@@ -108,8 +132,7 @@ class Pueblo:
         self._tasas_por_casa = np.full(
             config.n_casas, _HALLAZGOS_PREVIOS_PRIOR / _VISITAS_PREVIAS_PRIOR, dtype=np.float32
         )
-        semilla_denuncias = np.random.SeedSequence(seed).spawn(2)[1]
-        self._rng_denuncias = np.random.default_rng(semilla_denuncias)
+        self._rng_denuncias = np.random.default_rng(semillas[1])
         self._probabilidades_denuncia = np.where(
             self._verdad, config.prob_denuncia_con_robo, config.prob_denuncia_sin_robo
         )
@@ -121,7 +144,9 @@ class Pueblo:
         """Inspecciona una casa disponible y devuelve la transición.
 
         `info` contiene el hallazgo de la visita, su semana y mes numerados
-        desde uno, y la verdad completa para evaluación oracular.
+        desde uno, y la verdad completa para evaluación oracular. Con
+        `usar_balance`, `balances_cerrados_kwh` contiene un vector por cada mes
+        que se acaba de cerrar, con un valor por transformador.
         """
         config = self.configuracion
         if self._visitas is None or self._visitas == config.visitas_por_anio:
@@ -149,13 +174,21 @@ class Pueblo:
             self._refrescar_denuncias()
             semana_siguiente += 1
 
+        mes = self._mes(semana)
         info = {
             "casa": int(casa),
             "semana": semana + 1,
-            "mes": self._mes(semana) + 1,
+            "mes": mes + 1,
             "hallazgo": hallazgo,
             "verdad": self.verdad_oraculo(),
         }
+        if config.usar_balance:
+            info["balances_cerrados_kwh"] = {}
+            if fin_semana:
+                info["balances_cerrados_kwh"] = {
+                    mes_cerrado + 1: self._balances[mes_cerrado].copy()
+                    for mes_cerrado in range(mes, self._mes(semana + 1))
+                }
         return self._observacion(semana_siguiente, done), recompensa, gamma, done, info
 
     def verdad_oraculo(self) -> NDArray[np.bool_]:
@@ -166,6 +199,25 @@ class Pueblo:
 
     def _mes(self, semana: int) -> int:
         return semana * _MESES_POR_ANIO // self.configuracion.semanas_por_anio
+
+    def _calcular_facturas_y_balances(
+        self, consumo_base: NDArray[np.float64], rng: np.random.Generator
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        config = self.configuracion
+        fraccion_sin_medidor = config.fraccion_robo_sin_medidor * (1 - config.fraccion_facturada)
+        consumo_entregado = consumo_base.copy()
+        consumo_entregado[:, self._verdad] *= 1 + fraccion_sin_medidor
+
+        # Solo la parte adulterada reduce la factura del consumo base.
+        facturas = consumo_base.copy()
+        facturas[:, self._verdad] *= config.fraccion_facturada + fraccion_sin_medidor
+
+        forma = (_MESES_POR_ANIO, config.n_transformadores, config.casas_por_transformador)
+        eficiencia = 1 - config.perdida_tecnica
+        entrada = consumo_entregado.reshape(forma).sum(axis=2) / eficiencia
+        facturado = facturas.reshape(forma).sum(axis=2)
+        ruido = rng.normal(0, config.ruido_balance_relativo * entrada)
+        return facturas, entrada * eficiencia - facturado + ruido
 
     def _refrescar_denuncias(self) -> None:
         self._denuncias = (
@@ -187,13 +239,26 @@ class Pueblo:
         self._hallazgos_semana.fill(False)
 
     def _observacion(self, semana: int, done: bool = False) -> Observacion:
+        config = self.configuracion
         mes = self._mes(semana)
-        features = np.column_stack((
+        columnas = (
             self._facturas[mes], self._promedios[mes], self._visitadas,
             self._denuncias, self._antecedentes_positivos, self._tasas_por_casa,
-        ))
+        )
+        if config.usar_balance:
+            meses_cerrados = _MESES_POR_ANIO if done else mes
+            if meses_cerrados:
+                balance = np.repeat(
+                    self._balances[meses_cerrados - 1].astype(np.float32),
+                    config.casas_por_transformador,
+                )
+            else:
+                balance = np.zeros(config.n_casas, dtype=np.float32)
+            balance_disponible = np.full(config.n_casas, bool(meses_cerrados), dtype=bool)
+            columnas += (balance, balance_disponible)
+        features = np.column_stack(columnas)
         disponibles = np.zeros_like(self._visitadas) if done else ~self._visitadas
-        visitas_por_semana = self.configuracion.visitas_por_semana
+        visitas_por_semana = config.visitas_por_semana
         visitas_restantes = 0 if done else visitas_por_semana - self._visitas % visitas_por_semana
         return Observacion(features, disponibles, visitas_restantes)
 
