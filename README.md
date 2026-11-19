@@ -64,7 +64,7 @@ tests/            tests con pytest
 ```
 
 Como en TP2, los notebooks se leen desde la raíz. El código que simula, entrena
-y evalúa va en `src/robo_energia/`.
+y evalúa va en `src/robo_energia/`. [Plantilla de organización de TP2](docs/formato-tp2.md).
 
 ## Reparto
 
