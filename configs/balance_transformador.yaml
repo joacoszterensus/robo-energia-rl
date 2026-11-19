@@ -1,0 +1,15 @@
+semillas: [0, 1, 2]
+pueblo:
+  n_transformadores: 100
+  casas_por_transformador: 20
+  visitas_por_semana: 3
+  semanas_por_anio: 52
+  prevalencia: 0.05
+  fraccion_facturada: 0.65
+  descuento_entre_semanas: 0.98
+  prob_denuncia_con_robo: 0.15
+  prob_denuncia_sin_robo: 0.05
+  usar_balance: true
+  fraccion_robo_sin_medidor: 0.30
+  perdida_tecnica: 0.07
+  ruido_balance_relativo: 0.01
