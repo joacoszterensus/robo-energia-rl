@@ -74,3 +74,32 @@ Las pruebas verifican que reordenar las casas conserva V y reordena Q y las
 probabilidades de la misma manera. También calculan gradientes en CPU para
 16 pueblos de 2.000 casas. La implementación y las pruebas se desarrollaron
 con asistencia de Codex y un subagente GPT-6.2 Sol (xhigh).
+
+### 2026-11-19 — Comparar el azar con una regla fija de inspección (#14)
+
+La unidad de comparación es una visita. Fijamos tres pueblos (semillas 0, 1 y
+2), un año por pueblo y el mismo presupuesto de 156 visitas para cada política.
+El azar y el oráculo sirven como referencias. Para la regla fija esperamos más
+aciertos por visita que con el azar en estos tres pueblos, porque las denuncias
+son informativas y las inspecciones pasadas permiten priorizar domicilios.
+Volver a domicilios ya detectados también puede subir ese porcentaje. Por eso
+registramos cuántos infractores distintos encuentra cada política.
+
+Elegimos los parámetros antes de comparar. Por semana, la probabilidad de
+denuncia es 0,15 si hay robo y 0,05 si no lo hay. El puntaje suma dos puntos por
+denuncia, uno por antecedente positivo de la casa y la tasa histórica de
+aciertos del transformador. Para esa tasa agregamos un acierto y 20 visitas
+como punto de partida. El historial se actualiza al cierre de la semana. Estos
+parámetros son supuestos de v0. La calibración con pueblos de entrenamiento
+está prevista en #7.
+
+Con el código `aa19847` y el árbol limpio, el azar tuvo 21 hallazgos en 468
+visitas (4,49 %), la regla fija 85 (18,16 %) y el oráculo 468 (100 %).
+El azar encontró 20 infractores distintos, la regla 16 y el oráculo 9. De los
+85 aciertos de la regla, 69 fueron reinspecciones positivas. El aumento de
+aciertos por visita convivió con una caída en la cantidad de infractores
+descubiertos en estos tres pueblos. La persistencia del robo después de la
+visita es un supuesto del simulador v0. [Tabla por semilla](../outputs/results/pueblo_v0.csv).
+
+Se usó Codex con dos subagentes GPT-6.2 Sol (xhigh) para implementar y probar
+las señales semanales, la regla y el conteo de domicilios distintos.

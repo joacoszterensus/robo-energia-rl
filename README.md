@@ -50,7 +50,7 @@ recuperada. 3 semillas.
 ## Estructura
 
 ```
-parte1_pueblo.ipynb  primer notebook, control del simulador con azar y oráculo
+parte1_pueblo.ipynb  primer notebook, compara azar, regla fija y oráculo
 configs/          configuraciones YAML de pueblos, métodos y experimentos
 data/             datos crudos y procesados (no se versionan)
 docs/bitacora.md  bitácora para el caso de diagnóstico del informe
@@ -102,10 +102,12 @@ python -m pip install jupyterlab
 python -m jupyterlab parte1_pueblo.ipynb
 ```
 
-[Parte 1 — El pueblo sintético](parte1_pueblo.ipynb) compara azar y oráculo con
-las semillas de [la configuración](configs/pueblo_v0.yaml). Al ejecutar todas
-las celdas se regenera la [tabla de hallazgos y retornos](outputs/results/pueblo_v0.csv).
-Cada política hace 156 visitas por semilla.
+[Parte 1 — El pueblo sintético](parte1_pueblo.ipynb) compara tres formas de
+elegir a quién visitar. El azar elige una casa disponible al azar. La regla fija
+prioriza denuncias, antecedentes de inspección y aciertos previos en la zona.
+El oráculo conoce de antemano qué casas roban. Cada política dispone de 156
+visitas por pueblo. La tabla muestra el porcentaje de visitas con hallazgo y
+cuántos domicilios distintos se descubrieron. [Resultados por semilla](outputs/results/pueblo_v0.csv).
 
 ## Contrato y registro de corridas
 
