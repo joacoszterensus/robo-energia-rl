@@ -208,6 +208,28 @@ class PoliticaAzar:
         return int(self._rng.choice(np.flatnonzero(obs.disponibles)))
 
 
+class PoliticaReglaFija:
+    """Prioriza las denuncias, el antecedente positivo y la tasa de hallazgos de la zona."""
+
+    def __init__(self) -> None:
+        self._orden: NDArray[np.intp] | None = None
+        self._denuncia = NOMBRES_FEATURES.index("denuncia_semana")
+        self._antecedente = NOMBRES_FEATURES.index("antecedente_positivo")
+        self._tasa_zona = NOMBRES_FEATURES.index("tasa_hallazgos_zona")
+
+    def elegir(self, obs: Observacion) -> int:
+        if self._orden is None or self._orden.size != obs.disponibles.size:
+            self._orden = np.random.default_rng(0).permutation(obs.disponibles.size)
+
+        candidatas = self._orden[obs.disponibles[self._orden]]
+        puntajes = (
+            2 * obs.features[candidatas, self._denuncia]
+            + obs.features[candidatas, self._antecedente]
+            + obs.features[candidatas, self._tasa_zona]
+        )
+        return int(candidatas[np.argmax(puntajes)])
+
+
 class PoliticaOraculo:
     """Prioriza los robos disponibles a partir de la verdad del pueblo."""
 
@@ -221,29 +243,36 @@ class PoliticaOraculo:
 
 
 def comparar_politicas(semilla: int, **parametros: int | float) -> list[dict]:
-    """Evalúa azar y oráculo un año cada uno en el mismo pueblo.
+    """Evalúa azar, regla fija y oráculo un año cada uno en el mismo pueblo.
 
     `retorno` aplica el descuento acumulado de las transiciones previas.
     `recompensa_total` suma las recompensas sin descuento.
+    `aciertos_pct` es el porcentaje de visitas con hallazgo.
     """
     pueblo = Pueblo(**parametros)
     semilla_azar = np.random.SeedSequence(semilla).spawn(1)[0]
     resultados = []
-    for nombre in ("azar", "oraculo"):
+    for nombre in ("azar", "regla_fija", "oraculo"):
         obs = pueblo.reset(semilla)
-        politica = (
-            PoliticaAzar(np.random.default_rng(semilla_azar))
-            if nombre == "azar"
-            else PoliticaOraculo(pueblo.verdad_oraculo())
-        )
+        if nombre == "azar":
+            politica = PoliticaAzar(np.random.default_rng(semilla_azar))
+        elif nombre == "regla_fija":
+            politica = PoliticaReglaFija()
+        else:
+            politica = PoliticaOraculo(pueblo.verdad_oraculo())
         visitas = hallazgos = 0
+        casas_visitadas: set[int] = set()
+        infractores_visitados: set[int] = set()
         retorno = recompensa_total = 0.0
         descuento = 1.0
         done = False
         while not done:
             obs, recompensa, gamma, done, info = pueblo.step(politica.elegir(obs))
             visitas += 1
-            hallazgos += int(info["hallazgo"])
+            casas_visitadas.add(info["casa"])
+            if info["hallazgo"]:
+                hallazgos += 1
+                infractores_visitados.add(info["casa"])
             recompensa_total += recompensa
             retorno += descuento * recompensa
             descuento *= gamma
@@ -253,6 +282,9 @@ def comparar_politicas(semilla: int, **parametros: int | float) -> list[dict]:
             "semilla": semilla,
             "visitas": visitas,
             "hallazgos": hallazgos,
+            "casas_distintas": len(casas_visitadas),
+            "infractores_distintos": len(infractores_visitados),
+            "aciertos_pct": 100 * hallazgos / visitas,
             "retorno": retorno,
             "recompensa_total": recompensa_total,
         })

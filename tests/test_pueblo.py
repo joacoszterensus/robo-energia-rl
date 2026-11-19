@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from robo_energia.interfaces import Observacion
-from robo_energia.pueblo import NOMBRES_FEATURES, Pueblo, comparar_politicas
+from robo_energia.pueblo import NOMBRES_FEATURES, PoliticaReglaFija, Pueblo, comparar_politicas
 
 
 def test_casas_disponibles_y_visitas_restantes():
@@ -126,15 +126,57 @@ def test_reset_reproducible_y_observaciones_sin_verdad():
     )
 
 
+def test_regla_fija_prioriza_puntaje_entre_casas_disponibles():
+    features = np.zeros((6, len(NOMBRES_FEATURES)), dtype=np.float32)
+    lista_senales = ("denuncia_semana", "antecedente_positivo", "tasa_hallazgos_zona")
+    columnas = [NOMBRES_FEATURES.index(senal) for senal in lista_senales]
+    features[:, columnas] = [
+        (0, 1, 0.75),
+        (1, 0, 0),
+        (0, 0, 1),
+        (1, 0, 0.5),
+        (1, 1, 0),
+        (1, 1, 0.75),
+    ]
+    features[2, NOMBRES_FEATURES.index("consumo_facturado_kwh")] = 10_000
+    obs = Observacion(features, np.array([True, True, True, True, True, False]), 5)
+    politica = PoliticaReglaFija()
+
+    for esperada in (4, 3, 1, 0, 2):
+        assert politica.elegir(obs) == esperada
+        obs.disponibles[esperada] = False
+
+
+def test_regla_fija_desempata_con_una_permutacion_fija():
+    n_casas = 20
+    features = np.zeros((n_casas, len(NOMBRES_FEATURES)), dtype=np.float32)
+    obs = Observacion(features, np.ones(n_casas, dtype=bool), n_casas)
+    orden = np.random.default_rng(0).permutation(n_casas)
+    politica = PoliticaReglaFija()
+    otra = PoliticaReglaFija()
+
+    for esperada in orden:
+        assert politica.elegir(obs) == otra.elegir(obs) == esperada
+        obs.disponibles[esperada] = False
+
+    obs.disponibles.fill(True)
+    assert politica.elegir(obs) == orden[0]
+
+
 def test_comparacion_en_el_mismo_pueblo():
     filas = comparar_politicas(17)
     assert filas == comparar_politicas(17)
-    azar, oraculo = filas
-    assert azar["politica"] == "azar"
-    assert oraculo["politica"] == "oraculo"
-    assert azar["semilla"] == oraculo["semilla"] == 17
-    assert azar["visitas"] == oraculo["visitas"] == 156
-    assert azar["hallazgos"] < oraculo["hallazgos"] == 156
+    assert [fila["politica"] for fila in filas] == ["azar", "regla_fija", "oraculo"]
+    for fila in filas:
+        assert fila["semilla"] == 17
+        assert fila["visitas"] == 156
+        assert 0 <= fila["infractores_distintos"] <= fila["casas_distintas"] <= fila["visitas"]
+        assert fila["aciertos_pct"] == pytest.approx(100 * fila["hallazgos"] / fila["visitas"])
+
+    azar, _, oraculo = filas
+    assert azar["hallazgos"] == 12
+    assert azar["retorno"] == pytest.approx(-2.044913905700955)
+    assert oraculo["hallazgos"] == 156
     assert azar["retorno"] < oraculo["retorno"]
     assert oraculo["recompensa_total"] == 156
     assert oraculo["retorno"] == pytest.approx(3 * sum(0.98**semana for semana in range(52)))
@@ -144,10 +186,13 @@ def test_oraculo_con_menos_infractores_que_visitas_por_semana():
     with pytest.raises(ValueError, match="entero"):
         Pueblo(visitas_por_semana=1.5)
 
-    _, oraculo = comparar_politicas(
+    _, _, oraculo = comparar_politicas(
         1, n_transformadores=1, casas_por_transformador=4, visitas_por_semana=3,
         semanas_por_anio=2, prevalencia=0.25,
     )
     assert oraculo["visitas"] == 6
     assert oraculo["hallazgos"] == 2
+    assert oraculo["casas_distintas"] == 3
+    assert oraculo["infractores_distintos"] == 1
+    assert oraculo["aciertos_pct"] == pytest.approx(100 / 3)
     assert oraculo["recompensa_total"] == pytest.approx(1.6)
