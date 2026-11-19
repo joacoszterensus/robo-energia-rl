@@ -1,0 +1,9 @@
+semillas: [0, 1, 2]
+pueblo:
+  n_transformadores: 20
+  casas_por_transformador: 100
+  visitas_por_semana: 3
+  semanas_por_anio: 52
+  prevalencia: 0.05
+  fraccion_facturada: 0.65
+  descuento_entre_semanas: 0.98
