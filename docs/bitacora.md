@@ -37,3 +37,27 @@ de un cero en la recompensa económica y en la propensión.
 
 El contrato, el registro de corridas y las pruebas se desarrollaron con asistencia
 de Codex y un subagente GPT-6.2 Sol (xhigh).
+
+### 2026-11-19 — Primer control del pueblo sintético (#4)
+
+En el pueblo v0 fijamos el robo por casa durante las 52 semanas. La casa que
+adultera el medidor factura el 65 % de su consumo. Elegimos esa fracción para
+probar el mecanismo con una sola receta. La serie mensual es sintética.
+
+Comparamos dos políticas en los mismos pueblos, uno por semilla (0, 1 y 2).
+Con 100 infractores en 2.000 casas, el azar tiene una esperanza de 7,8 aciertos
+en 156 visitas. El oráculo tiene que acertar todas, incluso al pasar de una semana
+a la siguiente. Una visita repetida en una misma semana, una recompensa que no
+coincida con el hallazgo o un solo fallo del oráculo invalidaría el control.
+
+El azar consiguió 5, 9 y 7 hallazgos (21 de 468 visitas, 4,49 %). El oráculo
+consiguió 156 por semilla, con retorno descontado 97,54. Puede volver a visitar
+los mismos tres domicilios al cambiar la semana. El resultado respalda el
+funcionamiento de la máscara y de la recompensa simple en este escenario.
+La comparación económica entre métodos corresponde a E1.
+
+La tabla se reproduce con [el notebook](../parte1_pueblo.ipynb). Las corridas de
+control se hicieron con el código `31f24c1` y el árbol limpio.
+[Resultados por semilla](../outputs/results/pueblo_v0.csv).
+El simulador, las pruebas y el notebook se desarrollaron con asistencia de Codex
+y un subagente GPT-6.2 Sol (xhigh).

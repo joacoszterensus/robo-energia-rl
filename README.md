@@ -50,14 +50,19 @@ recuperada. 3 semillas.
 ## Estructura
 
 ```
+parte1_pueblo.ipynb  primer notebook, control del simulador con azar y oráculo
 configs/          configuraciones YAML de pueblos, métodos y experimentos
 data/             datos crudos y procesados (no se versionan)
 docs/bitacora.md  bitácora para el caso de diagnóstico del informe
-runs/             salidas de corridas (no se versionan)
+outputs/results/  tablas consolidadas que se muestran en los notebooks
+runs/             configuración y métricas por corrida (no se versionan)
 scripts/          utilidades (crear issues, descargar datos, correr experimentos)
 src/robo_energia/ código del proyecto
 tests/            tests con pytest
 ```
+
+Como en TP2, los notebooks se leen desde la raíz. El código que simula, entrena
+y evalúa va en `src/robo_energia/`.
 
 ## Reparto
 
@@ -87,6 +92,20 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt -e .
 python -m pytest -q
 ```
+
+### Primer notebook
+
+Desde la raíz, instalá JupyterLab en el mismo entorno y abrí la parte 1.
+
+```bash
+python -m pip install jupyterlab
+python -m jupyterlab parte1_pueblo.ipynb
+```
+
+[Parte 1 — El pueblo sintético](parte1_pueblo.ipynb) compara azar y oráculo con
+las semillas de [la configuración](configs/pueblo_v0.yaml). Al ejecutar todas
+las celdas se regenera la [tabla de hallazgos y retornos](outputs/results/pueblo_v0.csv).
+Cada política hace 156 visitas por semilla.
 
 ## Contrato y registro de corridas
 
