@@ -7,3 +7,5 @@ pueblo:
   prevalencia: 0.05
   fraccion_facturada: 0.65
   descuento_entre_semanas: 0.98
+  prob_denuncia_con_robo: 0.15
+  prob_denuncia_sin_robo: 0.05

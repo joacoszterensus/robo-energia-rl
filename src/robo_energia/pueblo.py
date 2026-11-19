@@ -11,9 +11,14 @@ NOMBRES_FEATURES = (
     "consumo_facturado_kwh",
     "consumo_facturado_promedio_transformador_kwh",
     "visitada_esta_semana",
+    "denuncia_semana",
+    "antecedente_positivo",
+    "tasa_hallazgos_zona",
 )
 
 _MESES_POR_ANIO = 12
+_HALLAZGOS_PREVIOS_PRIOR = 1
+_VISITAS_PREVIAS_PRIOR = 20
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -27,6 +32,8 @@ class ConfiguracionPueblo:
     prevalencia: float = 0.05
     fraccion_facturada: float = 0.65
     descuento_entre_semanas: float = 0.98
+    prob_denuncia_con_robo: float = 0.15
+    prob_denuncia_sin_robo: float = 0.05
 
     def __post_init__(self) -> None:
         for nombre in (
@@ -39,7 +46,10 @@ class ConfiguracionPueblo:
             raise ValueError("El pueblo y el año deben tener tamaño positivo.")
         if not 1 <= self.visitas_por_semana <= self.n_casas:
             raise ValueError("Las visitas por semana deben estar entre 1 y el número de casas.")
-        for nombre in ("prevalencia", "fraccion_facturada", "descuento_entre_semanas"):
+        for nombre in (
+            "prevalencia", "fraccion_facturada", "descuento_entre_semanas",
+            "prob_denuncia_con_robo", "prob_denuncia_sin_robo",
+        ):
             if not 0 <= getattr(self, nombre) <= 1:
                 raise ValueError(f"{nombre} debe estar entre 0 y 1.")
 
@@ -60,6 +70,8 @@ class Pueblo:
     los 12 meses. La factura visible cambia al entrar en un mes nuevo.
     Cada inspección revela si la casa roba. Los robos persisten todo el año
     y la casa vuelve a estar disponible al comenzar la siguiente semana.
+    Las denuncias se generan al comenzar cada semana. Los antecedentes y la
+    tasa de la zona resumen las inspecciones de las semanas anteriores.
     """
 
     def __init__(self, **parametros: int | float) -> None:
@@ -89,6 +101,19 @@ class Pueblo:
             facturas_por_transformador.mean(axis=2), config.casas_por_transformador, axis=1
         )
         self._visitadas = np.zeros(config.n_casas, dtype=bool)
+        self._hallazgos_semana = np.zeros_like(self._visitadas)
+        self._antecedentes_positivos = np.zeros_like(self._visitadas)
+        self._visitas_por_zona = np.zeros(config.n_transformadores, dtype=np.int64)
+        self._hallazgos_por_zona = np.zeros_like(self._visitas_por_zona)
+        self._tasas_por_casa = np.full(
+            config.n_casas, _HALLAZGOS_PREVIOS_PRIOR / _VISITAS_PREVIAS_PRIOR, dtype=np.float32
+        )
+        semilla_denuncias = np.random.SeedSequence(seed).spawn(2)[1]
+        self._rng_denuncias = np.random.default_rng(semilla_denuncias)
+        self._probabilidades_denuncia = np.where(
+            self._verdad, config.prob_denuncia_con_robo, config.prob_denuncia_sin_robo
+        )
+        self._refrescar_denuncias()
         self._visitas = 0
         return self._observacion(0)
 
@@ -112,6 +137,7 @@ class Pueblo:
         hallazgo = bool(self._verdad[casa])
         recompensa = 1.0 if hallazgo else -0.1
         self._visitadas[casa] = True
+        self._hallazgos_semana[casa] = hallazgo
         self._visitas += 1
         fin_semana = self._visitas % config.visitas_por_semana == 0
         done = self._visitas == config.visitas_por_anio
@@ -119,7 +145,8 @@ class Pueblo:
 
         semana_siguiente = semana
         if fin_semana and not done:
-            self._visitadas.fill(False)
+            self._actualizar_historial()
+            self._refrescar_denuncias()
             semana_siguiente += 1
 
         info = {
@@ -140,9 +167,31 @@ class Pueblo:
     def _mes(self, semana: int) -> int:
         return semana * _MESES_POR_ANIO // self.configuracion.semanas_por_anio
 
+    def _refrescar_denuncias(self) -> None:
+        self._denuncias = (
+            self._rng_denuncias.random(self.configuracion.n_casas) < self._probabilidades_denuncia
+        )
+
+    def _actualizar_historial(self) -> None:
+        config = self.configuracion
+        forma = (config.n_transformadores, config.casas_por_transformador)
+        self._antecedentes_positivos |= self._hallazgos_semana
+        self._visitas_por_zona += self._visitadas.reshape(forma).sum(axis=1)
+        self._hallazgos_por_zona += self._hallazgos_semana.reshape(forma).sum(axis=1)
+        tasas = (
+            (self._hallazgos_por_zona + _HALLAZGOS_PREVIOS_PRIOR)
+            / (self._visitas_por_zona + _VISITAS_PREVIAS_PRIOR)
+        )
+        self._tasas_por_casa = np.repeat(tasas.astype(np.float32), config.casas_por_transformador)
+        self._visitadas.fill(False)
+        self._hallazgos_semana.fill(False)
+
     def _observacion(self, semana: int, done: bool = False) -> Observacion:
         mes = self._mes(semana)
-        features = np.column_stack((self._facturas[mes], self._promedios[mes], self._visitadas))
+        features = np.column_stack((
+            self._facturas[mes], self._promedios[mes], self._visitadas,
+            self._denuncias, self._antecedentes_positivos, self._tasas_por_casa,
+        ))
         disponibles = np.zeros_like(self._visitadas) if done else ~self._visitadas
         visitas_por_semana = self.configuracion.visitas_por_semana
         visitas_restantes = 0 if done else visitas_por_semana - self._visitas % visitas_por_semana
