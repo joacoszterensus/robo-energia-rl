@@ -172,6 +172,15 @@ class Pueblo:
             self._balances = np.zeros((_MESES_POR_ANIO, config.n_transformadores))
         self._semana_ultima_negativa = np.full(config.n_casas, -1, dtype=np.int64)
         self._cupos = n_ladrones
+        # Antigüedad del robo previo al episodio; los ladrones nuevos tienen 0.
+        # `_robo_previo_kwh` es el robo mensual de la casa antes del episodio.
+        self._meses_previos = np.zeros(config.n_casas, dtype=np.int64)
+        self._robo_previo_kwh = consumo_tipico * (1 - config.fraccion_facturada)
+        if config.cobro_retroactivo:
+            iniciales = np.flatnonzero(self._robando)
+            self._meses_previos[iniciales] = self._rng_dinamica.integers(
+                0, 25, size=iniciales.size
+            )
         self._frenada_hasta = np.full(config.n_casas, -1, dtype=np.int64)
         self._volvera = np.zeros(config.n_casas, dtype=bool)
         self._frenada_por_vecino = np.zeros(config.n_casas, dtype=bool)
@@ -196,7 +205,11 @@ class Pueblo:
         `info` contiene el hallazgo de la visita, su semana y mes numerados
         desde uno, y la verdad completa para evaluación oracular. Con
         `usar_balance`, `balances_cerrados_kwh` contiene un vector por cada mes
-        que se acaba de cerrar, con un valor por transformador.
+        que se acaba de cerrar, con un valor por transformador. `r_simple` es
+        siempre la recompensa de detección. Con `usar_balance`, `r_economica`
+        y `cobro_kwh` informan la recompensa económica y la energía cobrada, y
+        la recompensa devuelta es la que indica `configuracion.recompensa`.
+        La `verdad` se arma antes del cierre de semana, sin los cambios de esa semana.
         """
         config = self.configuracion
         if self._visitas is None or self._visitas == config.visitas_por_anio:
@@ -210,7 +223,10 @@ class Pueblo:
 
         semana = self._visitas // config.visitas_por_semana
         hallazgo = bool(self._robando[casa])
-        recompensa = 1.0 if hallazgo else -0.1
+        verdad = self.verdad_oraculo()
+        r_simple = 1.0 if hallazgo else -0.1
+        mes = self._mes(semana)
+        cobro_kwh = self._cobrar(int(casa), mes) if hallazgo and config.cobro_retroactivo else 0.0
         self._visitadas[casa] = True
         self._hallazgos_semana[casa] = hallazgo
         self._visitas += 1
@@ -225,14 +241,15 @@ class Pueblo:
         elif done:
             self._facturar_hasta(_MESES_POR_ANIO - 1)
 
-        mes = self._mes(semana)
         info = {
             "casa": int(casa),
             "semana": semana + 1,
             "mes": mes + 1,
             "hallazgo": hallazgo,
-            "verdad": self.verdad_oraculo(),
+            "verdad": verdad,
+            "r_simple": r_simple,
         }
+        recompensa = r_simple
         if config.usar_balance:
             info["balances_cerrados_kwh"] = {}
             if fin_semana:
@@ -240,6 +257,18 @@ class Pueblo:
                     mes_cerrado + 1: self._balances[mes_cerrado].copy()
                     for mes_cerrado in range(mes, self._mes(semana + 1))
                 }
+            # La energía perdida de los meses que cierra la visita se le imputa a ella.
+            perdida_kwh = sum(
+                float(balance.sum()) for balance in info["balances_cerrados_kwh"].values()
+            )
+            r_economica = (
+                config.tarifa_kwh * cobro_kwh - config.costo_visita
+                - config.tarifa_kwh * perdida_kwh
+            )
+            info["r_economica"] = r_economica
+            info["cobro_kwh"] = cobro_kwh
+            if config.recompensa == "economica":
+                recompensa = r_economica
         return self._observacion(semana_siguiente, done), recompensa, gamma, done, info
 
     def verdad_oraculo(self) -> NDArray[np.bool_]:
@@ -247,6 +276,20 @@ class Pueblo:
         if self._visitas is None:
             raise RuntimeError("Llamá a reset para generar la verdad del pueblo.")
         return self._robando.copy()
+
+    def _cobrar(self, casa: int, mes: int) -> float:
+        """Cobra la fracción del robo de los meses cerrados y de la antigüedad previa.
+
+        Cuenta hasta `meses_cobro` meses antes de `mes`. Los meses cobrados
+        quedan en cero para no cobrarlos dos veces.
+        """
+        config = self.configuracion
+        desde = max(0, mes - config.meses_cobro)
+        previos = min(int(self._meses_previos[casa]), config.meses_cobro - (mes - desde))
+        robo_kwh = self._robo_kwh[desde:mes, casa].sum() + previos * self._robo_previo_kwh[casa]
+        self._robo_kwh[desde:mes, casa] = 0
+        self._meses_previos[casa] = 0
+        return float(config.fraccion_cobro * robo_kwh)
 
     def _mes(self, semana: int) -> int:
         return semana * _MESES_POR_ANIO // self.configuracion.semanas_por_anio
@@ -466,7 +509,8 @@ def comparar_politicas(semilla: int, **parametros: int | float) -> list[dict]:
 
     `retorno` aplica el descuento acumulado de las transiciones previas.
     `recompensa_total` suma las recompensas sin descuento.
-    `aciertos_pct` es el porcentaje de visitas con hallazgo.
+    `aciertos_pct` es el porcentaje de visitas con hallazgo. Con `usar_balance`
+    se agregan `recompensa_economica_total` y `retorno_economico`.
     """
     pueblo = Pueblo(**parametros)
     semilla_azar = np.random.SeedSequence(semilla).spawn(1)[0]
@@ -483,6 +527,7 @@ def comparar_politicas(semilla: int, **parametros: int | float) -> list[dict]:
         casas_visitadas: set[int] = set()
         infractores_visitados: set[int] = set()
         retorno = recompensa_total = 0.0
+        retorno_economico = recompensa_economica_total = 0.0
         descuento = 1.0
         done = False
         while not done:
@@ -494,9 +539,12 @@ def comparar_politicas(semilla: int, **parametros: int | float) -> list[dict]:
                 infractores_visitados.add(info["casa"])
             recompensa_total += recompensa
             retorno += descuento * recompensa
+            if pueblo.configuracion.usar_balance:
+                recompensa_economica_total += info["r_economica"]
+                retorno_economico += descuento * info["r_economica"]
             descuento *= gamma
 
-        resultados.append({
+        fila = {
             "politica": nombre,
             "semilla": semilla,
             "visitas": visitas,
@@ -506,5 +554,9 @@ def comparar_politicas(semilla: int, **parametros: int | float) -> list[dict]:
             "aciertos_pct": 100 * hallazgos / visitas,
             "retorno": retorno,
             "recompensa_total": recompensa_total,
-        })
+        }
+        if pueblo.configuracion.usar_balance:
+            fila["recompensa_economica_total"] = recompensa_economica_total
+            fila["retorno_economico"] = retorno_economico
+        resultados.append(fila)
     return resultados

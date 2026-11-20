@@ -1,7 +1,13 @@
+import csv
+from pathlib import Path
+
 import numpy as np
 import pytest
+import yaml
 
-from robo_energia.pueblo import NOMBRES_FEATURES, PoliticaOraculo, PoliticaReglaFija, Pueblo
+from robo_energia.pueblo import (
+    NOMBRES_FEATURES, PoliticaOraculo, PoliticaReglaFija, Pueblo, comparar_politicas,
+)
 
 _NOMBRE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
 _CHICO = dict(n_transformadores=4, casas_por_transformador=25, visitas_por_semana=3)
@@ -173,3 +179,92 @@ def test_pueblo_estable_con_reposicion():
         ocupadas = pueblo._robando | (frenadas & (pueblo._frenada_por_vecino | pueblo._volvera))
         assert ocupadas.sum() == cupos
         assert pueblo.verdad_oraculo().sum() <= cupos
+
+
+def _avanzar_hasta_semana(pueblo, semana, ocupadas):
+    """Inspecciona casas limpias hasta quedar al comienzo de `semana` (desde 0)."""
+    por_semana = pueblo.configuracion.visitas_por_semana
+    limpias = [c for c in np.flatnonzero(~pueblo.verdad_oraculo()) if c not in ocupadas]
+    for visita in range(semana * por_semana):
+        pueblo.step(int(limpias[visita]))
+
+
+def test_cobro_retroactivo_con_antiguedad_forzada():
+    pueblo = Pueblo(
+        **_CHICO, usar_balance=True, cobro_retroactivo=True, fraccion_cobro=0.5,
+        prevalencia=0.2,
+    )
+    pueblo.reset(6)
+    ladrones = np.flatnonzero(pueblo.verdad_oraculo())
+    ladron = int(ladrones[0])
+    pueblo._meses_previos[ladron] = 24
+    _avanzar_hasta_semana(pueblo, 13, set(ladrones))  # semana 13 de 52: mes 3 (0-indexado)
+    robo_mensual = pueblo._robo_previo_kwh[ladron]
+    episodio = pueblo._robo_kwh[:3, ladron].sum()
+    assert episodio > 0
+
+    _, _, _, _, info = pueblo.step(ladron)
+    assert info["mes"] == 4
+    assert info["cobro_kwh"] == pytest.approx(0.5 * (9 * robo_mensual + episodio))
+    pueblo.step(int(ladrones[1]))
+    pueblo.step(int(ladrones[2]))
+
+    # Un re-hallazgo en el mismo mes no recobra lo ya cobrado.
+    _, _, _, _, info = pueblo.step(ladron)
+    assert info["cobro_kwh"] == 0.0
+
+
+def test_cobro_apagado_vale_cero():
+    pueblo = Pueblo(**_CHICO, usar_balance=True, prevalencia=0.2)
+    pueblo.reset(6)
+    ladron = int(np.flatnonzero(pueblo.verdad_oraculo())[0])
+    _, _, _, _, info = pueblo.step(ladron)
+    assert info["hallazgo"] is True
+    assert info["cobro_kwh"] == 0.0
+
+
+def test_recompensa_economica_sigue_la_formula():
+    parametros = dict(
+        **_CHICO, usar_balance=True, cobro_retroactivo=True, semanas_por_anio=12,
+        tarifa_kwh=100.0, costo_visita=500.0,
+    )
+    simple = Pueblo(**parametros)
+    economica = Pueblo(**parametros, recompensa="economica")
+    simple.reset(7)
+    economica.reset(7)
+    visitas = np.arange(economica.configuracion.visitas_por_anio)
+    for visita in visitas:
+        casa = int(visita % 100)
+        _, r_simple, _, _, info_simple = simple.step(casa)
+        _, r_eco, _, _, info = economica.step(casa)
+        perdida = sum(float(b.sum()) for b in info["balances_cerrados_kwh"].values())
+        esperado = 100.0 * info["cobro_kwh"] - 500.0 - 100.0 * perdida
+        assert info["r_economica"] == pytest.approx(esperado)
+        assert info_simple["r_economica"] == pytest.approx(esperado)
+        assert info["r_simple"] == r_simple == (1.0 if info["hallazgo"] else -0.1)
+        assert r_eco == info["r_economica"]
+
+
+def test_recompensa_economica_requiere_balance():
+    with pytest.raises(ValueError):
+        Pueblo(recompensa="economica")
+    with pytest.raises(ValueError):
+        Pueblo(recompensa="otra")
+
+
+def test_regresion_v0_coincide_con_el_csv():
+    raiz = Path(__file__).resolve().parents[1]
+    parametros = yaml.safe_load((raiz / "configs" / "pueblo_v0.yaml").read_text())["pueblo"]
+    with open(raiz / "outputs" / "results" / "pueblo_v0.csv") as archivo:
+        esperadas = list(csv.DictReader(archivo))
+    obtenidas = [
+        fila for semilla in (0, 1, 2) for fila in comparar_politicas(semilla, **parametros)
+    ]
+    assert len(obtenidas) == len(esperadas)
+    for obtenida, esperada in zip(obtenidas, esperadas, strict=True):
+        assert set(obtenida) == set(esperada)
+        for clave, valor in esperada.items():
+            if clave == "politica":
+                assert obtenida[clave] == valor
+            else:
+                assert obtenida[clave] == pytest.approx(float(valor), abs=1e-6)
