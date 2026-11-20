@@ -296,3 +296,28 @@ encuentra un ladrón.
 
 El plan lo hizo Claude Opus 5.5 y lo implementó Claude Sonnet 5.5, con Claude
 Code.
+
+#### Pendiente de decisión del grupo
+
+La recompensa económica imputa la energía perdida de todo el pueblo a la visita
+que cierra el mes. Con la regla fija y la semilla 0, 12 de 156 pasos traen
+alrededor de −1,48 M y el cobro máximo es de unos 168 k: la pérdida explica casi
+toda la varianza y ninguna feature indica la semana del mes, así que para Q es
+ruido. Alternativa propuesta: acreditar a la visita lo que cambia,
+`tarifa·(cobro_kwh + robo_mensual_casa·meses_frenados_esperados) − costo_visita`,
+y dejar la pérdida total como métrica de evaluación. Mientras tanto, entrenar
+con la recompensa simple.
+
+Los cupos invierten el incentivo: un hallado que no vuelve libera su cupo y se
+repone enseguida, mientras que uno que vuelve ocupa cupo sin robar 26 semanas.
+Detener para siempre vale menos que detener temporalmente. Opciones: que el
+frenado sin retorno reduzca K, o dejarlo como supuesto.
+
+Calibración: con la dinámica, la regla fija cae a cerca de 7 % porque
+`tasa_hallazgos_zona` empuja hacia zonas que el frenado ya vació (solo con
+denuncias da cerca de 13,7 %). Ajustar en #7.
+
+Después de la revisión se agregó `factura_mes_cerrado` (la observación muestra la
+factura del último mes cerrado, para no filtrar quién empezó a robar al abrir el
+mes; activo en `pueblo_dinamica.yaml`), la antigüedad pasó a un generador propio
+(`spawn(5)`) y los hallados dejaron de ser candidatos a vecino frenado.
