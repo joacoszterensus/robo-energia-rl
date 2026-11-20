@@ -235,3 +235,89 @@ la diferencia aparezca en el pueblo grande, con features continuas.
 
 IQL, BC, DQN, el juguete y los tests se escribieron con asistencia de Claude
 Code (Claude Opus 5.5).
+
+### 2026-11-20 — Dinámica, reposición, cobro y recompensa económica (#6, #8)  (Joaquin)
+
+El pueblo ahora puede cambiar durante el año. Todo está detrás de flags
+apagados por default: con ellos apagados la salida de v0 es idéntica bit a bit
+(se verificó con una huella sha256 de features, recompensas y balances en tres
+configuraciones, y con un test de regresión contra `outputs/results/pueblo_v0.csv`).
+La configuración que lo enciende todo es `configs/pueblo_dinamica.yaml`.
+
+Supuestos de la implementación:
+
+- **Memoria de inspección (#8).** La feature `inspeccion_sin_hallazgo_reciente`
+  vale 1 la semana siguiente a una inspección negativa, baja 1/H por semana
+  (H = 26) y es 0 si la casa nunca se inspeccionó o la última fue positiva. Va
+  como última columna, después del balance, así los índices existentes no se
+  mueven. La regla fija le resta 2 veces su valor.
+- **Cupos.** El total de ladrones es K = round(n·prevalencia). Ocupan cupo las
+  casas que roban, las frenadas por vecino y las frenadas tras un hallazgo que
+  van a volver. La reposición sortea casas nuevas solo para los cupos libres,
+  así el total queda en K y los activos nunca pasan de K.
+- **Frenado.** Un hallado deja de robar 26 semanas exactas y vuelve con
+  probabilidad 0,5. Cada 3 hallazgos en un transformador se frena 8 semanas a un
+  ladrón activo de ese transformador (vuelve seguro). Si no queda ninguno
+  activo, ese cruce se pierde.
+- **Foto mensual.** Factura, promedio por transformador, balance y robo en kWh de
+  un mes se fijan al abrirlo con la foto de quién roba en ese momento. Un cambio
+  a mitad de mes recién se ve en la factura del mes siguiente.
+- **Cobro retroactivo.** Al encontrar una casa se cobra 0,5 del robo de los meses
+  cerrados (hasta 12 en total) más la antigüedad previa al episodio. Los ladrones
+  iniciales tienen antigüedad U{0..24} meses, con consumo típico·(1 − fracción
+  facturada) por mes; los ladrones nuevos, 0. Los meses cobrados no se vuelven a
+  cobrar. La antigüedad se sortea en un generador propio (cuarta semilla) y solo
+  si el cobro está activo.
+- **Recompensa económica** (requiere balance):
+  `tarifa·cobro_kwh − costo_visita − tarifa·Σ balances cerrados en el paso`. La
+  energía perdida se imputa a la visita que cierra el mes. `info` trae siempre
+  `r_simple`; con balance también `r_economica` y `cobro_kwh`. La `verdad` de
+  `info` se arma antes del cierre de la semana.
+
+Valores provisorios, a confirmar: tarifa 150 ARS/kWh, costo por visita 30.000
+ARS y 20 casas por transformador.
+
+Escala: la energía perdida domina la recompensa económica. Con estos valores
+una visita cuesta 30.000 ARS, pero cada mes cerrado pierde varios miles de kWh en
+todo el pueblo (millones de ARS). Ni siquiera el oráculo llega a ganancia
+positiva en el año: pierde unos 10 a 12,5 millones de ARS contra 20 a 22 del
+azar. La señal útil es la diferencia entre políticas, no el signo.
+
+| Semilla | Azar | Regla fija | Oráculo |
+|---|---|---|---|
+| 0 | 3,2 | 9,0 | 100 |
+| 1 | 5,8 | 7,1 | 100 |
+| 2 | 3,8 | 4,5 | 100 |
+
+Aciertos cada 100 visitas con `configs/pueblo_dinamica.yaml`. Con la reposición y
+los frenos el pueblo se renueva, así que la regla fija pierde la ventaja que
+tenía por los antecedentes (en v0 ronda 20 a 25). El oráculo dinámico siempre
+encuentra un ladrón.
+
+El plan lo hizo Claude Opus 5.5 y lo implementó Claude Sonnet 5.5, con Claude
+Code.
+
+#### Pendiente de decisión del grupo
+
+La recompensa económica imputa la energía perdida de todo el pueblo a la visita
+que cierra el mes. Con la regla fija y la semilla 0, 12 de 156 pasos traen
+alrededor de −1,48 M y el cobro máximo es de unos 168 k: la pérdida explica casi
+toda la varianza y ninguna feature indica la semana del mes, así que para Q es
+ruido. Alternativa propuesta: acreditar a la visita lo que cambia,
+`tarifa·(cobro_kwh + robo_mensual_casa·meses_frenados_esperados) − costo_visita`,
+y dejar la pérdida total como métrica de evaluación. Mientras tanto, entrenar
+con la recompensa simple.
+
+Los cupos invierten el incentivo: un hallado que no vuelve libera su cupo y se
+repone enseguida, mientras que uno que vuelve ocupa cupo sin robar 26 semanas.
+Detener para siempre vale menos que detener temporalmente. Opciones: que el
+frenado sin retorno reduzca K, o dejarlo como supuesto.
+
+Calibración: con la dinámica, la regla fija cae a cerca de 7 % porque
+`tasa_hallazgos_zona` empuja hacia zonas que el frenado ya vació (solo con
+denuncias da cerca de 13,7 %). Ajustar en #7.
+
+Después de la revisión se agregó `factura_mes_cerrado` (la observación muestra la
+factura del último mes cerrado, para no filtrar quién empezó a robar al abrir el
+mes; activo en `pueblo_dinamica.yaml`), la antigüedad pasó a un generador propio
+(`spawn(5)`) y los hallados dejaron de ser candidatos a vecino frenado.

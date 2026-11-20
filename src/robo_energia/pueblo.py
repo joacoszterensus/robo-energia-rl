@@ -1,5 +1,6 @@
 """Pueblo v0 con consumos sintéticos e inspecciones semanales."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -16,6 +17,7 @@ NOMBRES_FEATURES = (
     "tasa_hallazgos_zona",
 )
 _NOMBRES_FEATURES_BALANCE = ("balance_transformador_kwh", "balance_disponible")
+_NOMBRE_FEATURE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
 
 _MESES_POR_ANIO = 12
 _HALLAZGOS_PREVIOS_PRIOR = 1
@@ -39,26 +41,64 @@ class ConfiguracionPueblo:
     fraccion_robo_sin_medidor: float = 0.30
     perdida_tecnica: float = 0.07
     ruido_balance_relativo: float = 0.01
+    usar_memoria_inspeccion: bool = False
+    memoria_inspeccion_semanas: int = 26
+    frenar_hallados: bool = False
+    semanas_freno_hallado: int = 26
+    prob_retorno_hallado: float = 0.5
+    efecto_vecinos: bool = False
+    hallazgos_por_vecino_frenado: int = 3
+    semanas_freno_vecino: int = 8
+    reponer_ladrones: bool = False
+    cobro_retroactivo: bool = False
+    factura_mes_cerrado: bool = False
+    fraccion_cobro: float = 0.5
+    meses_cobro: int = 12
+    recompensa: str = "simple"
+    tarifa_kwh: float = 150.0  # ARS/kWh, a confirmar
+    costo_visita: float = 30000.0  # ARS por visita, a confirmar
 
     def __post_init__(self) -> None:
         for nombre in (
-            "n_transformadores", "casas_por_transformador", "visitas_por_semana", "semanas_por_anio"
+            "n_transformadores", "casas_por_transformador", "visitas_por_semana", "semanas_por_anio",
+            "memoria_inspeccion_semanas", "semanas_freno_hallado", "hallazgos_por_vecino_frenado",
+            "semanas_freno_vecino", "meses_cobro",
         ):
             valor = getattr(self, nombre)
             if isinstance(valor, (bool, np.bool_)) or not isinstance(valor, (int, np.integer)):
                 raise ValueError(f"{nombre} debe ser entero.")
         if min(self.n_transformadores, self.casas_por_transformador, self.semanas_por_anio) < 1:
             raise ValueError("El pueblo y el año deben tener tamaño positivo.")
+        if min(
+            self.memoria_inspeccion_semanas, self.semanas_freno_hallado,
+            self.hallazgos_por_vecino_frenado, self.semanas_freno_vecino,
+        ) < 1:
+            raise ValueError("Las memorias, los frenos y el umbral de vecinos deben ser positivos.")
+        if not 1 <= self.meses_cobro <= _MESES_POR_ANIO:
+            raise ValueError("meses_cobro debe estar entre 1 y 12.")
         if not 1 <= self.visitas_por_semana <= self.n_casas:
             raise ValueError("Las visitas por semana deben estar entre 1 y el número de casas.")
         for nombre in (
             "prevalencia", "fraccion_facturada", "descuento_entre_semanas",
             "prob_denuncia_con_robo", "prob_denuncia_sin_robo", "fraccion_robo_sin_medidor",
+            "prob_retorno_hallado", "fraccion_cobro",
         ):
             if not 0 <= getattr(self, nombre) <= 1:
                 raise ValueError(f"{nombre} debe estar entre 0 y 1.")
-        if not isinstance(self.usar_balance, (bool, np.bool_)):
-            raise ValueError("usar_balance debe ser booleano.")
+        for nombre in (
+            "usar_balance", "usar_memoria_inspeccion", "frenar_hallados", "efecto_vecinos",
+            "reponer_ladrones", "cobro_retroactivo",
+            "factura_mes_cerrado",
+        ):
+            if not isinstance(getattr(self, nombre), (bool, np.bool_)):
+                raise ValueError(f"{nombre} debe ser booleano.")
+        if self.recompensa not in ("simple", "economica"):
+            raise ValueError("recompensa debe ser 'simple' o 'economica'.")
+        if self.recompensa == "economica" and not self.usar_balance:
+            raise ValueError("La recompensa económica requiere usar_balance.")
+        for nombre in ("tarifa_kwh", "costo_visita"):
+            if not np.isfinite(getattr(self, nombre)) or getattr(self, nombre) < 0:
+                raise ValueError(f"{nombre} debe ser finito y mayor o igual a 0.")
         if not 0 <= self.perdida_tecnica < 1:
             raise ValueError("perdida_tecnica debe ser mayor o igual a 0 y menor que 1.")
         if not np.isfinite(self.ruido_balance_relativo) or self.ruido_balance_relativo < 0:
@@ -71,6 +111,11 @@ class ConfiguracionPueblo:
     @property
     def visitas_por_anio(self) -> int:
         return self.visitas_por_semana * self.semanas_por_anio
+
+    @property
+    def dinamica_activa(self) -> bool:
+        """Indica si el robo puede cambiar durante el episodio."""
+        return self.frenar_hallados or self.efecto_vecinos or self.reponer_ladrones
 
 
 class Pueblo:
@@ -86,44 +131,64 @@ class Pueblo:
     tasa de la zona resumen las inspecciones de las semanas anteriores.
     """
 
-    def __init__(self, **parametros: int | float) -> None:
+    def __init__(self, **parametros: int | float | bool | str) -> None:
         self.configuracion = ConfiguracionPueblo(**parametros)
         self._visitas: int | None = None
 
     @property
     def nombres_features(self) -> tuple[str, ...]:
+        nombres = NOMBRES_FEATURES
         if self.configuracion.usar_balance:
-            return NOMBRES_FEATURES + _NOMBRES_FEATURES_BALANCE
-        return NOMBRES_FEATURES
+            nombres += _NOMBRES_FEATURES_BALANCE
+        if self.configuracion.usar_memoria_inspeccion:
+            nombres += (_NOMBRE_FEATURE_MEMORIA,)
+        return nombres
 
     def reset(self, seed: int) -> Observacion:
         """Genera el pueblo con la semilla dada y arranca en la primera semana."""
         config = self.configuracion
         rng = np.random.default_rng(seed)
         n_ladrones = round(config.n_casas * config.prevalencia)
-        self._verdad = np.zeros(config.n_casas, dtype=bool)
-        self._verdad[rng.choice(config.n_casas, size=n_ladrones, replace=False)] = True
+        self._robando = np.zeros(config.n_casas, dtype=bool)
+        self._robando[rng.choice(config.n_casas, size=n_ladrones, replace=False)] = True
 
         consumo_tipico = rng.lognormal(mean=np.log(250), sigma=0.45, size=config.n_casas)
         meses = np.arange(_MESES_POR_ANIO)[:, None]
         estacionalidad = 1 + 0.18 * np.cos(2 * np.pi * meses / _MESES_POR_ANIO)
         variacion_mensual = rng.lognormal(sigma=0.15, size=(_MESES_POR_ANIO, config.n_casas))
         consumo_base = consumo_tipico * estacionalidad * variacion_mensual
-        semillas = np.random.SeedSequence(seed).spawn(3)
+        semillas = np.random.SeedSequence(seed).spawn(5)
+        self._rng_dinamica = np.random.default_rng(semillas[3])
+        self._consumo_base = consumo_base
+        self._consumo_tipico = consumo_tipico
+        forma = (_MESES_POR_ANIO, config.n_casas)
+        self._facturas = np.zeros(forma, dtype=np.float32)
+        self._promedios = np.zeros(forma, dtype=np.float32)
+        self._robo_kwh = np.zeros(forma)
+        self._meses_facturados = 0
         if config.usar_balance:
             rng_balance = np.random.default_rng(semillas[2])
-            facturas, self._balances = self._calcular_facturas_y_balances(consumo_base, rng_balance)
-        else:
-            facturas = consumo_base
-            facturas[:, self._verdad] *= config.fraccion_facturada
-        self._facturas = facturas.astype(np.float32)
-
-        facturas_por_transformador = self._facturas.reshape(
-            _MESES_POR_ANIO, config.n_transformadores, config.casas_por_transformador
-        )
-        self._promedios = np.repeat(
-            facturas_por_transformador.mean(axis=2), config.casas_por_transformador, axis=1
-        )
+            self._ruido_estandar = rng_balance.standard_normal(
+                (_MESES_POR_ANIO, config.n_transformadores)
+            )
+            self._balances = np.zeros((_MESES_POR_ANIO, config.n_transformadores))
+        self._semana_ultima_negativa = np.full(config.n_casas, -1, dtype=np.int64)
+        self._cupos = n_ladrones
+        # Antigüedad del robo previo al episodio; los ladrones nuevos tienen 0.
+        # `_robo_previo_kwh` es el robo mensual de la casa antes del episodio.
+        self._meses_previos = np.zeros(config.n_casas, dtype=np.int64)
+        self._robo_previo_kwh = consumo_tipico * (1 - config.fraccion_facturada)
+        if config.cobro_retroactivo:
+            iniciales = np.flatnonzero(self._robando)
+            rng_antiguedad = np.random.default_rng(semillas[4])
+            self._meses_previos[iniciales] = rng_antiguedad.integers(
+                0, 25, size=iniciales.size
+            )
+        self._frenada_hasta = np.full(config.n_casas, -1, dtype=np.int64)
+        self._volvera = np.zeros(config.n_casas, dtype=bool)
+        self._frenada_por_vecino = np.zeros(config.n_casas, dtype=bool)
+        self._hallazgos_transformador = np.zeros(config.n_transformadores, dtype=np.int64)
+        self._facturar_hasta(0)
         self._visitadas = np.zeros(config.n_casas, dtype=bool)
         self._hallazgos_semana = np.zeros_like(self._visitadas)
         self._antecedentes_positivos = np.zeros_like(self._visitadas)
@@ -133,9 +198,6 @@ class Pueblo:
             config.n_casas, _HALLAZGOS_PREVIOS_PRIOR / _VISITAS_PREVIAS_PRIOR, dtype=np.float32
         )
         self._rng_denuncias = np.random.default_rng(semillas[1])
-        self._probabilidades_denuncia = np.where(
-            self._verdad, config.prob_denuncia_con_robo, config.prob_denuncia_sin_robo
-        )
         self._refrescar_denuncias()
         self._visitas = 0
         return self._observacion(0)
@@ -146,7 +208,11 @@ class Pueblo:
         `info` contiene el hallazgo de la visita, su semana y mes numerados
         desde uno, y la verdad completa para evaluación oracular. Con
         `usar_balance`, `balances_cerrados_kwh` contiene un vector por cada mes
-        que se acaba de cerrar, con un valor por transformador.
+        que se acaba de cerrar, con un valor por transformador. `r_simple` es
+        siempre la recompensa de detección. Con `usar_balance`, `r_economica`
+        y `cobro_kwh` informan la recompensa económica y la energía cobrada, y
+        la recompensa devuelta es la que indica `configuracion.recompensa`.
+        La `verdad` se arma antes del cierre de semana, sin los cambios de esa semana.
         """
         config = self.configuracion
         if self._visitas is None or self._visitas == config.visitas_por_anio:
@@ -159,8 +225,11 @@ class Pueblo:
             raise ValueError("La casa ya fue inspeccionada esta semana.")
 
         semana = self._visitas // config.visitas_por_semana
-        hallazgo = bool(self._verdad[casa])
-        recompensa = 1.0 if hallazgo else -0.1
+        hallazgo = bool(self._robando[casa])
+        verdad = self.verdad_oraculo()
+        r_simple = 1.0 if hallazgo else -0.1
+        mes = self._mes(semana)
+        cobro_kwh = self._cobrar(int(casa), mes) if hallazgo and config.cobro_retroactivo else 0.0
         self._visitadas[casa] = True
         self._hallazgos_semana[casa] = hallazgo
         self._visitas += 1
@@ -170,18 +239,20 @@ class Pueblo:
 
         semana_siguiente = semana
         if fin_semana and not done:
-            self._actualizar_historial()
-            self._refrescar_denuncias()
+            self._cerrar_semana(semana)
             semana_siguiente += 1
+        elif done:
+            self._facturar_hasta(_MESES_POR_ANIO - 1)
 
-        mes = self._mes(semana)
         info = {
             "casa": int(casa),
             "semana": semana + 1,
             "mes": mes + 1,
             "hallazgo": hallazgo,
-            "verdad": self.verdad_oraculo(),
+            "verdad": verdad,
+            "r_simple": r_simple,
         }
+        recompensa = r_simple
         if config.usar_balance:
             info["balances_cerrados_kwh"] = {}
             if fin_semana:
@@ -189,40 +260,155 @@ class Pueblo:
                     mes_cerrado + 1: self._balances[mes_cerrado].copy()
                     for mes_cerrado in range(mes, self._mes(semana + 1))
                 }
+            # La energía perdida de los meses que cierra la visita se le imputa a ella.
+            perdida_kwh = sum(
+                float(balance.sum()) for balance in info["balances_cerrados_kwh"].values()
+            )
+            r_economica = (
+                config.tarifa_kwh * cobro_kwh - config.costo_visita
+                - config.tarifa_kwh * perdida_kwh
+            )
+            info["r_economica"] = r_economica
+            info["cobro_kwh"] = cobro_kwh
+            if config.recompensa == "economica":
+                recompensa = r_economica
         return self._observacion(semana_siguiente, done), recompensa, gamma, done, info
 
     def verdad_oraculo(self) -> NDArray[np.bool_]:
         """Devuelve una copia de las etiquetas latentes para el oráculo y la evaluación."""
         if self._visitas is None:
             raise RuntimeError("Llamá a reset para generar la verdad del pueblo.")
-        return self._verdad.copy()
+        return self._robando.copy()
+
+    def _cobrar(self, casa: int, mes: int) -> float:
+        """Cobra la fracción del robo de los meses cerrados y de la antigüedad previa.
+
+        Cuenta hasta `meses_cobro` meses antes de `mes`. Los meses cobrados
+        quedan en cero para no cobrarlos dos veces.
+        """
+        config = self.configuracion
+        desde = max(0, mes - config.meses_cobro)
+        previos = min(int(self._meses_previos[casa]), config.meses_cobro - (mes - desde))
+        robo_kwh = self._robo_kwh[desde:mes, casa].sum() + previos * self._robo_previo_kwh[casa]
+        self._robo_kwh[desde:mes, casa] = 0
+        self._meses_previos[casa] = 0
+        return float(config.fraccion_cobro * robo_kwh)
 
     def _mes(self, semana: int) -> int:
         return semana * _MESES_POR_ANIO // self.configuracion.semanas_por_anio
 
-    def _calcular_facturas_y_balances(
-        self, consumo_base: NDArray[np.float64], rng: np.random.Generator
-    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    def _facturar_hasta(self, mes: int) -> None:
+        """Factura los meses pendientes hasta `mes` inclusive."""
+        while self._meses_facturados <= mes:
+            self._facturar_mes(self._meses_facturados)
+            self._meses_facturados += 1
+
+    def _facturar_mes(self, mes: int) -> None:
+        """Fija factura, promedio, balance y robo del mes con la foto de quién roba al abrirlo."""
         config = self.configuracion
-        fraccion_sin_medidor = config.fraccion_robo_sin_medidor * (1 - config.fraccion_facturada)
-        consumo_entregado = consumo_base.copy()
-        consumo_entregado[:, self._verdad] *= 1 + fraccion_sin_medidor
+        foto = self._robando.copy()
+        base = self._consumo_base[mes]
+        self._robo_kwh[mes] = base * (1 - config.fraccion_facturada) * foto
+        forma = (config.n_transformadores, config.casas_por_transformador)
+        if config.usar_balance:
+            fraccion_sin_medidor = config.fraccion_robo_sin_medidor * (1 - config.fraccion_facturada)
+            consumo_entregado = base.copy()
+            consumo_entregado[foto] *= 1 + fraccion_sin_medidor
 
-        # Solo la parte adulterada reduce la factura del consumo base.
-        facturas = consumo_base.copy()
-        facturas[:, self._verdad] *= config.fraccion_facturada + fraccion_sin_medidor
+            # Solo la parte adulterada reduce la factura del consumo base.
+            factura = base.copy()
+            factura[foto] *= config.fraccion_facturada + fraccion_sin_medidor
 
-        forma = (_MESES_POR_ANIO, config.n_transformadores, config.casas_por_transformador)
-        eficiencia = 1 - config.perdida_tecnica
-        entrada = consumo_entregado.reshape(forma).sum(axis=2) / eficiencia
-        facturado = facturas.reshape(forma).sum(axis=2)
-        ruido = rng.normal(0, config.ruido_balance_relativo * entrada)
-        return facturas, entrada * eficiencia - facturado + ruido
+            eficiencia = 1 - config.perdida_tecnica
+            entrada = consumo_entregado.reshape(forma).sum(axis=1) / eficiencia
+            facturado = factura.reshape(forma).sum(axis=1)
+            ruido = (config.ruido_balance_relativo * entrada) * self._ruido_estandar[mes]
+            self._balances[mes] = entrada * eficiencia - facturado + ruido
+        else:
+            factura = base.copy()
+            factura[foto] *= config.fraccion_facturada
+        self._facturas[mes] = factura.astype(np.float32)
+        self._promedios[mes] = np.repeat(
+            self._facturas[mes].reshape(forma).mean(axis=1), config.casas_por_transformador
+        )
+
+    def _aplicar_dinamica(self, semana: int) -> None:
+        """Cambia quién roba al cierre de la semana: frenos, vecinos, vencimientos y reposición.
+
+        El orden es el de los comentarios numerados. Los hallazgos de la semana
+        se leen de `_hallazgos_semana`, que todavía no se reinició.
+        """
+        config = self.configuracion
+        rng = self._rng_dinamica
+        # 1. Los hallados dejan de robar y quizá vuelvan al terminar el freno.
+        if config.frenar_hallados:
+            hallados = np.flatnonzero(self._hallazgos_semana)
+            if hallados.size:
+                self._robando[hallados] = False
+                self._frenada_hasta[hallados] = semana + config.semanas_freno_hallado
+                self._volvera[hallados] = rng.random(hallados.size) < config.prob_retorno_hallado
+                self._frenada_por_vecino[hallados] = False
+
+        # 2. Cada múltiplo de hallazgos en un transformador frena a un ladrón activo de la misma
+        # zona. Sin candidatos, el cruce se pierde.
+        if config.efecto_vecinos:
+            forma = (config.n_transformadores, config.casas_por_transformador)
+            anteriores = self._hallazgos_transformador.copy()
+            self._hallazgos_transformador += self._hallazgos_semana.reshape(forma).sum(axis=1)
+            umbral = config.hallazgos_por_vecino_frenado
+            cruces = self._hallazgos_transformador // umbral - anteriores // umbral
+            casas_zona = config.casas_por_transformador
+            for zona in np.flatnonzero(cruces):
+                inicio = zona * casas_zona
+                for _ in range(cruces[zona]):
+                    # Las casas halladas esta semana no se frenan también como vecinas.
+                    elegibles = self._robando[inicio:inicio + casas_zona] & ~self._hallazgos_semana[
+                        inicio:inicio + casas_zona
+                    ]
+                    activos = inicio + np.flatnonzero(elegibles)
+                    if activos.size == 0:
+                        break
+                    vecina = int(rng.choice(activos))
+                    self._robando[vecina] = False
+                    self._frenada_hasta[vecina] = semana + config.semanas_freno_vecino
+                    self._volvera[vecina] = True
+                    self._frenada_por_vecino[vecina] = True
+
+        # 3. Al terminar el freno, la casa vuelve a robar solo si le tocaba volver.
+        vencidas = np.flatnonzero(self._frenada_hasta == semana)
+        if vencidas.size:
+            self._robando[vencidas] = self._volvera[vencidas]
+            self._frenada_hasta[vencidas] = -1
+            self._volvera[vencidas] = False
+            self._frenada_por_vecino[vencidas] = False
+
+        # 4. La reposición llena solo los cupos libres: activas, frenadas por vecino o
+        # frenadas con retorno ocupan cupo.
+        if config.reponer_ladrones:
+            frenadas = self._frenada_hasta >= 0
+            ocupadas = self._robando | (frenadas & (self._frenada_por_vecino | self._volvera))
+            libres = np.flatnonzero(~self._robando & ~frenadas)
+            faltan = min(self._cupos - int(ocupadas.sum()), libres.size)
+            if faltan > 0:
+                nuevas = rng.choice(libres, size=faltan, replace=False)
+                self._robando[nuevas] = True
+
+    def _cerrar_semana(self, semana: int) -> None:
+        """Cierra la semana: actualiza el historial, factura el mes que abre y sortea denuncias."""
+        self._semana_ultima_negativa[self._visitadas & ~self._hallazgos_semana] = semana
+        self._semana_ultima_negativa[self._hallazgos_semana] = -1
+        if self.configuracion.dinamica_activa:
+            self._aplicar_dinamica(semana)
+        self._actualizar_historial()
+        self._facturar_hasta(self._mes(semana + 1))
+        self._refrescar_denuncias()
 
     def _refrescar_denuncias(self) -> None:
-        self._denuncias = (
-            self._rng_denuncias.random(self.configuracion.n_casas) < self._probabilidades_denuncia
+        config = self.configuracion
+        probabilidades = np.where(
+            self._robando, config.prob_denuncia_con_robo, config.prob_denuncia_sin_robo
         )
+        self._denuncias = self._rng_denuncias.random(config.n_casas) < probabilidades
 
     def _actualizar_historial(self) -> None:
         config = self.configuracion
@@ -238,11 +424,21 @@ class Pueblo:
         self._visitadas.fill(False)
         self._hallazgos_semana.fill(False)
 
+    def _memoria_sin_hallazgo(self, semana: int) -> NDArray[np.float32]:
+        """Vale 1 la semana siguiente a una inspección negativa y decae 1/H por semana."""
+        negativa = self._semana_ultima_negativa
+        semanas_desde = semana - negativa - 1
+        memoria = 1 - semanas_desde / self.configuracion.memoria_inspeccion_semanas
+        return np.where(negativa >= 0, np.maximum(0, memoria), 0).astype(np.float32)
+
     def _observacion(self, semana: int, done: bool = False) -> Observacion:
         config = self.configuracion
         mes = self._mes(semana)
+        # Con `factura_mes_cerrado` se muestra el último mes cerrado, que ya no depende
+        # de los cambios de quién roba al abrir el mes.
+        mes_factura = mes - 1 if config.factura_mes_cerrado and mes > 0 else mes
         columnas = (
-            self._facturas[mes], self._promedios[mes], self._visitadas,
+            self._facturas[mes_factura], self._promedios[mes_factura], self._visitadas,
             self._denuncias, self._antecedentes_positivos, self._tasas_por_casa,
         )
         if config.usar_balance:
@@ -256,6 +452,8 @@ class Pueblo:
                 balance = np.zeros(config.n_casas, dtype=np.float32)
             balance_disponible = np.full(config.n_casas, bool(meses_cerrados), dtype=bool)
             columnas += (balance, balance_disponible)
+        if config.usar_memoria_inspeccion:
+            columnas += (self._memoria_sin_hallazgo(semana),)
         features = np.column_stack(columnas)
         disponibles = np.zeros_like(self._visitadas) if done else ~self._visitadas
         visitas_por_semana = config.visitas_por_semana
@@ -276,8 +474,11 @@ class PoliticaAzar:
 class PoliticaReglaFija:
     """Prioriza las denuncias, el antecedente positivo y la tasa de hallazgos de la zona."""
 
-    def __init__(self) -> None:
+    def __init__(self, nombres: tuple[str, ...] = NOMBRES_FEATURES) -> None:
         self._orden: NDArray[np.intp] | None = None
+        self._memoria = (
+            nombres.index(_NOMBRE_FEATURE_MEMORIA) if _NOMBRE_FEATURE_MEMORIA in nombres else None
+        )
         self._denuncia = NOMBRES_FEATURES.index("denuncia_semana")
         self._antecedente = NOMBRES_FEATURES.index("antecedente_positivo")
         self._tasa_zona = NOMBRES_FEATURES.index("tasa_hallazgos_zona")
@@ -292,17 +493,23 @@ class PoliticaReglaFija:
             + obs.features[candidatas, self._antecedente]
             + obs.features[candidatas, self._tasa_zona]
         )
+        if self._memoria is not None:
+            puntajes -= 2 * obs.features[candidatas, self._memoria]
         return int(candidatas[np.argmax(puntajes)])
 
 
 class PoliticaOraculo:
-    """Prioriza los robos disponibles a partir de la verdad del pueblo."""
+    """Prioriza los robos disponibles a partir de la verdad del pueblo.
 
-    def __init__(self, verdad: NDArray[np.bool_]) -> None:
-        self._verdad = verdad.copy()
+    Si recibe una función, la llama en cada decisión para seguir la dinámica.
+    """
+
+    def __init__(self, verdad: NDArray[np.bool_] | Callable[[], NDArray[np.bool_]]) -> None:
+        self._verdad = verdad if callable(verdad) else verdad.copy()
 
     def elegir(self, obs: Observacion) -> int:
-        robos_disponibles = self._verdad & obs.disponibles
+        verdad = self._verdad() if callable(self._verdad) else self._verdad
+        robos_disponibles = verdad & obs.disponibles
         candidatas = robos_disponibles if robos_disponibles.any() else obs.disponibles
         return int(np.flatnonzero(candidatas)[0])
 
@@ -312,7 +519,8 @@ def comparar_politicas(semilla: int, **parametros: int | float) -> list[dict]:
 
     `retorno` aplica el descuento acumulado de las transiciones previas.
     `recompensa_total` suma las recompensas sin descuento.
-    `aciertos_pct` es el porcentaje de visitas con hallazgo.
+    `aciertos_pct` es el porcentaje de visitas con hallazgo. Con `usar_balance`
+    se agregan `recompensa_economica_total` y `retorno_economico`.
     """
     pueblo = Pueblo(**parametros)
     semilla_azar = np.random.SeedSequence(semilla).spawn(1)[0]
@@ -322,13 +530,14 @@ def comparar_politicas(semilla: int, **parametros: int | float) -> list[dict]:
         if nombre == "azar":
             politica = PoliticaAzar(np.random.default_rng(semilla_azar))
         elif nombre == "regla_fija":
-            politica = PoliticaReglaFija()
+            politica = PoliticaReglaFija(pueblo.nombres_features)
         else:
-            politica = PoliticaOraculo(pueblo.verdad_oraculo())
+            politica = PoliticaOraculo(pueblo.verdad_oraculo)
         visitas = hallazgos = 0
         casas_visitadas: set[int] = set()
         infractores_visitados: set[int] = set()
         retorno = recompensa_total = 0.0
+        retorno_economico = recompensa_economica_total = 0.0
         descuento = 1.0
         done = False
         while not done:
@@ -340,9 +549,12 @@ def comparar_politicas(semilla: int, **parametros: int | float) -> list[dict]:
                 infractores_visitados.add(info["casa"])
             recompensa_total += recompensa
             retorno += descuento * recompensa
+            if pueblo.configuracion.usar_balance:
+                recompensa_economica_total += info["r_economica"]
+                retorno_economico += descuento * info["r_economica"]
             descuento *= gamma
 
-        resultados.append({
+        fila = {
             "politica": nombre,
             "semilla": semilla,
             "visitas": visitas,
@@ -352,5 +564,9 @@ def comparar_politicas(semilla: int, **parametros: int | float) -> list[dict]:
             "aciertos_pct": 100 * hallazgos / visitas,
             "retorno": retorno,
             "recompensa_total": recompensa_total,
-        })
+        }
+        if pueblo.configuracion.usar_balance:
+            fila["recompensa_economica_total"] = recompensa_economica_total
+            fila["retorno_economico"] = retorno_economico
+        resultados.append(fila)
     return resultados
