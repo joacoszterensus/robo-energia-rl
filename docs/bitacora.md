@@ -138,3 +138,100 @@ recompensa económica de #6. [Gráfico](../outputs/figures/balance_transformador
 
 Usamos Codex y subagentes GPT-6.2 Sol (xhigh) para implementar el mecanismo,
 escribir pruebas y construir el diagnóstico.
+
+### 2026-11-20 — Pueblo de juguete para depurar IQL (#10)  (Joaquin)
+
+Necesitábamos un ambiente donde la mejor política fuera conocida para depurar
+IQL sin referencia externa. El juguete tiene 50 casas, 3 visitas por semana y
+10 semanas, y siempre hay 5 ladrones. Un ladrón encontrado deja de robar y otro
+empieza en una casa al azar. La `senal` se enciende en el 80 % de los ladrones
+y en el 10 % de las honestas. La `denuncia` se sortea cada semana con prob. 0,3
+en todas las casas, así que no informa nada. El historial lo genera un criterio
+que prioriza denuncias, con un 10 % de visitas al azar. Por construcción, imitar
+el historial debería rendir poco y un método que aprende de las recompensas
+debería acercarse a "visitar casas con señal todavía no inspeccionadas".
+
+### 2026-11-20 — Las políticas deterministas se estancaban en el juguete (#12)  (Joaquin)
+
+**Síntoma.** Con 3.000 y con 10.000 pasos, y con β ∈ {3, 10, 30} y
+τ ∈ {0,5; 0,7; 0,9}, IQL no pasaba del 37,5 % de visitas con hallazgo. La
+política "argmax de Q" de IQL tampoco pasaba del 39 %, y DQN llegaba al 43 %.
+La regla óptima observable (casas con señal, desempate al azar) acertaba el
+50 %. Con β = 3 y β = 10 la política de IQL daba exactamente los mismos números
+que BC (35,3 %, retorno 7,98).
+
+**Hipótesis.**
+1. Q aprende mal: pocas visitas fuera del criterio de denuncias (ε = 10 %) y la
+   red no generaliza a casas con señal y sin denuncia.
+2. La extracción de la política (AWR) no se aleja de BC: con β chico los pesos
+   son ≈ 1 y π copia el historial.
+3. El estado es ambiguo: nada registra que una casa se inspeccionó y estaba
+   limpia, así que una política determinista desempata siempre igual (menor
+   índice) y vuelve cada semana a las mismas casas honestas con señal. La regla
+   óptima no sufre esto porque desempata al azar.
+
+**Experimento discriminante.** Correr la misma regla óptima observable con
+desempate por índice en vez de al azar. Si la hipótesis 3 es cierta, tiene que
+caer al nivel de los métodos aprendidos sin tocar ninguna red.
+
+**Evidencia.** La regla óptima pasó de 50,3 % a 25,5 % de aciertos solo por
+cambiar el desempate (50 episodios de test). Agregamos la feature
+`inspeccionada_limpia`, que el diseño ya preveía ("resultados de inspecciones
+pasadas"). Con 3.000 pasos y semilla 0, el argmax de Q de IQL subió a 64,9 % y
+DQN a 61,8 %, ambos cerca de la nueva óptima observable (62,7 %). Los números
+idénticos entre BC e IQL se explican porque las features son binarias: dos
+políticas que ordenan igual las 32 combinaciones eligen las mismas casas.
+Barridos en commit `126d191`.
+
+**Lección.** Antes de tocar hiperparámetros, verificar que la mejor política
+posible con *esas* observaciones rinde lo que creemos, evaluándola con el mismo
+desempate que usan los métodos. **Para el pueblo grande (#8):** hoy las features
+solo guardan `antecedente_positivo`; falta una memoria de inspecciones sin
+hallazgo, o la regla fija y los métodos van a repetir el mismo problema.
+
+### 2026-11-20 — β de IQL en el juguete (#12)  (Joaquin)
+
+Con la feature nueva y 3.000 pasos (semilla 0, ε = 10 %): β = 3 deja la
+política igual a BC (38,7 %), β = 10 llega a 56,5 % (τ = 0,7) y 57,2 %
+(τ = 0,9), y β = 30 vuelve a caer a 38,8 %. Con β = 30, el 12 % de los pesos
+AWR toca el tope de 100: las acciones buenas y las regulares pesan lo mismo y
+se pierde la señal. Con ε = 10 % la acción favorita del historial tiene prob.
+≈ 0,9 y una casa al azar ≈ 0,002, así que π necesita exp(β·ΔA) del orden de
+450 para preferir la casa buena; con ΔA ≈ 0,5 eso pide β ≈ 12. Elegimos β = 10.
+La brecha entre la política (57 %) y el argmax de Q (65 %) es el costo de
+quedarse dentro del soporte del historial; E4 (ε = 0/5/20 %) debería mostrarla.
+
+### 2026-11-20 — Validación de IQL en el juguete con 3 semillas (#10, #12, #13)  (Joaquin)
+
+Tres semillas (historial y entrenamiento), 300 episodios de historial con
+ε = 10 % (9.000 transiciones), 3.000 pasos de entrenamiento con lotes de 256,
+50 episodios de test con semillas distintas a las del historial. Corrida
+`runs/20261120T214417Z_juguete`, código `126d191` con el árbol limpio.
+[Tabla](../outputs/results/juguete.csv).
+
+| Política | Aciertos cada 100 visitas | Retorno descontado |
+|---|---|---|
+| Azar | 8,9 | −0,05 |
+| Comportamiento (historial) | 26,0 | 5,12 |
+| BC | 36,3 ± 0,8 | 8,24 ± 0,25 |
+| DQN offline | 56,7 ± 1,8 | 14,60 ± 0,53 |
+| IQL (τ = 0,7, β = 10) | 57,1 ± 1,2 | 14,54 ± 0,33 |
+| IQL (τ = 0,9, β = 10) | 57,2 ± 1,2 | 14,55 ± 0,33 |
+| Óptima observable | 64,7 | 16,88 |
+| Oráculo | 100 | 27,44 |
+
+IQL más que duplica los aciertos del historial, supera a BC en todas las
+semillas y queda a 7,5 puntos de la mejor política posible con estas
+observaciones. Damos el criterio de #12 por cumplido en el juguete.
+
+DQN empata con IQL. En el juguete las features son 5 binarias, así que DQN casi
+no tiene acciones "fuera de distribución" que sobreestimar: toda combinación de
+features aparece en el historial gracias al 10 % al azar. Al final del
+entrenamiento, el Q medio sobre las acciones del historial es 6,1–6,9 en DQN y
+2,4 en IQL. No es evidencia de sobreestimación: DQN estima el valor de su
+política greedy y IQL con τ = 0,7 uno cercano al del historial. E2 tiene que
+compararlos contra el retorno real medido en el simulador, y es más probable que
+la diferencia aparezca en el pueblo grande, con features continuas.
+
+IQL, BC, DQN, el juguete y los tests se escribieron con asistencia de Claude
+Code (Claude Opus 5.5).
