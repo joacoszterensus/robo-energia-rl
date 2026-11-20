@@ -110,20 +110,20 @@ class Pueblo:
         variacion_mensual = rng.lognormal(sigma=0.15, size=(_MESES_POR_ANIO, config.n_casas))
         consumo_base = consumo_tipico * estacionalidad * variacion_mensual
         semillas = np.random.SeedSequence(seed).spawn(3)
+        self._consumo_base = consumo_base
+        self._consumo_tipico = consumo_tipico
+        forma = (_MESES_POR_ANIO, config.n_casas)
+        self._facturas = np.zeros(forma, dtype=np.float32)
+        self._promedios = np.zeros(forma, dtype=np.float32)
+        self._robo_kwh = np.zeros(forma)
+        self._meses_facturados = 0
         if config.usar_balance:
             rng_balance = np.random.default_rng(semillas[2])
-            facturas, self._balances = self._calcular_facturas_y_balances(consumo_base, rng_balance)
-        else:
-            facturas = consumo_base
-            facturas[:, self._verdad] *= config.fraccion_facturada
-        self._facturas = facturas.astype(np.float32)
-
-        facturas_por_transformador = self._facturas.reshape(
-            _MESES_POR_ANIO, config.n_transformadores, config.casas_por_transformador
-        )
-        self._promedios = np.repeat(
-            facturas_por_transformador.mean(axis=2), config.casas_por_transformador, axis=1
-        )
+            self._ruido_estandar = rng_balance.standard_normal(
+                (_MESES_POR_ANIO, config.n_transformadores)
+            )
+            self._balances = np.zeros((_MESES_POR_ANIO, config.n_transformadores))
+        self._facturar_hasta(0)
         self._visitadas = np.zeros(config.n_casas, dtype=bool)
         self._hallazgos_semana = np.zeros_like(self._visitadas)
         self._antecedentes_positivos = np.zeros_like(self._visitadas)
@@ -170,9 +170,10 @@ class Pueblo:
 
         semana_siguiente = semana
         if fin_semana and not done:
-            self._actualizar_historial()
-            self._refrescar_denuncias()
+            self._cerrar_semana(semana)
             semana_siguiente += 1
+        elif done:
+            self._facturar_hasta(_MESES_POR_ANIO - 1)
 
         mes = self._mes(semana)
         info = {
@@ -200,24 +201,46 @@ class Pueblo:
     def _mes(self, semana: int) -> int:
         return semana * _MESES_POR_ANIO // self.configuracion.semanas_por_anio
 
-    def _calcular_facturas_y_balances(
-        self, consumo_base: NDArray[np.float64], rng: np.random.Generator
-    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    def _facturar_hasta(self, mes: int) -> None:
+        """Factura los meses pendientes hasta `mes` inclusive."""
+        while self._meses_facturados <= mes:
+            self._facturar_mes(self._meses_facturados)
+            self._meses_facturados += 1
+
+    def _facturar_mes(self, mes: int) -> None:
+        """Fija factura, promedio, balance y robo del mes con la foto de quién roba al abrirlo."""
         config = self.configuracion
-        fraccion_sin_medidor = config.fraccion_robo_sin_medidor * (1 - config.fraccion_facturada)
-        consumo_entregado = consumo_base.copy()
-        consumo_entregado[:, self._verdad] *= 1 + fraccion_sin_medidor
+        foto = self._verdad.copy()
+        base = self._consumo_base[mes]
+        self._robo_kwh[mes] = base * (1 - config.fraccion_facturada) * foto
+        forma = (config.n_transformadores, config.casas_por_transformador)
+        if config.usar_balance:
+            fraccion_sin_medidor = config.fraccion_robo_sin_medidor * (1 - config.fraccion_facturada)
+            consumo_entregado = base.copy()
+            consumo_entregado[foto] *= 1 + fraccion_sin_medidor
 
-        # Solo la parte adulterada reduce la factura del consumo base.
-        facturas = consumo_base.copy()
-        facturas[:, self._verdad] *= config.fraccion_facturada + fraccion_sin_medidor
+            # Solo la parte adulterada reduce la factura del consumo base.
+            factura = base.copy()
+            factura[foto] *= config.fraccion_facturada + fraccion_sin_medidor
 
-        forma = (_MESES_POR_ANIO, config.n_transformadores, config.casas_por_transformador)
-        eficiencia = 1 - config.perdida_tecnica
-        entrada = consumo_entregado.reshape(forma).sum(axis=2) / eficiencia
-        facturado = facturas.reshape(forma).sum(axis=2)
-        ruido = rng.normal(0, config.ruido_balance_relativo * entrada)
-        return facturas, entrada * eficiencia - facturado + ruido
+            eficiencia = 1 - config.perdida_tecnica
+            entrada = consumo_entregado.reshape(forma).sum(axis=1) / eficiencia
+            facturado = factura.reshape(forma).sum(axis=1)
+            ruido = (config.ruido_balance_relativo * entrada) * self._ruido_estandar[mes]
+            self._balances[mes] = entrada * eficiencia - facturado + ruido
+        else:
+            factura = base.copy()
+            factura[foto] *= config.fraccion_facturada
+        self._facturas[mes] = factura.astype(np.float32)
+        self._promedios[mes] = np.repeat(
+            self._facturas[mes].reshape(forma).mean(axis=1), config.casas_por_transformador
+        )
+
+    def _cerrar_semana(self, semana: int) -> None:
+        """Cierra la semana: actualiza el historial, factura el mes que abre y sortea denuncias."""
+        self._actualizar_historial()
+        self._facturar_hasta(self._mes(semana + 1))
+        self._refrescar_denuncias()
 
     def _refrescar_denuncias(self) -> None:
         self._denuncias = (
