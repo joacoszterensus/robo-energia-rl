@@ -1,0 +1,19 @@
+semillas: [0, 1, 2]
+episodios_test: 50
+historial:
+  episodios: 300        # 300 episodios × 30 pasos = 9.000 transiciones
+  epsilon: 0.1
+entrenamiento:
+  pasos: 3000
+  tam_lote: 256
+  cada: 250
+  hilos: 4
+metodos:
+  bc: {}
+  dqn: {}
+  iql:                  # β = 3 se queda en BC; β = 30 recorta 12 % de los pesos (ver bitácora)
+    tau: 0.7
+    beta: 10.0
+  iql_tau09:
+    tau: 0.9
+    beta: 10.0

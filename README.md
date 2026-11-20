@@ -44,8 +44,8 @@ recuperada. 3 semillas.
 | 19/11 | Métodos andando |
 | 22/11 | Corte para extensiones |
 | 24/11 | Experimentos E1–E4 |
-| 29/11 23:59 | Entrega en Campus |
-| ~10/12 | Defensa oral |
+| ~~29/11~~ 07/12 | Entrega en Campus (se postergó) |
+| a confirmar | Defensa oral |
 
 ## Estructura
 
@@ -116,6 +116,35 @@ y compara zonas con y sin infractores. Podés correrla directamente desde la
 raíz con la misma instalación. Regenera las cifras y el gráfico a partir de
 [su configuración](configs/balance_transformador.yaml).
 [Distribución del balance por zona](outputs/figures/balance_transformador.png).
+
+## Métodos offline y pueblo de juguete
+
+[`juguete.py`](src/robo_energia/juguete.py) es un pueblo de 50 casas con la
+misma interfaz que el pueblo grande, donde la mejor política observable es
+conocida: visitar casas con `senal` que todavía no se encontraron. El historial
+lo genera un criterio que prioriza denuncias (que en el juguete no informan)
+más una fracción ε al azar. Sirve para depurar los métodos antes de usarlos en
+el pueblo.
+
+Los métodos están en [`metodos/`](src/robo_energia/metodos/) y usan las redes
+Deep Sets de [`redes.py`](src/robo_energia/redes.py):
+
+- [`iql.py`](src/robo_energia/metodos/iql.py): IQL con V por expectil, dos Q
+  con mínimo de las redes objetivo y política por AWR.
+- [`bc.py`](src/robo_energia/metodos/bc.py): behavioral cloning.
+- [`dqn.py`](src/robo_energia/metodos/dqn.py): DQN offline sin correcciones.
+
+[`datos.py`](src/robo_energia/datos.py) apila una lista de `Transicion` en
+tensores y muestrea lotes; [`comun.py`](src/robo_energia/metodos/comun.py)
+tiene el loop de entrenamiento y la evaluación por episodios.
+
+```bash
+python scripts/validar_juguete.py --config configs/juguete.yaml
+```
+
+Entrena los tres métodos con 3 semillas, evalúa en 50 episodios de test y
+guarda la corrida en `runs/` y la tabla en
+[`outputs/results/juguete.csv`](outputs/results/juguete.csv).
 
 ## Contrato y registro de corridas
 
