@@ -1,5 +1,6 @@
 """Pueblo v0 con consumos sintéticos e inspecciones semanales."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -101,15 +102,16 @@ class Pueblo:
         config = self.configuracion
         rng = np.random.default_rng(seed)
         n_ladrones = round(config.n_casas * config.prevalencia)
-        self._verdad = np.zeros(config.n_casas, dtype=bool)
-        self._verdad[rng.choice(config.n_casas, size=n_ladrones, replace=False)] = True
+        self._robando = np.zeros(config.n_casas, dtype=bool)
+        self._robando[rng.choice(config.n_casas, size=n_ladrones, replace=False)] = True
 
         consumo_tipico = rng.lognormal(mean=np.log(250), sigma=0.45, size=config.n_casas)
         meses = np.arange(_MESES_POR_ANIO)[:, None]
         estacionalidad = 1 + 0.18 * np.cos(2 * np.pi * meses / _MESES_POR_ANIO)
         variacion_mensual = rng.lognormal(sigma=0.15, size=(_MESES_POR_ANIO, config.n_casas))
         consumo_base = consumo_tipico * estacionalidad * variacion_mensual
-        semillas = np.random.SeedSequence(seed).spawn(3)
+        semillas = np.random.SeedSequence(seed).spawn(4)
+        self._rng_dinamica = np.random.default_rng(semillas[3])
         self._consumo_base = consumo_base
         self._consumo_tipico = consumo_tipico
         forma = (_MESES_POR_ANIO, config.n_casas)
@@ -133,9 +135,6 @@ class Pueblo:
             config.n_casas, _HALLAZGOS_PREVIOS_PRIOR / _VISITAS_PREVIAS_PRIOR, dtype=np.float32
         )
         self._rng_denuncias = np.random.default_rng(semillas[1])
-        self._probabilidades_denuncia = np.where(
-            self._verdad, config.prob_denuncia_con_robo, config.prob_denuncia_sin_robo
-        )
         self._refrescar_denuncias()
         self._visitas = 0
         return self._observacion(0)
@@ -159,7 +158,7 @@ class Pueblo:
             raise ValueError("La casa ya fue inspeccionada esta semana.")
 
         semana = self._visitas // config.visitas_por_semana
-        hallazgo = bool(self._verdad[casa])
+        hallazgo = bool(self._robando[casa])
         recompensa = 1.0 if hallazgo else -0.1
         self._visitadas[casa] = True
         self._hallazgos_semana[casa] = hallazgo
@@ -196,7 +195,7 @@ class Pueblo:
         """Devuelve una copia de las etiquetas latentes para el oráculo y la evaluación."""
         if self._visitas is None:
             raise RuntimeError("Llamá a reset para generar la verdad del pueblo.")
-        return self._verdad.copy()
+        return self._robando.copy()
 
     def _mes(self, semana: int) -> int:
         return semana * _MESES_POR_ANIO // self.configuracion.semanas_por_anio
@@ -210,7 +209,7 @@ class Pueblo:
     def _facturar_mes(self, mes: int) -> None:
         """Fija factura, promedio, balance y robo del mes con la foto de quién roba al abrirlo."""
         config = self.configuracion
-        foto = self._verdad.copy()
+        foto = self._robando.copy()
         base = self._consumo_base[mes]
         self._robo_kwh[mes] = base * (1 - config.fraccion_facturada) * foto
         forma = (config.n_transformadores, config.casas_por_transformador)
@@ -243,9 +242,11 @@ class Pueblo:
         self._refrescar_denuncias()
 
     def _refrescar_denuncias(self) -> None:
-        self._denuncias = (
-            self._rng_denuncias.random(self.configuracion.n_casas) < self._probabilidades_denuncia
+        config = self.configuracion
+        probabilidades = np.where(
+            self._robando, config.prob_denuncia_con_robo, config.prob_denuncia_sin_robo
         )
+        self._denuncias = self._rng_denuncias.random(config.n_casas) < probabilidades
 
     def _actualizar_historial(self) -> None:
         config = self.configuracion
@@ -319,13 +320,17 @@ class PoliticaReglaFija:
 
 
 class PoliticaOraculo:
-    """Prioriza los robos disponibles a partir de la verdad del pueblo."""
+    """Prioriza los robos disponibles a partir de la verdad del pueblo.
 
-    def __init__(self, verdad: NDArray[np.bool_]) -> None:
-        self._verdad = verdad.copy()
+    Si recibe una función, la llama en cada decisión para seguir la dinámica.
+    """
+
+    def __init__(self, verdad: NDArray[np.bool_] | Callable[[], NDArray[np.bool_]]) -> None:
+        self._verdad = verdad if callable(verdad) else verdad.copy()
 
     def elegir(self, obs: Observacion) -> int:
-        robos_disponibles = self._verdad & obs.disponibles
+        verdad = self._verdad() if callable(self._verdad) else self._verdad
+        robos_disponibles = verdad & obs.disponibles
         candidatas = robos_disponibles if robos_disponibles.any() else obs.disponibles
         return int(np.flatnonzero(candidatas)[0])
 
@@ -347,7 +352,7 @@ def comparar_politicas(semilla: int, **parametros: int | float) -> list[dict]:
         elif nombre == "regla_fija":
             politica = PoliticaReglaFija()
         else:
-            politica = PoliticaOraculo(pueblo.verdad_oraculo())
+            politica = PoliticaOraculo(pueblo.verdad_oraculo)
         visitas = hallazgos = 0
         casas_visitadas: set[int] = set()
         infractores_visitados: set[int] = set()
