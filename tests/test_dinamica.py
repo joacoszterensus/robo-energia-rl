@@ -160,33 +160,54 @@ def test_sin_efecto_vecinos_inspeccionar_no_cambia_a_las_demas():
 
 
 def test_pueblo_estable_con_reposicion():
+    """Lleva un libro propio de los frenados a partir de lo observable y de los plazos del plan."""
     pueblo = Pueblo(
         **_CHICO, prevalencia=0.1, semanas_por_anio=156, frenar_hallados=True,
         efecto_vecinos=True, reponer_ladrones=True,
     )
     obs = pueblo.reset(4)
     oraculo = PoliticaOraculo(pueblo.verdad_oraculo)
-    cupos = round(100 * 0.1)
-    assert pueblo._cupos == cupos
+    cupos = 10
+    activos_antes = pueblo.verdad_oraculo()
+    libro: dict[int, tuple[int, bool]] = {}  # casa -> (semana en que vence, ocupa cupo)
+    hallados: set[int] = set()
     done = False
     visitas = 0
+    nuevos_repuestos = 0
     while not done:
-        obs, _, _, done, _ = pueblo.step(oraculo.elegir(obs))
+        obs, _, _, done, info = pueblo.step(oraculo.elegir(obs))
         visitas += 1
+        if info["hallazgo"]:
+            hallados.add(info["casa"])
         if visitas % 3 or done:
             continue
-        frenadas = pueblo._frenada_hasta >= 0
-        ocupadas = pueblo._robando | (frenadas & (pueblo._frenada_por_vecino | pueblo._volvera))
-        assert ocupadas.sum() == cupos
-        assert pueblo.verdad_oraculo().sum() <= cupos
+        semana = visitas // 3 - 1
+        activos = pueblo.verdad_oraculo()
+        for casa in np.flatnonzero(activos_antes & ~activos):
+            if casa in hallados:
+                libro[int(casa)] = (semana + 26, bool(pueblo._volvera[casa]))
+            else:
+                libro[int(casa)] = (semana + 8, True)
+        for casa, (vence, vuelve) in list(libro.items()):
+            if vence == semana:
+                # Quien no vuelve queda libre y la reposición puede elegirla de nuevo.
+                assert activos[casa] or not vuelve
+                del libro[casa]
+        nuevos_repuestos += int((activos & ~activos_antes).sum())
+        ocupados = activos.sum() + sum(ocupa for _, ocupa in libro.values())
+        assert ocupados == cupos
+        assert activos.sum() <= cupos
+        activos_antes = activos
+        hallados.clear()
+    assert nuevos_repuestos > 0
 
 
 def _avanzar_hasta_semana(pueblo, semana, ocupadas):
     """Inspecciona casas limpias hasta quedar al comienzo de `semana` (desde 0)."""
     por_semana = pueblo.configuracion.visitas_por_semana
     limpias = [c for c in np.flatnonzero(~pueblo.verdad_oraculo()) if c not in ocupadas]
-    for visita in range(semana * por_semana):
-        pueblo.step(int(limpias[visita]))
+    while pueblo._visitas < semana * por_semana:
+        pueblo.step(int(limpias[pueblo._visitas % len(limpias)]))
 
 
 def test_cobro_retroactivo_con_antiguedad_forzada():
@@ -214,6 +235,26 @@ def test_cobro_retroactivo_con_antiguedad_forzada():
     assert info["cobro_kwh"] == 0.0
 
 
+def test_rehallazgo_en_mes_posterior_cobra_solo_lo_nuevo():
+    pueblo = Pueblo(
+        **_CHICO, usar_balance=True, cobro_retroactivo=True, fraccion_cobro=0.5, prevalencia=0.2,
+    )
+    pueblo.reset(6)
+    ladrones = np.flatnonzero(pueblo.verdad_oraculo())
+    ladron = int(ladrones[0])
+    pueblo._meses_previos[ladron] = 0
+    base = pueblo._consumo_base[:, ladron]
+    ocupadas = set(ladrones)
+
+    _avanzar_hasta_semana(pueblo, 13, ocupadas)  # mes 3
+    _, _, _, _, info = pueblo.step(ladron)
+    assert info["cobro_kwh"] == pytest.approx(0.5 * 0.35 * base[:3].sum())
+    _avanzar_hasta_semana(pueblo, 26, ocupadas)  # mes 6
+    _, _, _, _, info = pueblo.step(ladron)
+    assert info["mes"] == 7
+    assert info["cobro_kwh"] == pytest.approx(0.5 * 0.35 * base[3:6].sum())
+
+
 def test_cobro_apagado_vale_cero():
     pueblo = Pueblo(**_CHICO, usar_balance=True, prevalencia=0.2)
     pueblo.reset(6)
@@ -223,26 +264,37 @@ def test_cobro_apagado_vale_cero():
     assert info["cobro_kwh"] == 0.0
 
 
-def test_recompensa_economica_sigue_la_formula():
-    parametros = dict(
+def test_recompensa_economica_con_numeros_calculados_a_mano():
+    """Sin ruido, el balance de un mes es 0,35 por el consumo base de los ladrones de ese mes."""
+    pueblo = Pueblo(
         **_CHICO, usar_balance=True, cobro_retroactivo=True, semanas_por_anio=12,
-        tarifa_kwh=100.0, costo_visita=500.0,
+        ruido_balance_relativo=0.0, tarifa_kwh=100.0, costo_visita=500.0, prevalencia=0.1,
+        recompensa="economica",
     )
-    simple = Pueblo(**parametros)
-    economica = Pueblo(**parametros, recompensa="economica")
-    simple.reset(7)
-    economica.reset(7)
-    visitas = np.arange(economica.configuracion.visitas_por_anio)
-    for visita in visitas:
-        casa = int(visita % 100)
-        _, r_simple, _, _, info_simple = simple.step(casa)
-        _, r_eco, _, _, info = economica.step(casa)
-        perdida = sum(float(b.sum()) for b in info["balances_cerrados_kwh"].values())
-        esperado = 100.0 * info["cobro_kwh"] - 500.0 - 100.0 * perdida
-        assert info["r_economica"] == pytest.approx(esperado)
-        assert info_simple["r_economica"] == pytest.approx(esperado)
-        assert info["r_simple"] == r_simple == (1.0 if info["hallazgo"] else -0.1)
-        assert r_eco == info["r_economica"]
+    pueblo.reset(7)
+    pueblo._meses_previos[:] = 0
+    ladrones = np.flatnonzero(pueblo.verdad_oraculo())
+    base = pueblo._consumo_base
+    limpias = [c for c in range(100) if c not in set(ladrones)]
+    recompensas = []
+    # Semanas 0 y 1: seis visitas limpias; cada tercera cierra un mes (un mes por semana).
+    for visita in range(6):
+        _, r, _, _, info = pueblo.step(int(limpias[visita]))
+        recompensas.append(r)
+    perdida_0 = 0.35 * base[0, ladrones].sum()
+    perdida_1 = 0.35 * base[1, ladrones].sum()
+    assert recompensas[:2] == [-500.0, -500.0]
+    assert recompensas[2] == pytest.approx(-500.0 - 100.0 * perdida_0)
+    assert recompensas[3:5] == [-500.0, -500.0]
+    assert recompensas[5] == pytest.approx(-500.0 - 100.0 * perdida_1)
+    assert perdida_0 > 0
+
+    # Semana 2: se halla a un ladrón y se cobra la mitad del robo de los meses 0 y 1.
+    ladron = int(ladrones[0])
+    _, r, _, _, info = pueblo.step(ladron)
+    cobro = 0.5 * 0.35 * (base[0, ladron] + base[1, ladron])
+    assert info["cobro_kwh"] == pytest.approx(cobro)
+    assert r == pytest.approx(100.0 * cobro - 500.0)
 
 
 def test_recompensa_economica_requiere_balance():
