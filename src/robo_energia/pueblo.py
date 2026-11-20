@@ -171,6 +171,11 @@ class Pueblo:
             )
             self._balances = np.zeros((_MESES_POR_ANIO, config.n_transformadores))
         self._semana_ultima_negativa = np.full(config.n_casas, -1, dtype=np.int64)
+        self._cupos = n_ladrones
+        self._frenada_hasta = np.full(config.n_casas, -1, dtype=np.int64)
+        self._volvera = np.zeros(config.n_casas, dtype=bool)
+        self._frenada_por_vecino = np.zeros(config.n_casas, dtype=bool)
+        self._hallazgos_transformador = np.zeros(config.n_transformadores, dtype=np.int64)
         self._facturar_hasta(0)
         self._visitadas = np.zeros(config.n_casas, dtype=bool)
         self._hallazgos_semana = np.zeros_like(self._visitadas)
@@ -281,11 +286,37 @@ class Pueblo:
             self._facturas[mes].reshape(forma).mean(axis=1), config.casas_por_transformador
         )
 
+    def _aplicar_dinamica(self, semana: int) -> None:
+        """Cambia quién roba al cierre de la semana: frenos, vecinos, vencimientos y reposición.
+
+        El orden es el de los comentarios numerados. Los hallazgos de la semana
+        se leen de `_hallazgos_semana`, que todavía no se reinició.
+        """
+        config = self.configuracion
+        rng = self._rng_dinamica
+        # 1. Los hallados dejan de robar y quizá vuelvan al terminar el freno.
+        if config.frenar_hallados:
+            hallados = np.flatnonzero(self._hallazgos_semana)
+            if hallados.size:
+                self._robando[hallados] = False
+                self._frenada_hasta[hallados] = semana + config.semanas_freno_hallado
+                self._volvera[hallados] = rng.random(hallados.size) < config.prob_retorno_hallado
+                self._frenada_por_vecino[hallados] = False
+
+        # 3. Al terminar el freno, la casa vuelve a robar solo si le tocaba volver.
+        vencidas = np.flatnonzero(self._frenada_hasta == semana)
+        if vencidas.size:
+            self._robando[vencidas] = self._volvera[vencidas]
+            self._frenada_hasta[vencidas] = -1
+            self._volvera[vencidas] = False
+            self._frenada_por_vecino[vencidas] = False
+
     def _cerrar_semana(self, semana: int) -> None:
         """Cierra la semana: actualiza el historial, factura el mes que abre y sortea denuncias."""
-        inspeccionadas = self._visitadas
-        self._semana_ultima_negativa[inspeccionadas & ~self._hallazgos_semana] = semana
+        self._semana_ultima_negativa[self._visitadas & ~self._hallazgos_semana] = semana
         self._semana_ultima_negativa[self._hallazgos_semana] = -1
+        if self.configuracion.dinamica_activa:
+            self._aplicar_dinamica(semana)
         self._actualizar_historial()
         self._facturar_hasta(self._mes(semana + 1))
         self._refrescar_denuncias()

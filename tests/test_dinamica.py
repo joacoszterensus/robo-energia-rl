@@ -63,3 +63,56 @@ def test_regla_con_memoria_no_repite_casas_limpias():
         obs, _, _, done, info = pueblo.step(casa)
         if not info["hallazgo"]:
             limpias_visitadas.add(info["casa"])
+
+
+def test_frenado_exacto_de_26_semanas():
+    pueblo = Pueblo(
+        **_CHICO, semanas_por_anio=60, frenar_hallados=True, prob_retorno_hallado=1.0
+    )
+    pueblo.reset(2)
+    ladron = int(np.flatnonzero(pueblo.verdad_oraculo())[0])
+    limpias = np.flatnonzero(~pueblo.verdad_oraculo())
+    pueblo.step(ladron)
+    pueblo.step(int(limpias[0]))
+    pueblo.step(int(limpias[1]))
+    estados = []
+    for semana in range(1, 28):
+        estados.append(bool(pueblo.verdad_oraculo()[ladron]))
+        for casa in limpias[2 * semana:2 * semana + 3]:
+            pueblo.step(int(casa))
+    estados.append(bool(pueblo.verdad_oraculo()[ladron]))
+    assert estados[:26] == [False] * 26
+    assert estados[26] is True
+
+
+def test_sin_retorno_el_hallado_no_vuelve():
+    pueblo = Pueblo(
+        **_CHICO, semanas_por_anio=40, frenar_hallados=True, prob_retorno_hallado=0.0
+    )
+    pueblo.reset(2)
+    ladron = int(np.flatnonzero(pueblo.verdad_oraculo())[0])
+    limpias = np.flatnonzero(~pueblo.verdad_oraculo())
+    pueblo.step(ladron)
+    pueblo.step(int(limpias[0]))
+    pueblo.step(int(limpias[1]))
+    for semana in range(1, 35):
+        for casa in limpias[2 * semana:2 * semana + 3]:
+            pueblo.step(int(casa))
+        assert not pueblo.verdad_oraculo()[ladron]
+
+
+def test_fraccion_de_retorno_cerca_de_la_mitad():
+    volveran = []
+    for semilla in range(3):
+        pueblo = Pueblo(
+            n_transformadores=20, casas_por_transformador=100, visitas_por_semana=100,
+            frenar_hallados=True,
+        )
+        pueblo.reset(semilla)
+        ladrones = np.flatnonzero(pueblo.verdad_oraculo())
+        for casa in ladrones:
+            pueblo.step(int(casa))
+        assert not pueblo.verdad_oraculo()[ladrones].any()
+        volveran.extend(pueblo._volvera[ladrones])
+    assert len(volveran) >= 200
+    assert np.mean(volveran) == pytest.approx(0.5, abs=0.1)
