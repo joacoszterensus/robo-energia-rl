@@ -51,6 +51,7 @@ class ConfiguracionPueblo:
     semanas_freno_vecino: int = 8
     reponer_ladrones: bool = False
     cobro_retroactivo: bool = False
+    factura_mes_cerrado: bool = False
     fraccion_cobro: float = 0.5
     meses_cobro: int = 12
     recompensa: str = "simple"
@@ -87,6 +88,7 @@ class ConfiguracionPueblo:
         for nombre in (
             "usar_balance", "usar_memoria_inspeccion", "frenar_hallados", "efecto_vecinos",
             "reponer_ladrones", "cobro_retroactivo",
+            "factura_mes_cerrado",
         ):
             if not isinstance(getattr(self, nombre), (bool, np.bool_)):
                 raise ValueError(f"{nombre} debe ser booleano.")
@@ -427,8 +429,11 @@ class Pueblo:
     def _observacion(self, semana: int, done: bool = False) -> Observacion:
         config = self.configuracion
         mes = self._mes(semana)
+        # Con `factura_mes_cerrado` se muestra el último mes cerrado, que ya no depende
+        # de los cambios de quién roba al abrir el mes.
+        mes_factura = mes - 1 if config.factura_mes_cerrado and mes > 0 else mes
         columnas = (
-            self._facturas[mes], self._promedios[mes], self._visitadas,
+            self._facturas[mes_factura], self._promedios[mes_factura], self._visitadas,
             self._denuncias, self._antecedentes_positivos, self._tasas_por_casa,
         )
         if config.usar_balance:

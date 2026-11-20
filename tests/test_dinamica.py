@@ -268,3 +268,34 @@ def test_regresion_v0_coincide_con_el_csv():
                 assert obtenida[clave] == valor
             else:
                 assert obtenida[clave] == pytest.approx(float(valor), abs=1e-6)
+
+
+def _factura_visible_por_semana(factura_mes_cerrado):
+    """Facturas visibles al comenzar cada semana (un mes por semana) con una reposición en la 0."""
+    pueblo = Pueblo(
+        **_CHICO, prevalencia=0.1, semanas_por_anio=12, frenar_hallados=True,
+        prob_retorno_hallado=0.0, reponer_ladrones=True,
+        factura_mes_cerrado=factura_mes_cerrado,
+    )
+    obs = pueblo.reset(8)
+    inicial = pueblo.verdad_oraculo()
+    visibles = [obs.features[:, 0].copy()]
+    ladron = int(np.flatnonzero(inicial)[0])
+    limpias = np.flatnonzero(~inicial)
+    for semana in range(3):
+        casas = [ladron, limpias[0], limpias[1]] if semana == 0 else limpias[3 * semana:3 * semana + 3]
+        for casa in casas:
+            obs, *_ = pueblo.step(int(casa))
+        visibles.append(obs.features[:, 0].copy())
+    nuevos = pueblo.verdad_oraculo() & ~inicial
+    return visibles, nuevos
+
+
+def test_factura_mes_cerrado_no_filtra_la_reposicion():
+    visibles, nuevos = _factura_visible_por_semana(True)
+    assert nuevos.any()
+    np.testing.assert_array_equal(visibles[1], visibles[0])
+    assert not np.array_equal(visibles[2][nuevos], visibles[0][nuevos])
+
+    sin_flag, _ = _factura_visible_por_semana(False)
+    assert not np.array_equal(sin_flag[1][nuevos], sin_flag[0][nuevos])

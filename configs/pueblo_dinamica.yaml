@@ -28,3 +28,4 @@ pueblo:
   recompensa: economica
   tarifa_kwh: 150.0  # PROVISORIO, a confirmar (ARS/kWh)
   costo_visita: 30000.0  # PROVISORIO, a confirmar (ARS por visita)
+  factura_mes_cerrado: true
