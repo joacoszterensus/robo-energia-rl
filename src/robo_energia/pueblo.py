@@ -303,6 +303,27 @@ class Pueblo:
                 self._volvera[hallados] = rng.random(hallados.size) < config.prob_retorno_hallado
                 self._frenada_por_vecino[hallados] = False
 
+        # 2. Cada múltiplo de hallazgos en un transformador frena a un ladrón activo de la misma
+        # zona. Sin candidatos, el cruce se pierde.
+        if config.efecto_vecinos:
+            forma = (config.n_transformadores, config.casas_por_transformador)
+            anteriores = self._hallazgos_transformador.copy()
+            self._hallazgos_transformador += self._hallazgos_semana.reshape(forma).sum(axis=1)
+            umbral = config.hallazgos_por_vecino_frenado
+            cruces = self._hallazgos_transformador // umbral - anteriores // umbral
+            casas_zona = config.casas_por_transformador
+            for zona in np.flatnonzero(cruces):
+                inicio = zona * casas_zona
+                for _ in range(cruces[zona]):
+                    activos = inicio + np.flatnonzero(self._robando[inicio:inicio + casas_zona])
+                    if activos.size == 0:
+                        break
+                    vecina = int(rng.choice(activos))
+                    self._robando[vecina] = False
+                    self._frenada_hasta[vecina] = semana + config.semanas_freno_vecino
+                    self._volvera[vecina] = True
+                    self._frenada_por_vecino[vecina] = True
+
         # 3. Al terminar el freno, la casa vuelve a robar solo si le tocaba volver.
         vencidas = np.flatnonzero(self._frenada_hasta == semana)
         if vencidas.size:

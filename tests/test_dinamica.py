@@ -116,3 +116,38 @@ def test_fraccion_de_retorno_cerca_de_la_mitad():
         volveran.extend(pueblo._volvera[ladrones])
     assert len(volveran) >= 200
     assert np.mean(volveran) == pytest.approx(0.5, abs=0.1)
+
+
+def test_vecinos_frenan_un_ladron_activo_de_la_misma_zona():
+    parametros = dict(**_CHICO, prevalencia=0.4, semanas_por_anio=20)
+    pueblo = Pueblo(**parametros, efecto_vecinos=True)
+    pueblo.reset(3)
+    inicial = pueblo.verdad_oraculo()
+    por_zona = inicial.reshape(4, 25)
+    zona = int(np.flatnonzero(por_zona.sum(axis=1) >= 4)[0])
+    ladrones = zona * 25 + np.flatnonzero(por_zona[zona])
+    limpias = np.flatnonzero(~inicial)
+    for casa in ladrones[:3]:
+        pueblo.step(int(casa))
+
+    tras_cierre = pueblo.verdad_oraculo()
+    frenados = np.flatnonzero(inicial & ~tras_cierre)
+    assert frenados.size == 1
+    assert zona * 25 <= frenados[0] < (zona + 1) * 25
+    otras = np.arange(100) // 25 != zona
+    np.testing.assert_array_equal(tras_cierre[otras], inicial[otras])
+
+    for semana in range(1, 9):
+        assert not pueblo.verdad_oraculo()[frenados[0]]
+        for casa in limpias[3 * semana:3 * semana + 3]:
+            pueblo.step(int(casa))
+    np.testing.assert_array_equal(pueblo.verdad_oraculo(), inicial)
+
+
+def test_sin_efecto_vecinos_inspeccionar_no_cambia_a_las_demas():
+    pueblo = Pueblo(**_CHICO, prevalencia=0.4)
+    pueblo.reset(3)
+    inicial = pueblo.verdad_oraculo()
+    for casa in np.flatnonzero(inicial)[:3]:
+        pueblo.step(int(casa))
+    np.testing.assert_array_equal(pueblo.verdad_oraculo(), inicial)
