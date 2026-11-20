@@ -1,0 +1,65 @@
+import numpy as np
+import pytest
+
+from robo_energia.pueblo import NOMBRES_FEATURES, PoliticaReglaFija, Pueblo
+
+_NOMBRE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
+_CHICO = dict(n_transformadores=4, casas_por_transformador=25, visitas_por_semana=3)
+
+
+def test_memoria_solo_con_flag_y_decae_por_semana():
+    sin_flag = Pueblo(**_CHICO)
+    assert sin_flag.nombres_features == NOMBRES_FEATURES
+    assert sin_flag.reset(1).features.shape[1] == len(NOMBRES_FEATURES)
+
+    pueblo = Pueblo(**_CHICO, usar_memoria_inspeccion=True, usar_balance=True)
+    assert pueblo.nombres_features[-1] == _NOMBRE_MEMORIA
+    columna = pueblo.nombres_features.index(_NOMBRE_MEMORIA)
+    obs = pueblo.reset(1)
+    np.testing.assert_array_equal(obs.features[:, columna], 0)
+
+    verdad = pueblo.verdad_oraculo()
+    limpia, positiva = np.flatnonzero(~verdad)[0], np.flatnonzero(verdad)[0]
+    otra = np.flatnonzero(~verdad)[1]
+    for casa in (limpia, positiva, otra):
+        obs, *_ = pueblo.step(int(casa))
+    assert obs.features[limpia, columna] == pytest.approx(1.0)
+    assert obs.features[positiva, columna] == 0
+    for semanas in range(1, 5):
+        for casa in np.flatnonzero(~verdad)[2:5]:
+            obs, *_ = pueblo.step(int(casa))
+        assert obs.features[limpia, columna] == pytest.approx(1 - semanas / 26, abs=1e-6)
+        assert obs.features[positiva, columna] == 0
+
+    # Una casa con hallazgo después de una negativa vuelve a 0.
+    pueblo = Pueblo(**_CHICO, usar_memoria_inspeccion=True, memoria_inspeccion_semanas=2)
+    obs = pueblo.reset(1)
+    columna = pueblo.nombres_features.index(_NOMBRE_MEMORIA)
+    verdad = pueblo.verdad_oraculo()
+    limpias = np.flatnonzero(~verdad)
+    for casa in limpias[:3]:
+        obs, *_ = pueblo.step(int(casa))
+    assert obs.features[limpias[0], columna] == 1
+    for casa in limpias[3:6]:
+        obs, *_ = pueblo.step(int(casa))
+    assert obs.features[limpias[0], columna] == pytest.approx(0.5)
+    for casa in limpias[6:9]:
+        obs, *_ = pueblo.step(int(casa))
+    assert obs.features[limpias[0], columna] == 0
+
+
+def test_regla_con_memoria_no_repite_casas_limpias():
+    pueblo = Pueblo(
+        **_CHICO, usar_memoria_inspeccion=True, semanas_por_anio=12,
+        prob_denuncia_con_robo=0.0, prob_denuncia_sin_robo=0.0,
+    )
+    politica = PoliticaReglaFija(pueblo.nombres_features)
+    obs = pueblo.reset(5)
+    limpias_visitadas: set[int] = set()
+    done = False
+    while not done:
+        casa = politica.elegir(obs)
+        assert casa not in limpias_visitadas
+        obs, _, _, done, info = pueblo.step(casa)
+        if not info["hallazgo"]:
+            limpias_visitadas.add(info["casa"])

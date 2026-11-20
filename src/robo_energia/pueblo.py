@@ -17,6 +17,7 @@ NOMBRES_FEATURES = (
     "tasa_hallazgos_zona",
 )
 _NOMBRES_FEATURES_BALANCE = ("balance_transformador_kwh", "balance_disponible")
+_NOMBRE_FEATURE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
 
 _MESES_POR_ANIO = 12
 _HALLAZGOS_PREVIOS_PRIOR = 1
@@ -40,26 +41,62 @@ class ConfiguracionPueblo:
     fraccion_robo_sin_medidor: float = 0.30
     perdida_tecnica: float = 0.07
     ruido_balance_relativo: float = 0.01
+    usar_memoria_inspeccion: bool = False
+    memoria_inspeccion_semanas: int = 26
+    frenar_hallados: bool = False
+    semanas_freno_hallado: int = 26
+    prob_retorno_hallado: float = 0.5
+    efecto_vecinos: bool = False
+    hallazgos_por_vecino_frenado: int = 3
+    semanas_freno_vecino: int = 8
+    reponer_ladrones: bool = False
+    cobro_retroactivo: bool = False
+    fraccion_cobro: float = 0.5
+    meses_cobro: int = 12
+    recompensa: str = "simple"
+    tarifa_kwh: float = 150.0  # ARS/kWh, a confirmar
+    costo_visita: float = 30000.0  # ARS por visita, a confirmar
 
     def __post_init__(self) -> None:
         for nombre in (
-            "n_transformadores", "casas_por_transformador", "visitas_por_semana", "semanas_por_anio"
+            "n_transformadores", "casas_por_transformador", "visitas_por_semana", "semanas_por_anio",
+            "memoria_inspeccion_semanas", "semanas_freno_hallado", "hallazgos_por_vecino_frenado",
+            "semanas_freno_vecino", "meses_cobro",
         ):
             valor = getattr(self, nombre)
             if isinstance(valor, (bool, np.bool_)) or not isinstance(valor, (int, np.integer)):
                 raise ValueError(f"{nombre} debe ser entero.")
         if min(self.n_transformadores, self.casas_por_transformador, self.semanas_por_anio) < 1:
             raise ValueError("El pueblo y el año deben tener tamaño positivo.")
+        if min(
+            self.memoria_inspeccion_semanas, self.semanas_freno_hallado,
+            self.hallazgos_por_vecino_frenado, self.semanas_freno_vecino,
+        ) < 1:
+            raise ValueError("Las memorias, los frenos y el umbral de vecinos deben ser positivos.")
+        if not 1 <= self.meses_cobro <= _MESES_POR_ANIO:
+            raise ValueError("meses_cobro debe estar entre 1 y 12.")
         if not 1 <= self.visitas_por_semana <= self.n_casas:
             raise ValueError("Las visitas por semana deben estar entre 1 y el número de casas.")
         for nombre in (
             "prevalencia", "fraccion_facturada", "descuento_entre_semanas",
             "prob_denuncia_con_robo", "prob_denuncia_sin_robo", "fraccion_robo_sin_medidor",
+            "prob_retorno_hallado", "fraccion_cobro",
         ):
             if not 0 <= getattr(self, nombre) <= 1:
                 raise ValueError(f"{nombre} debe estar entre 0 y 1.")
-        if not isinstance(self.usar_balance, (bool, np.bool_)):
-            raise ValueError("usar_balance debe ser booleano.")
+        for nombre in (
+            "usar_balance", "usar_memoria_inspeccion", "frenar_hallados", "efecto_vecinos",
+            "reponer_ladrones", "cobro_retroactivo",
+        ):
+            if not isinstance(getattr(self, nombre), (bool, np.bool_)):
+                raise ValueError(f"{nombre} debe ser booleano.")
+        if self.recompensa not in ("simple", "economica"):
+            raise ValueError("recompensa debe ser 'simple' o 'economica'.")
+        if self.recompensa == "economica" and not self.usar_balance:
+            raise ValueError("La recompensa económica requiere usar_balance.")
+        for nombre in ("tarifa_kwh", "costo_visita"):
+            if not np.isfinite(getattr(self, nombre)) or getattr(self, nombre) < 0:
+                raise ValueError(f"{nombre} debe ser finito y mayor o igual a 0.")
         if not 0 <= self.perdida_tecnica < 1:
             raise ValueError("perdida_tecnica debe ser mayor o igual a 0 y menor que 1.")
         if not np.isfinite(self.ruido_balance_relativo) or self.ruido_balance_relativo < 0:
@@ -72,6 +109,11 @@ class ConfiguracionPueblo:
     @property
     def visitas_por_anio(self) -> int:
         return self.visitas_por_semana * self.semanas_por_anio
+
+    @property
+    def dinamica_activa(self) -> bool:
+        """Indica si el robo puede cambiar durante el episodio."""
+        return self.frenar_hallados or self.efecto_vecinos or self.reponer_ladrones
 
 
 class Pueblo:
@@ -87,15 +129,18 @@ class Pueblo:
     tasa de la zona resumen las inspecciones de las semanas anteriores.
     """
 
-    def __init__(self, **parametros: int | float) -> None:
+    def __init__(self, **parametros: int | float | bool | str) -> None:
         self.configuracion = ConfiguracionPueblo(**parametros)
         self._visitas: int | None = None
 
     @property
     def nombres_features(self) -> tuple[str, ...]:
+        nombres = NOMBRES_FEATURES
         if self.configuracion.usar_balance:
-            return NOMBRES_FEATURES + _NOMBRES_FEATURES_BALANCE
-        return NOMBRES_FEATURES
+            nombres += _NOMBRES_FEATURES_BALANCE
+        if self.configuracion.usar_memoria_inspeccion:
+            nombres += (_NOMBRE_FEATURE_MEMORIA,)
+        return nombres
 
     def reset(self, seed: int) -> Observacion:
         """Genera el pueblo con la semilla dada y arranca en la primera semana."""
@@ -125,6 +170,7 @@ class Pueblo:
                 (_MESES_POR_ANIO, config.n_transformadores)
             )
             self._balances = np.zeros((_MESES_POR_ANIO, config.n_transformadores))
+        self._semana_ultima_negativa = np.full(config.n_casas, -1, dtype=np.int64)
         self._facturar_hasta(0)
         self._visitadas = np.zeros(config.n_casas, dtype=bool)
         self._hallazgos_semana = np.zeros_like(self._visitadas)
@@ -237,6 +283,9 @@ class Pueblo:
 
     def _cerrar_semana(self, semana: int) -> None:
         """Cierra la semana: actualiza el historial, factura el mes que abre y sortea denuncias."""
+        inspeccionadas = self._visitadas
+        self._semana_ultima_negativa[inspeccionadas & ~self._hallazgos_semana] = semana
+        self._semana_ultima_negativa[self._hallazgos_semana] = -1
         self._actualizar_historial()
         self._facturar_hasta(self._mes(semana + 1))
         self._refrescar_denuncias()
@@ -262,6 +311,13 @@ class Pueblo:
         self._visitadas.fill(False)
         self._hallazgos_semana.fill(False)
 
+    def _memoria_sin_hallazgo(self, semana: int) -> NDArray[np.float32]:
+        """Vale 1 la semana siguiente a una inspección negativa y decae 1/H por semana."""
+        negativa = self._semana_ultima_negativa
+        semanas_desde = semana - negativa - 1
+        memoria = 1 - semanas_desde / self.configuracion.memoria_inspeccion_semanas
+        return np.where(negativa >= 0, np.maximum(0, memoria), 0).astype(np.float32)
+
     def _observacion(self, semana: int, done: bool = False) -> Observacion:
         config = self.configuracion
         mes = self._mes(semana)
@@ -280,6 +336,8 @@ class Pueblo:
                 balance = np.zeros(config.n_casas, dtype=np.float32)
             balance_disponible = np.full(config.n_casas, bool(meses_cerrados), dtype=bool)
             columnas += (balance, balance_disponible)
+        if config.usar_memoria_inspeccion:
+            columnas += (self._memoria_sin_hallazgo(semana),)
         features = np.column_stack(columnas)
         disponibles = np.zeros_like(self._visitadas) if done else ~self._visitadas
         visitas_por_semana = config.visitas_por_semana
@@ -300,8 +358,11 @@ class PoliticaAzar:
 class PoliticaReglaFija:
     """Prioriza las denuncias, el antecedente positivo y la tasa de hallazgos de la zona."""
 
-    def __init__(self) -> None:
+    def __init__(self, nombres: tuple[str, ...] = NOMBRES_FEATURES) -> None:
         self._orden: NDArray[np.intp] | None = None
+        self._memoria = (
+            nombres.index(_NOMBRE_FEATURE_MEMORIA) if _NOMBRE_FEATURE_MEMORIA in nombres else None
+        )
         self._denuncia = NOMBRES_FEATURES.index("denuncia_semana")
         self._antecedente = NOMBRES_FEATURES.index("antecedente_positivo")
         self._tasa_zona = NOMBRES_FEATURES.index("tasa_hallazgos_zona")
@@ -316,6 +377,8 @@ class PoliticaReglaFija:
             + obs.features[candidatas, self._antecedente]
             + obs.features[candidatas, self._tasa_zona]
         )
+        if self._memoria is not None:
+            puntajes -= 2 * obs.features[candidatas, self._memoria]
         return int(candidatas[np.argmax(puntajes)])
 
 
@@ -350,7 +413,7 @@ def comparar_politicas(semilla: int, **parametros: int | float) -> list[dict]:
         if nombre == "azar":
             politica = PoliticaAzar(np.random.default_rng(semilla_azar))
         elif nombre == "regla_fija":
-            politica = PoliticaReglaFija()
+            politica = PoliticaReglaFija(pueblo.nombres_features)
         else:
             politica = PoliticaOraculo(pueblo.verdad_oraculo)
         visitas = hallazgos = 0
