@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from robo_energia.pueblo import NOMBRES_FEATURES, PoliticaReglaFija, Pueblo
+from robo_energia.pueblo import NOMBRES_FEATURES, PoliticaOraculo, PoliticaReglaFija, Pueblo
 
 _NOMBRE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
 _CHICO = dict(n_transformadores=4, casas_por_transformador=25, visitas_por_semana=3)
@@ -151,3 +151,25 @@ def test_sin_efecto_vecinos_inspeccionar_no_cambia_a_las_demas():
     for casa in np.flatnonzero(inicial)[:3]:
         pueblo.step(int(casa))
     np.testing.assert_array_equal(pueblo.verdad_oraculo(), inicial)
+
+
+def test_pueblo_estable_con_reposicion():
+    pueblo = Pueblo(
+        **_CHICO, prevalencia=0.1, semanas_por_anio=156, frenar_hallados=True,
+        efecto_vecinos=True, reponer_ladrones=True,
+    )
+    obs = pueblo.reset(4)
+    oraculo = PoliticaOraculo(pueblo.verdad_oraculo)
+    cupos = round(100 * 0.1)
+    assert pueblo._cupos == cupos
+    done = False
+    visitas = 0
+    while not done:
+        obs, _, _, done, _ = pueblo.step(oraculo.elegir(obs))
+        visitas += 1
+        if visitas % 3 or done:
+            continue
+        frenadas = pueblo._frenada_hasta >= 0
+        ocupadas = pueblo._robando | (frenadas & (pueblo._frenada_por_vecino | pueblo._volvera))
+        assert ocupadas.sum() == cupos
+        assert pueblo.verdad_oraculo().sum() <= cupos

@@ -332,6 +332,17 @@ class Pueblo:
             self._volvera[vencidas] = False
             self._frenada_por_vecino[vencidas] = False
 
+        # 4. La reposición llena solo los cupos libres: activas, frenadas por vecino o
+        # frenadas con retorno ocupan cupo.
+        if config.reponer_ladrones:
+            frenadas = self._frenada_hasta >= 0
+            ocupadas = self._robando | (frenadas & (self._frenada_por_vecino | self._volvera))
+            libres = np.flatnonzero(~self._robando & ~frenadas)
+            faltan = min(self._cupos - int(ocupadas.sum()), libres.size)
+            if faltan > 0:
+                nuevas = rng.choice(libres, size=faltan, replace=False)
+                self._robando[nuevas] = True
+
     def _cerrar_semana(self, semana: int) -> None:
         """Cierra la semana: actualiza el historial, factura el mes que abre y sortea denuncias."""
         self._semana_ultima_negativa[self._visitadas & ~self._hallazgos_semana] = semana
