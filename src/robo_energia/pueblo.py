@@ -157,7 +157,7 @@ class Pueblo:
         estacionalidad = 1 + 0.18 * np.cos(2 * np.pi * meses / _MESES_POR_ANIO)
         variacion_mensual = rng.lognormal(sigma=0.15, size=(_MESES_POR_ANIO, config.n_casas))
         consumo_base = consumo_tipico * estacionalidad * variacion_mensual
-        semillas = np.random.SeedSequence(seed).spawn(4)
+        semillas = np.random.SeedSequence(seed).spawn(5)
         self._rng_dinamica = np.random.default_rng(semillas[3])
         self._consumo_base = consumo_base
         self._consumo_tipico = consumo_tipico
@@ -180,7 +180,8 @@ class Pueblo:
         self._robo_previo_kwh = consumo_tipico * (1 - config.fraccion_facturada)
         if config.cobro_retroactivo:
             iniciales = np.flatnonzero(self._robando)
-            self._meses_previos[iniciales] = self._rng_dinamica.integers(
+            rng_antiguedad = np.random.default_rng(semillas[4])
+            self._meses_previos[iniciales] = rng_antiguedad.integers(
                 0, 25, size=iniciales.size
             )
         self._frenada_hasta = np.full(config.n_casas, -1, dtype=np.int64)
@@ -360,7 +361,11 @@ class Pueblo:
             for zona in np.flatnonzero(cruces):
                 inicio = zona * casas_zona
                 for _ in range(cruces[zona]):
-                    activos = inicio + np.flatnonzero(self._robando[inicio:inicio + casas_zona])
+                    # Las casas halladas esta semana no se frenan también como vecinas.
+                    elegibles = self._robando[inicio:inicio + casas_zona] & ~self._hallazgos_semana[
+                        inicio:inicio + casas_zona
+                    ]
+                    activos = inicio + np.flatnonzero(elegibles)
                     if activos.size == 0:
                         break
                     vecina = int(rng.choice(activos))

@@ -299,3 +299,41 @@ def test_factura_mes_cerrado_no_filtra_la_reposicion():
 
     sin_flag, _ = _factura_visible_por_semana(False)
     assert not np.array_equal(sin_flag[1][nuevos], sin_flag[0][nuevos])
+
+
+def test_antiguedad_tiene_su_propio_generador():
+    secuencias = []
+    for cobro in (False, True):
+        pueblo = Pueblo(
+            **_CHICO, prevalencia=0.1, semanas_por_anio=52, frenar_hallados=True,
+            efecto_vecinos=True, reponer_ladrones=True, cobro_retroactivo=cobro,
+        )
+        obs = pueblo.reset(9)
+        oraculo = PoliticaOraculo(pueblo.verdad_oraculo)
+        verdades = [pueblo.verdad_oraculo()]
+        done = False
+        while not done:
+            obs, _, _, done, _ = pueblo.step(oraculo.elegir(obs))
+            verdades.append(pueblo.verdad_oraculo())
+        secuencias.append(np.array(verdades))
+    np.testing.assert_array_equal(secuencias[0], secuencias[1])
+
+
+def test_vecino_frenado_no_es_una_casa_hallada_esa_semana():
+    for semilla in range(200):
+        pueblo = Pueblo(**_CHICO, prevalencia=0.16, efecto_vecinos=True, semanas_por_anio=20)
+        pueblo.reset(semilla)
+        inicial = pueblo.verdad_oraculo()
+        por_zona = inicial.reshape(4, 25).sum(axis=1)
+        if (por_zona == 4).any():
+            break
+    else:
+        pytest.fail("No hay semilla con un transformador de exactamente 4 ladrones.")
+    zona = int(np.flatnonzero(por_zona == 4)[0])
+    ladrones = zona * 25 + np.flatnonzero(inicial.reshape(4, 25)[zona])
+    for casa in ladrones[:3]:
+        pueblo.step(int(casa))
+    # Los tres hallados siguen robando y se frena a la cuarta.
+    esperado = inicial.copy()
+    esperado[ladrones[3]] = False
+    np.testing.assert_array_equal(pueblo.verdad_oraculo(), esperado)
