@@ -1,0 +1,106 @@
+"""Piezas compartidas por los métodos offline: políticas de red, evaluación y entrenamiento."""
+
+from collections.abc import Callable, Iterable
+from typing import Any, Protocol
+
+import numpy as np
+import torch
+from torch import Tensor, nn
+
+from ..datos import DatasetOffline, Lote
+from ..interfaces import Ambiente, Observacion, Politica
+
+
+class MetodoOffline(Protocol):
+    def actualizar(self, lote: Lote) -> dict[str, float]: ...
+
+    def politica(self) -> Politica: ...
+
+
+def a_tensores(obs: Observacion, dispositivo: torch.device | str = "cpu") -> tuple[Tensor, Tensor, Tensor]:
+    """Observación → (casas [1, N, F], visitas [1], máscara [1, N])."""
+    casas = torch.from_numpy(obs.features).to(dispositivo, torch.float32).unsqueeze(0)
+    visitas = torch.tensor([obs.visitas_restantes], dtype=torch.float32, device=dispositivo)
+    mascara = torch.from_numpy(obs.disponibles).to(dispositivo).unsqueeze(0)
+    return casas, visitas, mascara
+
+
+class PoliticaGreedy:
+    """Elige la casa disponible con mayor puntaje según `puntajes(casas, visitas)`."""
+
+    def __init__(
+        self, puntajes: Callable[[Tensor, Tensor], Tensor], dispositivo: torch.device | str = "cpu"
+    ) -> None:
+        self._puntajes = puntajes
+        self._dispositivo = dispositivo
+
+    @torch.no_grad()
+    def elegir(self, obs: Observacion) -> int:
+        casas, visitas, mascara = a_tensores(obs, self._dispositivo)
+        puntajes = self._puntajes(casas, visitas).masked_fill(~mascara, -torch.inf)
+        return int(puntajes.argmax(dim=-1).item())
+
+
+def actualizar_suave(objetivo: nn.Module, red: nn.Module, tasa: float) -> None:
+    """objetivo ← (1 − tasa)·objetivo + tasa·red."""
+    with torch.no_grad():
+        for p_obj, p in zip(objetivo.parameters(), red.parameters()):
+            p_obj.lerp_(p, tasa)
+
+
+def q_de_accion(q: Tensor, accion: Tensor) -> Tensor:
+    """q [B, N], accion [B] → Q(s, a) [B]."""
+    return q.gather(1, accion.unsqueeze(1)).squeeze(1)
+
+
+def evaluar(
+    crear_ambiente: Callable[[], Ambiente],
+    crear_politica: Callable[[Ambiente], Politica],
+    semillas: Iterable[int],
+) -> dict[str, float]:
+    """Corre un episodio por semilla y promedia retorno descontado y aciertos."""
+    retornos, aciertos, visitas = [], 0, 0
+    for semilla in semillas:
+        ambiente = crear_ambiente()
+        obs = ambiente.reset(int(semilla))
+        politica = crear_politica(ambiente)
+        retorno, descuento, done = 0.0, 1.0, False
+        while not done:
+            obs, r, gamma, done, info = ambiente.step(politica.elegir(obs))
+            retorno += descuento * r
+            descuento *= gamma
+            aciertos += int(info["hallazgo"])
+            visitas += 1
+        retornos.append(retorno)
+    return {
+        "retorno": float(np.mean(retornos)),
+        "retorno_std": float(np.std(retornos)),
+        "aciertos_pct": 100 * aciertos / visitas,
+    }
+
+
+def entrenar(
+    metodo: MetodoOffline,
+    dataset: DatasetOffline,
+    pasos: int,
+    tam_lote: int,
+    generador: torch.Generator,
+    *,
+    cada: int = 0,
+    al_registrar: Callable[[int, dict[str, Any]], None] | None = None,
+    dispositivo: torch.device | str = "cpu",
+) -> list[dict[str, Any]]:
+    """Loop de entrenamiento genérico. Cada `cada` pasos guarda el promedio de las métricas."""
+    historia: list[dict[str, Any]] = []
+    acumulado: dict[str, list[float]] = {}
+    for paso in range(1, pasos + 1):
+        metricas = metodo.actualizar(dataset.muestrear(tam_lote, generador).a(dispositivo))
+        for clave, valor in metricas.items():
+            acumulado.setdefault(clave, []).append(valor)
+        if cada and (paso % cada == 0 or paso == pasos):
+            fila = {"paso": paso, **{k: float(np.mean(v)) for k, v in acumulado.items()}}
+            if al_registrar is not None:
+                al_registrar(paso, fila)
+            historia.append(fila)
+            acumulado = {}
+    return historia
