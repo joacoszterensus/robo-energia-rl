@@ -42,6 +42,13 @@ def test_guardar_cargar_da_la_misma_politica(tipo, tmp_path, escribir_historial)
             b = otra.red_puntajes(casas, visitas) if nombre == "pi" else otra(casas, visitas)
             assert torch.equal(a, b)
         assert metodo.politica().elegir(obs) == cargado.politica().elegir(obs)
+        if tipo == "iql":
+            assert metodo.politica_q().elegir(obs) == cargado.politica_q().elegir(obs)
+        if tipo != "bc":
+            casas, visitas, _ = a_tensores(obs)
+            accion = torch.tensor([metodo.politica().elegir(obs)])
+            va, vb = metodo.estimar_valor(casas, visitas, accion), cargado.estimar_valor(casas, visitas, accion)
+            assert set(va) == set(vb) and all(torch.equal(va[k], vb[k]) for k in va)
         if tipo != "dqn":
             pa = metodo.politica_muestreada(np.random.default_rng(1))
             pb = cargado.politica_muestreada(np.random.default_rng(1))

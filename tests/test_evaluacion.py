@@ -5,13 +5,14 @@ import pytest
 import torch
 
 from robo_energia.evaluacion import (
-    SEMILLA_AZAR, correr_episodio, evaluar_politicas, politicas_de_modelo, pueblos_de_test,
+    SEMILLA_AZAR, correr_episodio, es_visita_de_memoria_sin_antecedente, evaluar_politicas, politicas_de_modelo, pueblos_de_test,
     referencias, resumir,
 )
 from robo_energia.historial import DatasetHistorial, cargar_pueblo
 from robo_energia.metodos.comun import entrenar
 from robo_energia.metodos.fabrica import crear_metodo
 from robo_energia.normalizacion import DatasetNormalizado, Normalizador, TIPOS_PUEBLO
+from robo_energia.interfaces import Observacion
 from robo_energia.pueblo import PoliticaAzar
 
 
@@ -138,3 +139,28 @@ def test_resumir():
     assert ref["n_semillas"] == 1 and ref["aciertos_pct_media"] == pytest.approx(7.0)
     assert ref["aciertos_pct_desvio_semillas"] == 0.0
     assert ref["aciertos_pct_desvio_pueblos"] == pytest.approx(2.0)
+
+
+def test_fraccion_de_visitas_memoria_sin_antecedente(mundo):
+    nombres = ("antecedente_positivo", "inspeccion_sin_hallazgo_reciente")
+    features = np.array([[0, 0.9], [1, 0.9], [0, 0.4], [0, 0.0]], np.float32)
+    obs = Observacion(features, np.ones(4, bool), 1)
+    assert [es_visita_de_memoria_sin_antecedente(obs, i, nombres) for i in range(4)] == [True, False, False, False]
+
+    _, manifiesto = mundo
+    crear, semillas = pueblos_de_test(manifiesto)
+
+    class SiempreLaMisma:
+        def elegir(self, obs):
+            return int(np.flatnonzero(obs.disponibles)[0])
+
+    pueblo = crear()
+    metricas, pasos = correr_episodio(pueblo, semillas[0], lambda p, s: SiempreLaMisma())
+    # Recalculo a mano con un pueblo paralelo.
+    paralelo = crear()
+    obs, esperado, done = paralelo.reset(semillas[0]), 0, False
+    while not done:
+        casa = int(np.flatnonzero(obs.disponibles)[0])
+        esperado += es_visita_de_memoria_sin_antecedente(obs, casa, paralelo.nombres_features)
+        obs, _, _, done, _ = paralelo.step(casa)
+    assert metricas["frac_visitas_memoria_sin_antecedente"] == pytest.approx(esperado / 72)

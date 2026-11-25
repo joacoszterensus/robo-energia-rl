@@ -26,6 +26,20 @@ Estimador = Callable[[Observacion, int], dict[str, float]]  # (obs, accion) → 
 METRICAS_RESUMEN = ("aciertos_pct", "retorno", "infractores_distintos", "recompensa_economica_total")
 
 
+def es_visita_de_memoria_sin_antecedente(
+    obs: Observacion, accion: int, nombres: Sequence[str]
+) -> bool:
+    """True si la casa tiene memoria de inspección > 0,5 y antecedente 0 (features crudas).
+
+    Es la zona donde argmax Q extrapola mal (bucle visita negativa → memoria 1 → Q la vuelve a elegir).
+    """
+    if "inspeccion_sin_hallazgo_reciente" not in nombres:
+        return False
+    memoria = obs.features[accion, list(nombres).index("inspeccion_sin_hallazgo_reciente")]
+    antecedente = obs.features[accion, list(nombres).index("antecedente_positivo")]
+    return bool(memoria > 0.5 and antecedente == 0)
+
+
 def pueblos_de_test(manifiesto: Mapping[str, Any]) -> tuple[Callable[[], Pueblo], list[int]]:
     """Fábrica del pueblo (parámetros, grupo y fuente del manifiesto) y semillas de test."""
     def crear() -> Pueblo:
@@ -113,8 +127,11 @@ def correr_episodio(
     hallazgos = 0
     r_economicas: list[float] = []
     done = False
+    trampa = 0
+    nombres = pueblo.nombres_features
     while not done:
         accion = politica.elegir(obs)
+        trampa += es_visita_de_memoria_sin_antecedente(obs, accion, nombres)
         estimado = estimador(obs, accion) if estimador is not None else {}
         obs, _, gamma, done, info = pueblo.step(accion)
         casas.add(int(info["casa"]))
@@ -151,6 +168,7 @@ def correr_episodio(
         "recompensa_total": float(sum(f["r_simple"] for f in pasos)),
         "infractores_distintos": len(infractores),
         "casas_distintas": len(casas),
+        "frac_visitas_memoria_sin_antecedente": trampa / visitas,
         "recompensa_economica_total": float(sum(r_economicas)) if r_economicas else float("nan"),
         "retorno_economico": retorno_economico,
         "valor_inicial_v": pasos[0]["v"],
