@@ -244,6 +244,8 @@ def generar_pueblo(
                 f"paso {t}, después",
             )
         elif verificar and not fin:
+            # Solo comprueba que la visitada vale 0 y todo está disponible: la foto se tomó de esta
+            # misma obs. La verificación real es el chequeo "antes" del paso siguiente.
             _afirmar_igual(
                 obs, _reconstruir(obs.features, np.empty(0, dtype=np.intp), visitas_semana, False),
                 f"paso {t}, cambio de semana",

@@ -56,13 +56,11 @@ def test_dos_anios_alargan_el_episodio_y_cierran_24_meses():
         pueblo.step(0)
 
 
-def test_la_factura_cambia_al_pasar_al_mes_13():
-    pueblo = Pueblo(**{**_CHICO, "factura_mes_cerrado": False}, anios=2)
-    observaciones, _ = _correr(pueblo, 3)
-    # Con 12 semanas por año, cada mes dura una semana: la obs de la semana 12 abre el mes 13.
-    antes = observaciones[12 * 3 - 1].features[:, 0]
-    despues = observaciones[12 * 3].features[:, 0]
-    assert not np.array_equal(antes, despues)
+def test_la_factura_del_mes_13_es_propia_y_difiere_de_la_del_mes_1():
+    pueblo = Pueblo(**_CHICO, anios=2)
+    _correr(pueblo, 3)
+    assert pueblo._facturas.shape[0] == 24
+    assert not np.array_equal(pueblo._facturas[12], pueblo._facturas[0])
 
 
 def test_un_anio_es_igual_al_pueblo_sin_el_parametro():
