@@ -8,10 +8,11 @@ sobreestime el valor: es lo que mide E2 contra IQL.
 from dataclasses import asdict, dataclass
 
 import torch
+from torch import Tensor, nn
 
 from ..datos import Lote
 from ..redes import RedQ
-from .comun import PoliticaGreedy, actualizar_suave, q_de_accion
+from .comun import PoliticaGreedy, actualizar_suave
 
 
 @dataclass(frozen=True)
@@ -37,18 +38,19 @@ class DQNOffline:
 
     def actualizar(self, lote: Lote) -> dict[str, float]:
         with torch.no_grad():
-            q_sig = self.q_obj(lote.sig_casas, lote.sig_visitas)
             if self.config.doble:
                 elegida = self.q(lote.sig_casas, lote.sig_visitas).masked_fill(
                     ~lote.sig_disponibles, -torch.inf
                 ).argmax(dim=-1)
-                max_sig = q_de_accion(q_sig, elegida)
+                # En el paso terminal no hay disponibles y argmax da 0; el `where` de abajo lo anula.
+                max_sig = self.q_obj.puntaje_de(lote.sig_casas, lote.sig_visitas, elegida)
             else:
+                q_sig = self.q_obj(lote.sig_casas, lote.sig_visitas)
                 max_sig = q_sig.masked_fill(~lote.sig_disponibles, -torch.inf).amax(dim=-1)
             # Al final del episodio no hay casas disponibles: el máximo es −inf.
             max_sig = torch.where(lote.done.bool(), torch.zeros_like(max_sig), max_sig)
             objetivo = lote.recompensa + lote.gamma * (1 - lote.done) * max_sig
-        q = q_de_accion(self.q(lote.casas, lote.visitas), lote.accion)
+        q = self.q.puntaje_de(lote.casas, lote.visitas, lote.accion)
         perdida = torch.nn.functional.smooth_l1_loss(q, objetivo)
         self.opt.zero_grad()
         perdida.backward()
@@ -58,3 +60,11 @@ class DQNOffline:
 
     def politica(self) -> PoliticaGreedy:
         return PoliticaGreedy(self.q, self.dispositivo)
+
+    @torch.no_grad()
+    def estimar_valor(self, casas: Tensor, visitas: Tensor, accion: Tensor) -> dict[str, Tensor]:
+        """Q(s, a) con la red en línea (E2)."""
+        return {"q": self.q.puntaje_de(casas, visitas, accion)}
+
+    def modulos(self) -> dict[str, nn.Module]:
+        return {"q": self.q}

@@ -5,9 +5,10 @@ import torch
 from robo_energia.datos import DatasetOffline
 from robo_energia.interfaces import Observacion, Transicion
 from robo_energia.juguete import PuebloJuguete, generar_historial
-from robo_energia.metodos import BC, IQL, ConfigIQL, DQNOffline, perdida_expectil
+from robo_energia.metodos import BC, IQL, ConfigDQN, ConfigIQL, DQNOffline, perdida_expectil
 from robo_energia.metodos.iql import pesos_awr
-from robo_energia.metodos.comun import PoliticaGreedy, entrenar
+from robo_energia.metodos.comun import PoliticaGreedy, PoliticaMuestreada, entrenar
+from robo_energia.redes import RedPolitica
 
 
 @pytest.fixture(scope="module")
@@ -94,3 +95,47 @@ def test_politica_greedy_respeta_mascara():
     politica = PoliticaGreedy(lambda casas, visitas: torch.tensor([[5.0, 1.0, 3.0]]))
     obs = Observacion(np.zeros((3, 1), np.float32), np.array([False, True, True]), 1)
     assert politica.elegir(obs) == 2
+
+
+def test_modulos_de_cada_metodo():
+    assert set(BC(5).modulos()) == {"pi"}
+    assert set(DQNOffline(5).modulos()) == {"q"}
+    assert set(IQL(5).modulos()) == {"q1", "q2", "v", "pi"}
+
+
+def test_politica_muestreada_respeta_mascara_y_es_reproducible():
+    torch.manual_seed(0)
+    red = RedPolitica(1)
+    obs = Observacion(
+        np.random.default_rng(0).normal(size=(6, 1)).astype(np.float32),
+        np.array([True, False, True, True, False, True]),
+        2,
+    )
+    a = PoliticaMuestreada(red, np.random.default_rng(7))
+    b = PoliticaMuestreada(red, np.random.default_rng(7))
+    sec_a = [a.elegir(obs) for _ in range(100)]
+    sec_b = [b.elegir(obs) for _ in range(100)]
+    assert sec_a == sec_b
+    assert all(obs.disponibles[c] for c in sec_a)
+    assert len(set(sec_a)) > 1
+
+
+def test_politica_muestreada_con_logit_enorme_elige_siempre_esa_casa():
+    class RedFalsa:
+        def logits(self, casas, visitas, mascara):
+            return torch.tensor([[0.0, 0.0, 1e4, 0.0]]).masked_fill(~mascara, -torch.inf)
+
+    obs = Observacion(np.zeros((4, 1), np.float32), np.array([True, True, True, True]), 1)
+    politica = PoliticaMuestreada(RedFalsa(), np.random.default_rng(0))
+    assert all(politica.elegir(obs) == 2 for _ in range(30))
+
+
+def test_dqn_doble_ignora_siguiente_estado_terminal():
+    obs = Observacion(np.ones((2, 1), np.float32), np.array([True, True]), 1)
+    fin = Observacion(np.ones((2, 1), np.float32), np.array([False, False]), 0)
+    ds = DatasetOffline([Transicion(obs, 0, 1.0, None, 0.98, fin, True, None)] * 8)
+    torch.manual_seed(0)
+    dqn = DQNOffline(1, ConfigDQN(doble=True))
+    entrenar(dqn, ds, 300, 8, torch.Generator().manual_seed(0))
+    q = dqn.q(ds.datos.casas[:1], ds.datos.visitas[:1])[0, 0].item()
+    assert q == pytest.approx(1.0, abs=0.1)

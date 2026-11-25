@@ -12,12 +12,13 @@ Se usan dos Q y el mínimo de sus redes objetivo (clipped double Q).
 
 from dataclasses import asdict, dataclass
 
+import numpy as np
 import torch
 from torch import Tensor, nn
 
 from ..datos import Lote
 from ..redes import RedPolitica, RedQ, RedV
-from .comun import PoliticaGreedy, actualizar_suave, q_de_accion
+from .comun import PoliticaGreedy, PoliticaMuestreada, actualizar_suave
 
 
 @dataclass(frozen=True)
@@ -72,8 +73,8 @@ class IQL:
     def q_objetivo(self, casas: Tensor, visitas: Tensor, accion: Tensor) -> Tensor:
         with torch.no_grad():
             return torch.minimum(
-                q_de_accion(self.q1_obj(casas, visitas), accion),
-                q_de_accion(self.q2_obj(casas, visitas), accion),
+                self.q1_obj.puntaje_de(casas, visitas, accion),
+                self.q2_obj.puntaje_de(casas, visitas, accion),
             )
 
     def actualizar(self, lote: Lote) -> dict[str, float]:
@@ -91,8 +92,8 @@ class IQL:
         with torch.no_grad():
             v_sig = self.v(lote.sig_casas, lote.sig_visitas)
             objetivo = lote.recompensa + lote.gamma * (1 - lote.done) * v_sig
-        q1 = q_de_accion(self.q1(lote.casas, lote.visitas), lote.accion)
-        q2 = q_de_accion(self.q2(lote.casas, lote.visitas), lote.accion)
+        q1 = self.q1.puntaje_de(lote.casas, lote.visitas, lote.accion)
+        q2 = self.q2.puntaje_de(lote.casas, lote.visitas, lote.accion)
         perdida_q = (q1 - objetivo).square().mean() + (q2 - objetivo).square().mean()
         self.opt_q.zero_grad()
         perdida_q.backward()
@@ -128,6 +129,20 @@ class IQL:
     def politica_q(self) -> PoliticaGreedy:
         """argmax de Q sobre todas las disponibles (diagnóstico; no es la política de IQL)."""
         return PoliticaGreedy(self.q1, self.dispositivo)
+
+    def politica_muestreada(self, rng: np.random.Generator) -> PoliticaMuestreada:
+        """Política estocástica: sortea la casa con π(·|s) y el rng dado."""
+        return PoliticaMuestreada(self.pi, rng, self.dispositivo)
+
+    @torch.no_grad()
+    def estimar_valor(self, casas: Tensor, visitas: Tensor, accion: Tensor) -> dict[str, Tensor]:
+        """V(s) y min(Q1, Q2)(s, a) con las redes en línea (E2)."""
+        return {
+            "v": self.v(casas, visitas),
+            "q": torch.minimum(
+                self.q1.puntaje_de(casas, visitas, accion), self.q2.puntaje_de(casas, visitas, accion)
+            ),
+        }
 
     def modulos(self) -> dict[str, nn.Module]:
         return {"q1": self.q1, "q2": self.q2, "v": self.v, "pi": self.pi}
