@@ -391,3 +391,41 @@ planificar en #15 (lote 32 a 64, MPS o GCP).
 "Pendiente de decisión del grupo" más arriba.
 
 El plan y la revisión los hizo Claude Opus 5.5 y la implementación, Claude Sonnet 5.5, con Claude Code.
+
+### 2026-11-24 — Entrenamiento en el pueblo grande (#15)  (Joaquin)
+
+Se agregó `scripts/entrenar_pueblo.py` con `configs/pueblo_e005.yaml`: entrena BC, DQN e IQL sobre el historial `e005` (50 pueblos, 15.600 transiciones, 9 features, 2.000 casas) y evalúa en vivo en los 10 pueblos de test, siempre desde el checkpoint (`runs/<corrida>/modelos/*.pt`). `--reevaluar` evalúa una corrida sin entrenar. Los pueblos de test se recrean con el manifiesto y `criterio` en vivo da exactamente el 18,65 % del historial de test (consistencia gratis); el oráculo da 100 %. Las métricas de recompensa simple salen de `info["r_simple"]`, porque el `r` de `step` es el económico.
+
+**Normalización** (`normalizacion.py`; estadísticas solo con las fotos de entrenamiento, guardadas en `normalizador.json` y dentro de cada checkpoint):
+
+| Feature | Tipo |
+|---|---|
+| consumo_facturado_kwh, consumo_facturado_promedio_transformador_kwh | `log_z` (log1p, media y desvío) |
+| tasa_hallazgos_zona, balance_transformador_kwh | `z` |
+| visitada_esta_semana, denuncia_semana, antecedente_positivo, balance_disponible, inspeccion_sin_hallazgo_reciente | `identidad` |
+
+`visitada_esta_semana` vale siempre 0 en las fotos (desvío 0), por eso va `identidad`. Evidencia: BC con 300 pasos y features crudas acierta 1,4 cada 100 visitas (peor que el azar); normalizado, 10,0 a 300 pasos y 9,7 a 13,4 a 1.000 pasos.
+
+**Velocidad.** Cabeza factorizada en `redes.py` (la primera capa se parte en columnas de casa y de contexto, sin materializar `[B, N, 2h+1]`) y `puntaje_de` (Q solo de la acción elegida). No cambia parámetros ni checkpoints; el juguete da los mismos números a 300 pasos. IQL con lote 64 pasa de 298 a 194 ms por paso en CPU. Medido por el planificador (lote 64, `dim_oculta` 64, CPU 8 hilos): IQL 194 ms, BC y DQN 65 a 80 ms; con MPS ≈ 20 % menos. El costo escala lineal con lote y `dim_oculta` (limitado por memoria), 8 hilos rinde como 4 y `torch.compile` no ayuda. Medido por el script en la prueba corta (CPU, 8 hilos): BC 71 ms, DQN 67 ms, IQL 218 ms por paso.
+
+**Greedy vs muestreada.** Misma lección que el 20/11: la política greedy pierde mucho frente a muestrear de π (BC a 1.000 pasos: 9,7 a 13,4 greedy vs 19,7 muestreada en 3 pueblos). Se reportan los dos modos; DQN solo tiene greedy.
+
+**Prueba corta** (1.000 pasos, semilla 0, lote 64, CPU, 10 pueblos de test; corrida `runs/20261125T012127Z_pueblo_e005`, commit `f6dac96`, árbol limpio):
+
+| Política | Aciertos cada 100 visitas | Retorno | Infractores distintos |
+|---|---|---|---|
+| azar | 5,2 | -5,66 | 15,6 |
+| criterio | 18,7 | 14,40 | 35,1 |
+| oráculo | 100 | 131,65 | 193,0 |
+| bc_greedy | 10,5 | 4,41 | 18,7 |
+| bc_muestreada | 19,0 | 15,79 | 35,2 |
+| dqn_greedy | 2,9 | -5,40 | 9,1 |
+| iql_greedy | 26,4 | 28,12 | 50,9 |
+| iql_muestreada | 30,6 | 33,96 | 60,7 |
+| iql_argmax_q | 3,7 | -3,96 | 11,5 |
+
+BC muestreada imita al criterio (19,0 vs 18,7) y IQL ya lo supera con 1.000 pasos. DQN e `iql_argmax_q` quedan cerca del azar: Q se propaga lento en un horizonte de ~50 semanas (`q_medio` de DQN sube de 0,6 a 1,8 y el de IQL de 0,16 a 0,47, o sea que Q se está moviendo). La pérdida de Q de DQN no baja entre los registros (0,086 a 0,088) porque los objetivos crecen con `q_medio`; la de IQL baja apenas (0,335 a 0,325). Nada se ajustó mirando los pueblos de test.
+
+**Corrida completa** (10.000 pasos, 3 semillas, 3 métodos): ≈ 57 min por semilla en la Mac con los tiempos medidos (IQL 218 ms × 10.000 ≈ 36 min, BC ≈ 12, DQN ≈ 11), ≈ 3 h en total en CPU. En GCP la misma config con `--dispositivo cuda --trabajos 3` (no medido). Falta: la corrida completa con 3 semillas, la recompensa económica y el clasificador con top-k (#9, dejado enganchado en `metodos/fabrica.py` y `evaluacion.py`). Si se ajustan β o pasos, hay que separar los últimos pueblos de entrenamiento como validación. Los números del juguete pueden cambiar en algún decimal por la cabeza factorizada (redondeo, ≈ 1e-7), no es un cambio de método.
+
+El plan y la revisión los hizo Claude Opus 5.5 y la implementación, Claude Sonnet 5.5, con Claude Code.
