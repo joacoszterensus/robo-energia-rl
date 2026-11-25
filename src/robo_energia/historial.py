@@ -11,8 +11,11 @@ observable compacto (una foto de las features por semana) y las visitas
 elegidas. La verdad del pueblo (quién roba) no se guarda.
 """
 
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import asdict, dataclass, fields
+from itertools import product
 from pathlib import Path
 from typing import Any
 
@@ -23,12 +26,14 @@ from numpy.typing import NDArray
 
 from .datos import Lote
 from .interfaces import Observacion, Transicion
+from .registro import cargar_config
 from .pueblo import NOMBRES_FEATURES, Pueblo
 
 _NOMBRE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
 _ESCALA_TASA_ZONA = 0.05  # tasa de hallazgos de la zona que equivale a un punto de puntaje
 _VISITADA = NOMBRES_FEATURES.index("visitada_esta_semana")
 # Claves del .npz: nada de la verdad del pueblo (quién roba) se guarda.
+_COLUMNAS_RESUMEN = ("n_pueblos", "media_aciertos", "desvio", "minimo", "maximo", "pct_en_rango")
 CLAVES_PUEBLO = (
     "fotos", "paso", "accion", "r_simple", "r_economica", "gamma", "done", "prob_accion",
     "hallazgo", "semilla_pueblo",
@@ -458,3 +463,135 @@ class DatasetHistorial:
         """Lote de `n` transiciones con reposición."""
         indices = torch.randint(len(self), (n,), generator=generador).numpy()
         return self.lote(indices)
+
+
+def parametros_pueblo(
+    config: Mapping[str, Any], raiz: str | Path = ".", variante: str | None = None
+) -> dict[str, Any]:
+    """Parámetros del pueblo: `pueblo_base` (relativo a `raiz`), `pueblo_overrides` y los de la variante."""
+    parametros = dict(cargar_config(Path(raiz) / config["pueblo_base"])["pueblo"])
+    parametros.update(config.get("pueblo_overrides", {}))
+    if variante is not None:
+        parametros.update(config["variantes"][variante].get("pueblo", {}))
+    return parametros
+
+
+def config_criterio_de(config: Mapping[str, Any], variante: str | None = None) -> ConfigCriterio:
+    """Criterio base de la config, con el `epsilon` de la variante si se pide una."""
+    valores = dict(config["criterio"])
+    if variante is not None:
+        valores["epsilon"] = config["variantes"][variante]["epsilon"]
+    return ConfigCriterio(**valores)
+
+
+def _episodio_calibracion(argumentos: tuple) -> dict[str, Any]:
+    """Un pueblo de la calibración: devuelve la fila con aciertos, visitas y propensión media."""
+    parametros, config_criterio, semilla_criterio, semilla, etiqueta = argumentos
+    arrays = generar_pueblo(parametros, config_criterio, semilla, semilla_criterio, verificar=False)
+    return {
+        **etiqueta,
+        "semilla": semilla,
+        "visitas": int(arrays["hallazgo"].size),
+        "aciertos_pct": 100 * float(arrays["hallazgo"].mean()),
+        "prob_media": float(arrays["prob_accion"].mean()),
+    }
+
+
+def calibrar(
+    parametros: Mapping[str, Any],
+    grilla: Mapping[str, Sequence[Any]],
+    semillas: Sequence[int],
+    config_criterio: ConfigCriterio = ConfigCriterio(),
+    semilla_criterio: int = 7,
+    procesos: int = 1,
+) -> list[dict[str, Any]]:
+    """Corre el criterio en cada combinación de la grilla y cada pueblo.
+
+    Cada clave de `grilla` es un parámetro del pueblo o del criterio. Devuelve una
+    fila por combinación y pueblo, con `aciertos_pct`, `visitas` y `prob_media`.
+    """
+    campos_criterio = {campo.name for campo in fields(ConfigCriterio)}
+    nombres = list(grilla)
+    tareas = []
+    for valores in product(*(grilla[nombre] for nombre in nombres)):
+        etiqueta = dict(zip(nombres, valores))
+        del_pueblo = {k: v for k, v in etiqueta.items() if k not in campos_criterio}
+        del_criterio = {k: v for k, v in etiqueta.items() if k in campos_criterio}
+        for semilla in semillas:
+            tareas.append((
+                {**parametros, **del_pueblo}, ConfigCriterio(**{**asdict(config_criterio), **del_criterio}),
+                semilla_criterio, int(semilla), etiqueta,
+            ))
+    if procesos > 1:
+        with ProcessPoolExecutor(procesos) as pool:
+            return list(pool.map(_episodio_calibracion, tareas, chunksize=4))
+    return [_episodio_calibracion(tarea) for tarea in tareas]
+
+
+def resumir_calibracion(
+    filas: Sequence[Mapping[str, Any]], rango: tuple[float, float] = (13.0, 25.0)
+) -> list[dict[str, Any]]:
+    """Agrega las filas por combinación: media, desvío, extremos y % de pueblos dentro de `rango`."""
+    metricas = {"visitas", "aciertos_pct", "prob_media", "semilla"}
+    grupos: dict[tuple, list[float]] = defaultdict(list)
+    etiquetas: dict[tuple, dict[str, Any]] = {}
+    for fila in filas:
+        etiqueta = {k: v for k, v in fila.items() if k not in metricas}
+        clave = tuple(etiqueta.items())
+        grupos[clave].append(fila["aciertos_pct"])
+        etiquetas[clave] = etiqueta
+    resumen = []
+    for clave, valores in grupos.items():
+        aciertos = np.array(valores)
+        resumen.append({
+            **etiquetas[clave],
+            "n_pueblos": aciertos.size,
+            "media_aciertos": float(aciertos.mean()),
+            "desvio": float(aciertos.std()),
+            "minimo": float(aciertos.min()),
+            "maximo": float(aciertos.max()),
+            "pct_en_rango": 100 * float(((aciertos >= rango[0]) & (aciertos <= rango[1])).mean()),
+        })
+    return resumen
+
+
+def elegir_combinacion(
+    resumen: Sequence[Mapping[str, Any]],
+    rango: tuple[float, float] = (13.0, 25.0),
+    objetivo: float = 19.0,
+    minimo_pct: float = 90.0,
+    variantes: str = "efecto_vecinos",
+) -> tuple[dict[str, Any], bool]:
+    """Aplica la regla de selección y devuelve `(combinación, cumple)`.
+
+    Una combinación (todas las claves salvo `variantes`) cumple si en todas sus
+    variantes la media está dentro de `rango` y al menos `minimo_pct` % de los
+    pueblos también. Entre las que cumplen gana la media promedio más cercana a
+    `objetivo`; el empate lo desempata el menor `prob_denuncia_con_robo` y después
+    el mayor `peso_zona`. Si ninguna cumple, devuelve la más cercana (mayor
+    mínimo de `pct_en_rango` entre variantes, después media más cercana a
+    `objetivo`) con `cumple=False`.
+    """
+    combinaciones: dict[tuple, list[Mapping[str, Any]]] = defaultdict(list)
+    for fila in resumen:
+        clave = tuple((k, v) for k, v in fila.items() if k not in _COLUMNAS_RESUMEN and k != variantes)
+        combinaciones[clave].append(fila)
+    candidatas = []
+    for clave, filas in combinaciones.items():
+        media = float(np.mean([f["media_aciertos"] for f in filas]))
+        cumple = all(
+            rango[0] <= f["media_aciertos"] <= rango[1] and f["pct_en_rango"] >= minimo_pct for f in filas
+        )
+        combinacion = dict(clave)
+        candidatas.append({
+            "combinacion": combinacion, "cumple": cumple, "media": media,
+            "min_pct": min(f["pct_en_rango"] for f in filas),
+            "orden": (
+                abs(media - objetivo), combinacion.get("prob_denuncia_con_robo", 0.0),
+                -combinacion.get("peso_zona", 0.0),
+            ),
+        })
+    cumplen = [c for c in candidatas if c["cumple"]]
+    if cumplen:
+        return min(cumplen, key=lambda c: c["orden"])["combinacion"], True
+    return min(candidatas, key=lambda c: (-c["min_pct"], *c["orden"]))["combinacion"], False

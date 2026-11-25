@@ -1,0 +1,33 @@
+# Historial offline de #7: pueblos sintéticos recorridos por el criterio actual.
+pueblo_base: configs/pueblo_dinamica.yaml
+pueblo_overrides:
+  anios: 2
+fuente_consumos: sintetica
+grupo_hogares: null  # gancho para los grupos de hogares de ECD-UY (#2)
+semillas:
+  criterio: 7
+  entrenamiento: {inicio: 1000, n: 50}
+  test: {inicio: 900000, n: 10}
+criterio:
+  peso_denuncia: 2.0
+  peso_antecedente: 1.0  # PROVISORIO hasta calibrar
+  peso_zona: 0.0  # PROVISORIO hasta calibrar
+  peso_memoria: 2.0
+  temperatura: 0.05
+variantes:
+  e000: {epsilon: 0.0}
+  e005: {epsilon: 0.05}
+  e020: {epsilon: 0.20}
+  e005_sin_vecinos: {epsilon: 0.05, pueblo: {efecto_vecinos: false}}
+calibracion:
+  # Regla fijada antes de mirar los resultados: en ambas variantes de vecinos la media de
+  # aciertos está en `rango` y al menos `minimo_pct_en_rango` % de los pueblos también.
+  # Gana la media más cercana a `objetivo`; empate: menor prob_denuncia_con_robo, mayor peso_zona.
+  rango: [13.0, 25.0]
+  objetivo: 19.0
+  minimo_pct_en_rango: 90.0
+  grilla:
+    prob_denuncia_con_robo: [0.15, 0.20, 0.25, 0.30]
+    peso_zona: [0.0, 0.05, 0.1, 0.3]
+    peso_antecedente: [0.0, 1.0]
+    efecto_vecinos: [true, false]

@@ -4,12 +4,13 @@ import torch
 
 from robo_energia.historial import (
     CLAVES_PUEBLO, ConfigCriterio, CriterioActual, DatasetHistorial, cargar_pueblo, crear_manifiesto,
-    crear_pueblo, generar_pueblo, guardar_manifiesto, guardar_pueblo, semillas_split,
+    crear_pueblo, calibrar, elegir_combinacion, generar_pueblo, guardar_manifiesto, guardar_pueblo,
+    resumir_calibracion, semillas_split,
 )
 from robo_energia.metodos import BC, ConfigBC
 from robo_energia.metodos.comun import entrenar
 from robo_energia.interfaces import Observacion
-from robo_energia.pueblo import NOMBRES_FEATURES, Pueblo
+from robo_energia.pueblo import NOMBRES_FEATURES, PoliticaAzar, Pueblo
 
 _DINAMICA = dict(
     usar_balance=True, usar_memoria_inspeccion=True, frenar_hallados=True, efecto_vecinos=True,
@@ -295,3 +296,46 @@ def test_entrenar_bc_con_el_dataset_historial(tmp_path):
     assert len(dataset) == 2 * pasos
     historia = entrenar(BC(dataset.n_features, ConfigBC()), dataset, 5, 16, torch.Generator().manual_seed(0), cada=5)
     assert len(historia) == 1 and np.isfinite(historia[0]["perdida_pi"])
+
+
+# --- Calibración ---
+
+def test_calibracion_chica_subir_la_denuncia_sube_la_media_y_gana_al_azar():
+    parametros = dict(
+        n_transformadores=10, casas_por_transformador=20, semanas_por_anio=20, visitas_por_semana=3,
+        usar_memoria_inspeccion=True, anios=1,
+    )
+    semillas = list(range(20))
+    filas = calibrar(parametros, {"prob_denuncia_con_robo": [0.05, 0.5]}, semillas)
+    assert len(filas) == 2 * 20
+    resumen = {f["prob_denuncia_con_robo"]: f for f in resumir_calibracion(filas)}
+    assert resumen[0.5]["media_aciertos"] > resumen[0.05]["media_aciertos"]
+    assert resumen[0.5]["n_pueblos"] == 20
+
+    azar = []
+    for semilla in semillas:
+        pueblo, politica = Pueblo(**parametros), PoliticaAzar(np.random.default_rng(semilla))
+        obs, done, hallazgos, visitas = pueblo.reset(semilla), False, 0, 0
+        while not done:
+            obs, _, _, done, info = pueblo.step(politica.elegir(obs))
+            hallazgos, visitas = hallazgos + info["hallazgo"], visitas + 1
+        azar.append(100 * hallazgos / visitas)
+    assert resumen[0.5]["media_aciertos"] > np.mean(azar) + 5
+
+
+def test_regla_de_seleccion_exige_ambas_variantes_de_vecinos():
+    def fila(p, vecinos, media, pct):
+        return dict(
+            prob_denuncia_con_robo=p, peso_zona=0.0, efecto_vecinos=vecinos, n_pueblos=50,
+            media_aciertos=media, desvio=2.0, minimo=0.0, maximo=0.0, pct_en_rango=pct,
+        )
+
+    resumen = [
+        fila(0.15, True, 19.0, 95), fila(0.15, False, 30.0, 95),  # una variante fuera de rango
+        fila(0.20, True, 18.0, 92), fila(0.20, False, 18.5, 91),  # cumple, promedio 18,25
+        fila(0.25, True, 19.0, 80), fila(0.25, False, 19.0, 95),  # pocos pueblos en rango
+    ]
+    elegida, cumple = elegir_combinacion(resumen)
+    assert cumple and elegida["prob_denuncia_con_robo"] == 0.20
+    elegida, cumple = elegir_combinacion([resumen[0], resumen[1], resumen[4], resumen[5]])
+    assert not cumple
