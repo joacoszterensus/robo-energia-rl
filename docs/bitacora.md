@@ -321,3 +321,58 @@ Después de la revisión se agregó `factura_mes_cerrado` (la observación muest
 factura del último mes cerrado, para no filtrar quién empezó a robar al abrir el
 mes; activo en `pueblo_dinamica.yaml`), la antigüedad pasó a un generador propio
 (`spawn(5)`) y los hallados dejaron de ser candidatos a vecino frenado.
+
+### 2026-11-24 — Historial offline con el criterio actual (#7)  (Joaquin)
+
+**Criterio.** Para cada casa disponible, `s = 2·denuncia + w_a·antecedente + w_z·tasa_zona/0,05 − 2·memoria`.
+La casa se elige con `π(a) = (1−ε)·softmax(s/T)[a] + ε/n_disponibles`, con `T = 0,05` (reparte
+los empates al azar). La propensión exacta de cada visita se guarda en `prob_accion`. El ruido de las
+denuncias es el del simulador; no hay mecanismo nuevo. `PoliticaReglaFija` no se tocó.
+
+**Episodio de 2 años.** `ConfiguracionPueblo.anios` (por defecto 1, sin cambios para v0: la huella de
+las tres corridas de control es idéntica). Con `anios=2` hay 104 semanas y 312 visitas por pueblo, y
+los meses siguen de 1 a 24.
+
+**Calibración.** Regla fijada antes de mirar los resultados: en ambas variantes de vecinos, media de
+aciertos en [13, 25] y al menos 90 % de los pueblos en [13, 25]. Gana la media (promedio de las dos
+variantes) más cercana a 19; empate, menor `prob_denuncia_con_robo` y luego mayor `peso_zona`. Grilla
+de 64 combinaciones con ε = 0, 2 años y los 50 pueblos de entrenamiento (`scripts/calibrar_criterio.py`,
+tabla completa en `outputs/results/calibracion_criterio.csv`). Algunas filas, con `w_a = 0`:
+
+| p_den_robo | w_z | media con vecinos | media sin vecinos | % en rango (con / sin) |
+|---|---|---|---|---|
+| 0,15 | 0 | 13,4 | 13,4 | 60 / 60 |
+| 0,20 | 0 | 17,1 | 17,1 | 100 / 100 |
+| 0,25 | 0 | 20,3 | 20,4 | 100 / 100 |
+| 0,30 | 0 | 22,9 | 23,0 | 84 / 86 |
+| 0,30 | 0,1 | **18,9** | **19,6** | **100 / 100** |
+| 0,30 | 0,3 | 12,5 | 12,7 | 34 / 44 |
+
+Elegida: `prob_denuncia_con_robo = 0,30`, `peso_zona = 0,1`, `peso_antecedente = 0`. Se escribió
+`prob_denuncia_con_robo: 0,30` en `configs/pueblo_dinamica.yaml` (el default del dataclass sigue en
+0,15). **La tabla del 20/11 (azar 3 a 6, regla fija 4 a 9) se midió con 0,15**; con 0,30 las
+denuncias son más informativas y esos números cambian. Con `w_z = 0,3` el rendimiento cae (la zona
+empuja hacia zonas ya vaciadas). El efecto de los vecinos mueve la media menos de 1 punto, así que E3
+puede dar diferencias chicas entre `e005` y `e005_sin_vecinos`.
+
+**Datos generados** (`scripts/generar_historial.py`; `data/processed/` no se versiona, la procedencia
+queda en `runs/*_historial_*` y en la copia de `config.yaml` de cada variante, con commit `3d6270c` y
+árbol limpio). Variantes, cada una con 50 pueblos de entrenamiento (semillas 1000 a 1049) y 10 de test
+(semillas 900000 a 900009), semilla del criterio 7:
+
+| Variante | ε | Vecinos | Aciertos medios (entrenamiento / test) |
+|---|---|---|---|
+| e000 | 0 | sí | 18,9 / 19,6 |
+| e005 | 0,05 | sí | 18,7 / 18,9 |
+| e020 | 0,20 | sí | 17,2 / 16,8 |
+| e005_sin_vecinos | 0,05 | no | 19,0 / 19,0 |
+
+Cada variante ocupa unos 15 MB (≈0,25 MB por pueblo, 61 MB en total). En disco se guardan, por pueblo,
+una foto de las features al empezar cada semana y las visitas con su recompensa, descuento, fin y
+propensión; no se guarda la verdad del pueblo. `DatasetHistorial` reconstruye en memoria la observación
+y la siguiente, y los tests las comparan con las del simulador vivo.
+
+**Entrenamiento.** Se entrena con la recompensa simple. La económica también se guarda, ver
+"Pendiente de decisión del grupo" más arriba.
+
+El plan y la revisión los hizo Claude Opus 5.5 y la implementación, Claude Sonnet 5.5, con Claude Code.
