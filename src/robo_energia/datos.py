@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable
 from dataclasses import dataclass, fields
+from typing import Protocol
 
 import numpy as np
 import torch
@@ -27,6 +28,14 @@ class Lote:
 
     def a(self, dispositivo: torch.device | str) -> "Lote":
         return Lote(**{c.name: getattr(self, c.name).to(dispositivo) for c in fields(self)})
+
+
+class DatasetEntrenamiento(Protocol):
+    """Lo que necesita `entrenar` de un dataset: el ancho de las features y el muestreo de lotes."""
+
+    n_features: int
+
+    def muestrear(self, n: int, generador: torch.Generator) -> Lote: ...
 
 
 class DatasetOffline:

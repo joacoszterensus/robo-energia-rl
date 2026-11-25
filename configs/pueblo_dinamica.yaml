@@ -7,7 +7,7 @@ pueblo:
   prevalencia: 0.05
   fraccion_facturada: 0.65
   descuento_entre_semanas: 0.98
-  prob_denuncia_con_robo: 0.15
+  prob_denuncia_con_robo: 0.30  # calibrado en #7 (antes 0.15); ver outputs/results/calibracion_criterio.csv
   prob_denuncia_sin_robo: 0.05
   usar_balance: true
   fraccion_robo_sin_medidor: 0.30

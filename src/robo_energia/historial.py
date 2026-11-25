@@ -1,0 +1,599 @@
+"""Historial offline de inspecciones generado con el criterio actual de la empresa (#7).
+
+El criterio actual puntúa cada casa disponible con las señales que ve hoy un
+inspector (denuncia, antecedente positivo, tasa de hallazgos de la zona y, si
+existe, la memoria de inspecciones negativas) y elige con una softmax de
+temperatura chica, más una fracción `epsilon` de visitas uniformes. Como la
+elección es estocástica, la propensión exacta de cada visita queda registrada.
+
+El historial se guarda por pueblo en un `.npz` comprimido con el estado
+observable compacto (una foto de las features por semana) y las visitas
+elegidas. La verdad del pueblo (quién roba) no se guarda.
+"""
+
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import asdict, dataclass, fields
+from itertools import product
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+import yaml
+from numpy.typing import NDArray
+
+from .datos import Lote
+from .interfaces import Observacion, Transicion
+from .registro import cargar_config
+from .pueblo import NOMBRES_FEATURES, Pueblo
+
+_NOMBRE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
+_ESCALA_TASA_ZONA = 0.05  # tasa de hallazgos de la zona que equivale a un punto de puntaje
+_VISITADA = NOMBRES_FEATURES.index("visitada_esta_semana")
+# Claves del .npz: nada de la verdad del pueblo (quién roba) se guarda.
+_COLUMNAS_RESUMEN = ("n_pueblos", "media_aciertos", "desvio", "minimo", "maximo", "pct_en_rango")
+CLAVES_PUEBLO = (
+    "fotos", "paso", "accion", "r_simple", "r_economica", "gamma", "done", "prob_accion",
+    "hallazgo", "semilla_pueblo",
+)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ConfigCriterio:
+    """Pesos y ruido del criterio actual.
+
+    El puntaje de una casa es `peso_denuncia·denuncia + peso_antecedente·antecedente
+    + peso_zona·tasa_zona/0,05 − peso_memoria·memoria`. `temperatura` controla
+    cuánto reparte entre casas de puntaje parecido; `epsilon` es la fracción de
+    visitas elegidas uniformemente entre las disponibles.
+    """
+
+    peso_denuncia: float = 2.0
+    peso_antecedente: float = 1.0
+    peso_zona: float = 0.0
+    peso_memoria: float = 2.0
+    temperatura: float = 0.05
+    epsilon: float = 0.0
+
+    def __post_init__(self) -> None:
+        for nombre in ("peso_denuncia", "peso_antecedente", "peso_zona", "peso_memoria"):
+            if not np.isfinite(getattr(self, nombre)):
+                raise ValueError(f"{nombre} debe ser finito.")
+        if not np.isfinite(self.temperatura) or self.temperatura <= 0:
+            raise ValueError("temperatura debe ser finita y mayor que 0.")
+        if not 0 <= self.epsilon <= 1:
+            raise ValueError("epsilon debe estar entre 0 y 1.")
+
+
+class CriterioActual:
+    """Criterio de comportamiento: softmax de puntajes mezclada con elección uniforme.
+
+    `probabilidades` devuelve la propensión exacta de cada casa (suma 1, vale 0
+    en las no disponibles). `elegir` sortea con ella y deja la propensión de la
+    casa elegida en `ultima_prob`. Si falta la feature de memoria, su término
+    es 0.
+    """
+
+    def __init__(
+        self, nombres: tuple[str, ...], config: ConfigCriterio, rng: np.random.Generator
+    ) -> None:
+        self.config = config
+        self._rng = rng
+        self._denuncia = NOMBRES_FEATURES.index("denuncia_semana")
+        self._antecedente = NOMBRES_FEATURES.index("antecedente_positivo")
+        self._zona = NOMBRES_FEATURES.index("tasa_hallazgos_zona")
+        self._memoria = nombres.index(_NOMBRE_MEMORIA) if _NOMBRE_MEMORIA in nombres else None
+        self.ultima_prob = float("nan")
+
+    def _softmax(self, obs: Observacion) -> NDArray[np.float64]:
+        """Distribución de la parte softmax, con 0 en las casas no disponibles."""
+        config = self.config
+        disponibles = obs.disponibles
+        if not disponibles.any():
+            raise ValueError("No hay casas disponibles.")
+        features = obs.features[disponibles].astype(np.float64)
+        puntaje = (
+            config.peso_denuncia * features[:, self._denuncia]
+            + config.peso_antecedente * features[:, self._antecedente]
+            + config.peso_zona * features[:, self._zona] / _ESCALA_TASA_ZONA
+        )
+        if self._memoria is not None:
+            puntaje -= config.peso_memoria * features[:, self._memoria]
+        pesos = np.exp((puntaje - puntaje.max()) / config.temperatura)
+        distribucion = np.zeros(disponibles.size)
+        distribucion[disponibles] = pesos / pesos.sum()
+        return distribucion
+
+    def probabilidades(self, obs: Observacion) -> NDArray[np.float64]:
+        """Propensión de cada casa: `(1 − ε)·softmax + ε/n_disponibles`."""
+        epsilon = self.config.epsilon
+        uniforme = obs.disponibles / obs.disponibles.sum()
+        probabilidades = (1 - epsilon) * self._softmax(obs) + epsilon * uniforme
+        return probabilidades / probabilidades.sum()
+
+    def elegir(self, obs: Observacion) -> int:
+        probabilidades = self.probabilidades(obs)
+        if self._rng.random() < self.config.epsilon:
+            casa = int(self._rng.choice(np.flatnonzero(obs.disponibles)))
+        else:
+            softmax = self._softmax(obs)
+            casa = int(self._rng.choice(softmax.size, p=softmax))
+        self.ultima_prob = float(probabilidades[casa])
+        return casa
+
+
+def semillas_split(config: Mapping[str, Any]) -> dict[str, list[int]]:
+    """Semillas de los pueblos de entrenamiento y de test según `config["semillas"]`.
+
+    Cada grupo es un rango `inicio, inicio + 1, ..., inicio + n − 1`. Lanza
+    `ValueError` si los dos grupos comparten alguna semilla.
+    """
+    semillas = config["semillas"]
+    split = {
+        nombre: list(range(int(semillas[nombre]["inicio"]), int(semillas[nombre]["inicio"]) + int(semillas[nombre]["n"])))
+        for nombre in ("entrenamiento", "test")
+    }
+    if set(split["entrenamiento"]) & set(split["test"]):
+        raise ValueError("Los pueblos de entrenamiento y de test comparten semillas.")
+    return split
+
+
+def crear_pueblo(
+    parametros: Mapping[str, Any],
+    grupo_hogares: str | None = None,
+    fuente_consumos: str = "sintetica",
+) -> Pueblo:
+    """Crea el pueblo del historial.
+
+    Es el punto de enganche para los consumos reales de ECD-UY (#2). Hoy solo
+    existe la fuente sintética y `grupo_hogares` se ignora: queda en el
+    manifiesto para cuando haya grupos de hogares.
+    """
+    if fuente_consumos != "sintetica":
+        raise ValueError(f"fuente_consumos desconocida: {fuente_consumos}")
+    return Pueblo(**parametros)
+
+
+def _reconstruir(
+    foto: NDArray[np.float32], marcadas: NDArray[np.intp], visitas: int, todo_ocupado: bool
+) -> Observacion:
+    """Observación a partir de la foto semanal (`[N, F]`) y las casas ya visitadas de la semana."""
+    features = foto.copy()
+    visitadas = np.zeros(foto.shape[0], dtype=bool)
+    visitadas[marcadas] = True
+    features[:, _VISITADA] = visitadas
+    disponibles = np.zeros_like(visitadas) if todo_ocupado else ~visitadas
+    return Observacion(features, disponibles, visitas)
+
+
+def _afirmar_igual(vivo: Observacion, reconstruido: Observacion, donde: str) -> None:
+    if not (
+        np.array_equal(vivo.features, reconstruido.features)
+        and np.array_equal(vivo.disponibles, reconstruido.disponibles)
+        and vivo.visitas_restantes == reconstruido.visitas_restantes
+    ):
+        raise RuntimeError(f"La foto semanal no reconstruye la observación viva ({donde}).")
+
+
+def generar_pueblo(
+    parametros: Mapping[str, Any],
+    config_criterio: ConfigCriterio,
+    semilla_pueblo: int,
+    semilla_criterio: int,
+    grupo_hogares: str | None = None,
+    verificar: bool = True,
+    fuente_consumos: str = "sintetica",
+) -> dict[str, NDArray]:
+    """Corre un episodio del criterio actual y devuelve los arrays del historial.
+
+    El criterio sortea con `default_rng([semilla_criterio, semilla_pueblo])`.
+    `fotos` tiene forma `[F, S + 1, N]`: `fotos[:, w]` son las features al
+    empezar la semana `w` con `visitada = 0` y `fotos[:, S]`, las de la
+    observación final. Con `verificar`, cada paso comprueba que la foto y las
+    visitas previas de la semana reconstruyen exactamente la observación viva
+    antes y después de la visita; así se detecta cualquier feature que cambie
+    dentro de la semana.
+    """
+    pueblo = crear_pueblo(parametros, grupo_hogares, fuente_consumos)
+    config = pueblo.configuracion
+    semanas, visitas_semana, n_casas = (
+        config.semanas_por_episodio, config.visitas_por_semana, config.n_casas
+    )
+    pasos = config.visitas_por_episodio
+    if pasos > np.iinfo(np.int16).max:
+        raise ValueError("El episodio es demasiado largo para guardar el paso como int16.")
+    nombres = pueblo.nombres_features
+    criterio = CriterioActual(nombres, config_criterio, np.random.default_rng([semilla_criterio, semilla_pueblo]))
+
+    fotos = np.zeros((semanas + 1, n_casas, len(nombres)), dtype=np.float32)
+    dtype_accion = np.int16 if n_casas < np.iinfo(np.int16).max + 1 else np.int32
+    accion = np.zeros(pasos, dtype=dtype_accion)
+    r_simple = np.zeros(pasos, dtype=np.float32)
+    r_economica = np.full(pasos, np.nan)
+    gamma = np.zeros(pasos, dtype=np.float32)
+    done = np.zeros(pasos, dtype=bool)
+    prob_accion = np.zeros(pasos)
+    hallazgo = np.zeros(pasos, dtype=bool)
+
+    obs = pueblo.reset(semilla_pueblo)
+    for t in range(pasos):
+        semana, pos = divmod(t, visitas_semana)
+        if pos == 0:
+            fotos[semana] = obs.features
+            fotos[semana, :, _VISITADA] = 0
+        marcadas = accion[t - pos:t].astype(np.intp)
+        if verificar:
+            _afirmar_igual(
+                obs, _reconstruir(fotos[semana], marcadas, visitas_semana - pos, False),
+                f"paso {t}, antes",
+            )
+        casa = criterio.elegir(obs)
+        obs, recompensa, descuento, fin, info = pueblo.step(casa)
+        accion[t] = casa
+        r_simple[t] = info["r_simple"]
+        r_economica[t] = info.get("r_economica", np.nan)
+        gamma[t] = descuento
+        done[t] = fin
+        prob_accion[t] = criterio.ultima_prob
+        hallazgo[t] = info["hallazgo"]
+        if verificar and pos < visitas_semana - 1:
+            _afirmar_igual(
+                obs, _reconstruir(fotos[semana], accion[t - pos:t + 1].astype(np.intp), visitas_semana - pos - 1, False),
+                f"paso {t}, después",
+            )
+        elif verificar and not fin:
+            # Solo comprueba que la visitada vale 0 y todo está disponible: la foto se tomó de esta
+            # misma obs. La verificación real es el chequeo "antes" del paso siguiente.
+            _afirmar_igual(
+                obs, _reconstruir(obs.features, np.empty(0, dtype=np.intp), visitas_semana, False),
+                f"paso {t}, cambio de semana",
+            )
+    fotos[semanas] = obs.features
+    fotos[semanas, :, _VISITADA] = 0
+    if verificar:
+        _afirmar_igual(
+            obs, _reconstruir(fotos[semanas], accion[-visitas_semana:].astype(np.intp), 0, True),
+            "fin del episodio",
+        )
+    return {
+        "fotos": np.ascontiguousarray(fotos.transpose(2, 0, 1)),
+        "paso": np.arange(pasos, dtype=np.int16),
+        "accion": accion,
+        "r_simple": r_simple,
+        "r_economica": r_economica,
+        "gamma": gamma,
+        "done": done,
+        "prob_accion": prob_accion,
+        "hallazgo": hallazgo,
+        "semilla_pueblo": np.array(semilla_pueblo, dtype=np.int64),
+    }
+
+
+def guardar_pueblo(ruta: str | Path, arrays: Mapping[str, NDArray]) -> None:
+    """Guarda un pueblo en un `.npz` comprimido; las claves deben ser exactamente `CLAVES_PUEBLO`."""
+    if set(arrays) != set(CLAVES_PUEBLO):
+        raise ValueError(f"El pueblo debe tener exactamente las claves {CLAVES_PUEBLO}.")
+    ruta = Path(ruta)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    with ruta.open("wb") as archivo:
+        np.savez_compressed(archivo, **{clave: arrays[clave] for clave in CLAVES_PUEBLO})
+
+
+def cargar_pueblo(ruta: str | Path) -> dict[str, NDArray]:
+    """Carga un `.npz` de `guardar_pueblo`; falla si las claves no son exactamente la lista blanca."""
+    with np.load(ruta, allow_pickle=False) as archivo:
+        if set(archivo.files) != set(CLAVES_PUEBLO):
+            raise ValueError(f"{ruta} no tiene exactamente las claves {CLAVES_PUEBLO}.")
+        return {clave: archivo[clave] for clave in CLAVES_PUEBLO}
+
+
+def crear_manifiesto(
+    parametros: Mapping[str, Any],
+    config_criterio: ConfigCriterio,
+    semilla_criterio: int,
+    splits: Mapping[str, Sequence[int]],
+    grupo_hogares: str | None = None,
+    fuente_consumos: str = "sintetica",
+) -> dict[str, Any]:
+    """Describe una variante del historial: formato, features, calendario, criterio y semillas."""
+    pueblo = crear_pueblo(parametros, grupo_hogares, fuente_consumos)
+    config = pueblo.configuracion
+    return {
+        "formato": 1,
+        "features": list(pueblo.nombres_features),
+        "visitas_por_semana": config.visitas_por_semana,
+        "semanas": config.semanas_por_episodio,
+        "n_casas": config.n_casas,
+        "criterio": asdict(config_criterio),
+        "parametros": dict(parametros),
+        "semilla_criterio": int(semilla_criterio),
+        "splits": {nombre: [int(semilla) for semilla in valores] for nombre, valores in splits.items()},
+        "grupo_hogares": grupo_hogares,
+        "fuente_consumos": fuente_consumos,
+    }
+
+
+def guardar_manifiesto(carpeta: str | Path, manifiesto: Mapping[str, Any]) -> None:
+    carpeta = Path(carpeta)
+    carpeta.mkdir(parents=True, exist_ok=True)
+    (carpeta / "manifiesto.yaml").write_text(
+        yaml.safe_dump(dict(manifiesto), allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+
+
+class DatasetHistorial:
+    """Historial en disco como dataset de entrenamiento, reconstruido paso a paso en memoria.
+
+    Carga `carpeta/<split>/pueblo_*.npz` (o solo las `semillas` pedidas) y
+    `carpeta/manifiesto.yaml`. En RAM guarda las fotos semanales
+    `[P, S + 1, N, F]` y los arrays por paso `[P, T]`. El índice `i` es el paso
+    `t = i % T` del pueblo `p = i // T`, en la semana `w = t // V` y la posición
+    `pos = t % V` dentro de ella. La observación se arma con la foto de la semana,
+    marcando como visitadas las acciones previas de la semana; la siguiente
+    observación abre la foto de la semana siguiente (sin marcas) en el último
+    paso de la semana, y usa la foto final con todo ocupado al terminar.
+    """
+
+    def __init__(
+        self,
+        carpeta: str | Path,
+        split: str = "entrenamiento",
+        recompensa: str = "simple",
+        semillas: Sequence[int] | None = None,
+    ) -> None:
+        if recompensa not in ("simple", "economica"):
+            raise ValueError("recompensa debe ser 'simple' o 'economica'.")
+        carpeta = Path(carpeta)
+        manifiesto = yaml.safe_load((carpeta / "manifiesto.yaml").read_text(encoding="utf-8"))
+        rutas = sorted((carpeta / split).glob("pueblo_*.npz"))
+        if semillas is not None:
+            pedidas = {f"pueblo_{int(semilla)}.npz" for semilla in semillas}
+            rutas = [ruta for ruta in rutas if ruta.name in pedidas]
+            if len(rutas) != len(pedidas):
+                raise ValueError("Faltan pueblos pedidos en la carpeta del historial.")
+        if not rutas:
+            raise ValueError(f"No hay pueblos en {carpeta / split}.")
+        pueblos = [cargar_pueblo(ruta) for ruta in rutas]
+
+        self.manifiesto = manifiesto
+        self.nombres_features = tuple(manifiesto["features"])
+        self.n_features = len(self.nombres_features)
+        self.semillas = [int(pueblo["semilla_pueblo"]) for pueblo in pueblos]
+        self._visitas_semana = int(manifiesto["visitas_por_semana"])
+        self._semanas = int(manifiesto["semanas"])
+        self._pasos = self._visitas_semana * self._semanas
+        self._n_casas = int(manifiesto["n_casas"])
+        self._fotos = np.stack([pueblo["fotos"].transpose(1, 2, 0) for pueblo in pueblos])
+        if self._fotos.shape[1:] != (self._semanas + 1, self._n_casas, self.n_features):
+            raise ValueError("Las fotos no coinciden con el manifiesto.")
+        self._accion = np.stack([pueblo["accion"] for pueblo in pueblos]).astype(np.int64)
+        self._r_simple = np.stack([pueblo["r_simple"] for pueblo in pueblos])
+        self._r_economica = np.stack([pueblo["r_economica"] for pueblo in pueblos])
+        self._gamma = np.stack([pueblo["gamma"] for pueblo in pueblos])
+        self._done = np.stack([pueblo["done"] for pueblo in pueblos])
+        self._prob_accion = np.stack([pueblo["prob_accion"] for pueblo in pueblos])
+        if recompensa == "economica" and np.isnan(self._r_economica).any():
+            raise ValueError("Hay transiciones sin recompensa económica.")
+        self._recompensa = self._r_simple if recompensa == "simple" else self._r_economica
+
+    def __len__(self) -> int:
+        return self._accion.size
+
+    def _observaciones(
+        self, p: NDArray[np.intp], semana: NDArray[np.intp], inicio: NDArray[np.intp],
+        marcas: NDArray[np.intp], visitas: NDArray[np.intp], ocupado: NDArray[np.bool_],
+    ) -> tuple[NDArray[np.float32], NDArray[np.bool_], NDArray[np.float32]]:
+        """Features, máscara y visitas de un lote.
+
+        Marca como visitadas las `marcas` acciones desde el paso `inicio` del pueblo `p`.
+        """
+        lote = p.size
+        casas = self._fotos[p, semana]
+        ks = np.arange(self._visitas_semana)[None, :]
+        pasos = np.minimum(inicio[:, None] + ks, self._pasos - 1)
+        validas = ks < marcas[:, None]
+        filas = np.broadcast_to(np.arange(lote)[:, None], validas.shape)
+        visitadas = np.zeros((lote, self._n_casas), dtype=bool)
+        visitadas[filas[validas], self._accion[p[:, None], pasos][validas]] = True
+        casas[:, :, _VISITADA] = visitadas
+        disponibles = ~visitadas & ~ocupado[:, None]
+        return casas, disponibles, visitas.astype(np.float32)
+
+    def _lote_numpy(self, indices: NDArray[np.intp]) -> dict[str, NDArray]:
+        visitas_semana = self._visitas_semana
+        p, t = indices // self._pasos, indices % self._pasos
+        semana, pos = t // visitas_semana, t % visitas_semana
+        inicio = t - pos
+        sin_ocupar = np.zeros(p.size, dtype=bool)
+        casas, disponibles, visitas = self._observaciones(
+            p, semana, inicio, pos, visitas_semana - pos, sin_ocupar
+        )
+        fin = self._done[p, t]
+        cambia_semana = pos == visitas_semana - 1
+        # Al cambiar de semana la foto siguiente abre sin marcas; al terminar, todo queda ocupado.
+        marcas = np.where(cambia_semana, np.where(fin, visitas_semana, 0), pos + 1)
+        sig_casas, sig_disponibles, sig_visitas = self._observaciones(
+            p, semana + cambia_semana, inicio, marcas,
+            np.where(cambia_semana, np.where(fin, 0, visitas_semana), visitas_semana - pos - 1),
+            fin,
+        )
+        return {
+            "casas": casas, "disponibles": disponibles, "visitas": visitas,
+            "accion": self._accion[p, t], "recompensa": self._recompensa[p, t],
+            "r_simple": self._r_simple[p, t], "r_economica": self._r_economica[p, t],
+            "gamma": self._gamma[p, t], "sig_casas": sig_casas,
+            "sig_disponibles": sig_disponibles, "sig_visitas": sig_visitas, "done": fin,
+            "prob_accion": self._prob_accion[p, t],
+        }
+
+    def transicion(self, i: int) -> Transicion:
+        """Transición `i` con observaciones armadas igual que las vivas del simulador."""
+        if not 0 <= i < len(self):
+            raise IndexError(i)
+        d = self._lote_numpy(np.array([i]))
+        economica = float(d["r_economica"][0])
+        return Transicion(
+            obs=Observacion(d["casas"][0], d["disponibles"][0], int(d["visitas"][0])),
+            accion=int(d["accion"][0]),
+            r_simple=float(d["r_simple"][0]),
+            r_economica=None if np.isnan(economica) else economica,
+            gamma=float(d["gamma"][0]),
+            siguiente_obs=Observacion(d["sig_casas"][0], d["sig_disponibles"][0], int(d["sig_visitas"][0])),
+            done=bool(d["done"][0]),
+            prob_accion=float(d["prob_accion"][0]),
+        )
+
+    def lote(self, indices: NDArray[np.intp]) -> Lote:
+        """Lote con las transiciones de los `indices` dados."""
+        d = self._lote_numpy(np.asarray(indices, dtype=np.intp))
+        return Lote(
+            casas=torch.from_numpy(d["casas"]),
+            disponibles=torch.from_numpy(d["disponibles"]),
+            visitas=torch.from_numpy(d["visitas"]),
+            accion=torch.from_numpy(d["accion"]),
+            recompensa=torch.from_numpy(d["recompensa"].astype(np.float32)),
+            gamma=torch.from_numpy(d["gamma"].astype(np.float32)),
+            sig_casas=torch.from_numpy(d["sig_casas"]),
+            sig_disponibles=torch.from_numpy(d["sig_disponibles"]),
+            sig_visitas=torch.from_numpy(d["sig_visitas"]),
+            done=torch.from_numpy(d["done"].astype(np.float32)),
+        )
+
+    def muestrear(self, n: int, generador: torch.Generator) -> Lote:
+        """Lote de `n` transiciones con reposición."""
+        indices = torch.randint(len(self), (n,), generator=generador).numpy()
+        return self.lote(indices)
+
+
+def parametros_pueblo(
+    config: Mapping[str, Any], raiz: str | Path = ".", variante: str | None = None
+) -> dict[str, Any]:
+    """Parámetros del pueblo: `pueblo_base` (relativo a `raiz`), `pueblo_overrides` y los de la variante."""
+    parametros = dict(cargar_config(Path(raiz) / config["pueblo_base"])["pueblo"])
+    parametros.update(config.get("pueblo_overrides", {}))
+    if variante is not None:
+        parametros.update(config["variantes"][variante].get("pueblo", {}))
+    return parametros
+
+
+def config_criterio_de(config: Mapping[str, Any], variante: str | None = None) -> ConfigCriterio:
+    """Criterio base de la config, con el `epsilon` de la variante si se pide una."""
+    valores = dict(config["criterio"])
+    if variante is not None:
+        valores["epsilon"] = config["variantes"][variante]["epsilon"]
+    return ConfigCriterio(**valores)
+
+
+def _episodio_calibracion(argumentos: tuple) -> dict[str, Any]:
+    """Un pueblo de la calibración: devuelve la fila con aciertos, visitas y propensión media."""
+    parametros, config_criterio, semilla_criterio, semilla, etiqueta = argumentos
+    arrays = generar_pueblo(parametros, config_criterio, semilla, semilla_criterio, verificar=False)
+    return {
+        **etiqueta,
+        "semilla": semilla,
+        "visitas": int(arrays["hallazgo"].size),
+        "aciertos_pct": 100 * float(arrays["hallazgo"].mean()),
+        "prob_media": float(arrays["prob_accion"].mean()),
+    }
+
+
+def calibrar(
+    parametros: Mapping[str, Any],
+    grilla: Mapping[str, Sequence[Any]],
+    semillas: Sequence[int],
+    config_criterio: ConfigCriterio = ConfigCriterio(),
+    semilla_criterio: int = 7,
+    procesos: int = 1,
+) -> list[dict[str, Any]]:
+    """Corre el criterio en cada combinación de la grilla y cada pueblo.
+
+    Cada clave de `grilla` es un parámetro del pueblo o del criterio. Devuelve una
+    fila por combinación y pueblo, con `aciertos_pct`, `visitas` y `prob_media`.
+    """
+    campos_criterio = {campo.name for campo in fields(ConfigCriterio)}
+    nombres = list(grilla)
+    tareas = []
+    for valores in product(*(grilla[nombre] for nombre in nombres)):
+        etiqueta = dict(zip(nombres, valores))
+        del_pueblo = {k: v for k, v in etiqueta.items() if k not in campos_criterio}
+        del_criterio = {k: v for k, v in etiqueta.items() if k in campos_criterio}
+        for semilla in semillas:
+            tareas.append((
+                {**parametros, **del_pueblo}, ConfigCriterio(**{**asdict(config_criterio), **del_criterio}),
+                semilla_criterio, int(semilla), etiqueta,
+            ))
+    if procesos > 1:
+        with ProcessPoolExecutor(procesos) as pool:
+            return list(pool.map(_episodio_calibracion, tareas, chunksize=4))
+    return [_episodio_calibracion(tarea) for tarea in tareas]
+
+
+def resumir_calibracion(
+    filas: Sequence[Mapping[str, Any]], rango: tuple[float, float] = (13.0, 25.0)
+) -> list[dict[str, Any]]:
+    """Agrega las filas por combinación: media, desvío, extremos y % de pueblos dentro de `rango`."""
+    metricas = {"visitas", "aciertos_pct", "prob_media", "semilla"}
+    grupos: dict[tuple, list[float]] = defaultdict(list)
+    etiquetas: dict[tuple, dict[str, Any]] = {}
+    for fila in filas:
+        etiqueta = {k: v for k, v in fila.items() if k not in metricas}
+        clave = tuple(etiqueta.items())
+        grupos[clave].append(fila["aciertos_pct"])
+        etiquetas[clave] = etiqueta
+    resumen = []
+    for clave, valores in grupos.items():
+        aciertos = np.array(valores)
+        resumen.append({
+            **etiquetas[clave],
+            "n_pueblos": aciertos.size,
+            "media_aciertos": float(aciertos.mean()),
+            "desvio": float(aciertos.std()),
+            "minimo": float(aciertos.min()),
+            "maximo": float(aciertos.max()),
+            "pct_en_rango": 100 * float(((aciertos >= rango[0]) & (aciertos <= rango[1])).mean()),
+        })
+    return resumen
+
+
+def elegir_combinacion(
+    resumen: Sequence[Mapping[str, Any]],
+    rango: tuple[float, float] = (13.0, 25.0),
+    objetivo: float = 19.0,
+    minimo_pct: float = 90.0,
+    variantes: str = "efecto_vecinos",
+) -> tuple[dict[str, Any], bool]:
+    """Aplica la regla de selección y devuelve `(combinación, cumple)`.
+
+    Una combinación (todas las claves salvo `variantes`) cumple si en todas sus
+    variantes la media está dentro de `rango` y al menos `minimo_pct` % de los
+    pueblos también. Entre las que cumplen gana la media promedio más cercana a
+    `objetivo`; el empate lo desempata el menor `prob_denuncia_con_robo` y después
+    el mayor `peso_zona`. Si ninguna cumple, devuelve la más cercana (mayor
+    mínimo de `pct_en_rango` entre variantes, después media más cercana a
+    `objetivo`) con `cumple=False`.
+    """
+    combinaciones: dict[tuple, list[Mapping[str, Any]]] = defaultdict(list)
+    for fila in resumen:
+        clave = tuple((k, v) for k, v in fila.items() if k not in _COLUMNAS_RESUMEN and k != variantes)
+        combinaciones[clave].append(fila)
+    candidatas = []
+    for clave, filas in combinaciones.items():
+        media = float(np.mean([f["media_aciertos"] for f in filas]))
+        cumple = all(
+            rango[0] <= f["media_aciertos"] <= rango[1] and f["pct_en_rango"] >= minimo_pct for f in filas
+        )
+        combinacion = dict(clave)
+        candidatas.append({
+            "combinacion": combinacion, "cumple": cumple, "media": media,
+            "min_pct": min(f["pct_en_rango"] for f in filas),
+            "orden": (
+                abs(media - objetivo), combinacion.get("prob_denuncia_con_robo", 0.0),
+                -combinacion.get("peso_zona", 0.0),
+            ),
+        })
+    cumplen = [c for c in candidatas if c["cumple"]]
+    if cumplen:
+        return min(cumplen, key=lambda c: c["orden"])["combinacion"], True
+    return min(candidatas, key=lambda c: (-c["min_pct"], *c["orden"]))["combinacion"], False

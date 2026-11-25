@@ -32,6 +32,7 @@ class ConfiguracionPueblo:
     casas_por_transformador: int = 100
     visitas_por_semana: int = 3
     semanas_por_anio: int = 52
+    anios: int = 1
     prevalencia: float = 0.05
     fraccion_facturada: float = 0.65
     descuento_entre_semanas: float = 0.98
@@ -61,14 +62,15 @@ class ConfiguracionPueblo:
     def __post_init__(self) -> None:
         for nombre in (
             "n_transformadores", "casas_por_transformador", "visitas_por_semana", "semanas_por_anio",
+            "anios",
             "memoria_inspeccion_semanas", "semanas_freno_hallado", "hallazgos_por_vecino_frenado",
             "semanas_freno_vecino", "meses_cobro",
         ):
             valor = getattr(self, nombre)
             if isinstance(valor, (bool, np.bool_)) or not isinstance(valor, (int, np.integer)):
                 raise ValueError(f"{nombre} debe ser entero.")
-        if min(self.n_transformadores, self.casas_por_transformador, self.semanas_por_anio) < 1:
-            raise ValueError("El pueblo y el año deben tener tamaño positivo.")
+        if min(self.n_transformadores, self.casas_por_transformador, self.semanas_por_anio, self.anios) < 1:
+            raise ValueError("El pueblo y el episodio deben tener tamaño positivo.")
         if min(
             self.memoria_inspeccion_semanas, self.semanas_freno_hallado,
             self.hallazgos_por_vecino_frenado, self.semanas_freno_vecino,
@@ -113,19 +115,31 @@ class ConfiguracionPueblo:
         return self.visitas_por_semana * self.semanas_por_anio
 
     @property
+    def semanas_por_episodio(self) -> int:
+        return self.semanas_por_anio * self.anios
+
+    @property
+    def meses_por_episodio(self) -> int:
+        return _MESES_POR_ANIO * self.anios
+
+    @property
+    def visitas_por_episodio(self) -> int:
+        return self.visitas_por_semana * self.semanas_por_episodio
+
+    @property
     def dinamica_activa(self) -> bool:
         """Indica si el robo puede cambiar durante el episodio."""
         return self.frenar_hallados or self.efecto_vecinos or self.reponer_ladrones
 
 
 class Pueblo:
-    """Un paso por visita y un episodio por año.
+    """Un paso por visita y un episodio de `anios` años (uno por defecto).
 
     Las columnas de `features` siguen el orden de `nombres_features`.
-    El calendario reparte las semanas del episodio proporcionalmente entre
-    los 12 meses. La factura visible cambia al entrar en un mes nuevo.
+    El calendario reparte las semanas de cada año proporcionalmente entre
+    sus 12 meses; con varios años los meses siguen numerándose sin reiniciar. La factura visible cambia al entrar en un mes nuevo.
     Con `usar_balance`, el balance visible corresponde al último mes cerrado.
-    Cada inspección revela si la casa roba. Los robos persisten todo el año
+    Cada inspección revela si la casa roba. Los robos persisten todo el episodio
     y la casa vuelve a estar disponible al comenzar la siguiente semana.
     Las denuncias se generan al comenzar cada semana. Los antecedentes y la
     tasa de la zona resumen las inspecciones de las semanas anteriores.
@@ -153,15 +167,15 @@ class Pueblo:
         self._robando[rng.choice(config.n_casas, size=n_ladrones, replace=False)] = True
 
         consumo_tipico = rng.lognormal(mean=np.log(250), sigma=0.45, size=config.n_casas)
-        meses = np.arange(_MESES_POR_ANIO)[:, None]
+        meses = np.arange(config.meses_por_episodio)[:, None]
         estacionalidad = 1 + 0.18 * np.cos(2 * np.pi * meses / _MESES_POR_ANIO)
-        variacion_mensual = rng.lognormal(sigma=0.15, size=(_MESES_POR_ANIO, config.n_casas))
+        variacion_mensual = rng.lognormal(sigma=0.15, size=(config.meses_por_episodio, config.n_casas))
         consumo_base = consumo_tipico * estacionalidad * variacion_mensual
         semillas = np.random.SeedSequence(seed).spawn(5)
         self._rng_dinamica = np.random.default_rng(semillas[3])
         self._consumo_base = consumo_base
         self._consumo_tipico = consumo_tipico
-        forma = (_MESES_POR_ANIO, config.n_casas)
+        forma = (config.meses_por_episodio, config.n_casas)
         self._facturas = np.zeros(forma, dtype=np.float32)
         self._promedios = np.zeros(forma, dtype=np.float32)
         self._robo_kwh = np.zeros(forma)
@@ -169,9 +183,9 @@ class Pueblo:
         if config.usar_balance:
             rng_balance = np.random.default_rng(semillas[2])
             self._ruido_estandar = rng_balance.standard_normal(
-                (_MESES_POR_ANIO, config.n_transformadores)
+                (config.meses_por_episodio, config.n_transformadores)
             )
-            self._balances = np.zeros((_MESES_POR_ANIO, config.n_transformadores))
+            self._balances = np.zeros((config.meses_por_episodio, config.n_transformadores))
         self._semana_ultima_negativa = np.full(config.n_casas, -1, dtype=np.int64)
         self._cupos = n_ladrones
         # Antigüedad del robo previo al episodio; los ladrones nuevos tienen 0.
@@ -215,7 +229,7 @@ class Pueblo:
         La `verdad` se arma antes del cierre de semana, sin los cambios de esa semana.
         """
         config = self.configuracion
-        if self._visitas is None or self._visitas == config.visitas_por_anio:
+        if self._visitas is None or self._visitas == config.visitas_por_episodio:
             raise RuntimeError("Llamá a reset antes de iniciar un año de inspecciones.")
         if isinstance(casa, (bool, np.bool_)) or not isinstance(casa, (int, np.integer)):
             raise TypeError("La casa debe ser un índice entero.")
@@ -234,7 +248,7 @@ class Pueblo:
         self._hallazgos_semana[casa] = hallazgo
         self._visitas += 1
         fin_semana = self._visitas % config.visitas_por_semana == 0
-        done = self._visitas == config.visitas_por_anio
+        done = self._visitas == config.visitas_por_episodio
         gamma = config.descuento_entre_semanas if fin_semana else 1.0
 
         semana_siguiente = semana
@@ -242,7 +256,7 @@ class Pueblo:
             self._cerrar_semana(semana)
             semana_siguiente += 1
         elif done:
-            self._facturar_hasta(_MESES_POR_ANIO - 1)
+            self._facturar_hasta(config.meses_por_episodio - 1)
 
         info = {
             "casa": int(casa),
@@ -442,7 +456,7 @@ class Pueblo:
             self._denuncias, self._antecedentes_positivos, self._tasas_por_casa,
         )
         if config.usar_balance:
-            meses_cerrados = _MESES_POR_ANIO if done else mes
+            meses_cerrados = config.meses_por_episodio if done else mes
             if meses_cerrados:
                 balance = np.repeat(
                     self._balances[meses_cerrados - 1].astype(np.float32),

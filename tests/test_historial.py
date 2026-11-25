@@ -1,0 +1,357 @@
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+
+from robo_energia.historial import (
+    CLAVES_PUEBLO, ConfigCriterio, CriterioActual, DatasetHistorial, cargar_pueblo, crear_manifiesto,
+    crear_pueblo, calibrar, elegir_combinacion, generar_pueblo, guardar_manifiesto, guardar_pueblo,
+    config_criterio_de, parametros_pueblo, resumir_calibracion, semillas_split,
+)
+from robo_energia.metodos import BC, ConfigBC
+from robo_energia.metodos.comun import entrenar
+from robo_energia.interfaces import Observacion
+from robo_energia.pueblo import NOMBRES_FEATURES, PoliticaAzar, Pueblo
+from robo_energia.registro import cargar_config
+
+_DINAMICA = dict(
+    usar_balance=True, usar_memoria_inspeccion=True, frenar_hallados=True, efecto_vecinos=True,
+    reponer_ladrones=True, cobro_retroactivo=True, factura_mes_cerrado=True,
+)
+_CHICO = dict(
+    n_transformadores=5, casas_por_transformador=20, semanas_por_anio=12, visitas_por_semana=3,
+    **_DINAMICA,
+)
+
+
+def _correr(pueblo, semilla):
+    """Recorre el episodio visitando la primera casa disponible; devuelve obs finales e infos."""
+    obs = pueblo.reset(semilla)
+    observaciones, infos, done = [obs], [], False
+    while not done:
+        obs, _, _, done, info = pueblo.step(int(np.flatnonzero(obs.disponibles)[0]))
+        observaciones.append(obs)
+        infos.append(info)
+    return observaciones, infos
+
+
+def test_dos_anios_alargan_el_episodio_y_cierran_24_meses():
+    pueblo = Pueblo(**_CHICO, anios=2)
+    config = pueblo.configuracion
+    assert config.semanas_por_episodio == 24
+    assert config.meses_por_episodio == 24
+    assert config.visitas_por_episodio == 2 * 3 * 12
+
+    observaciones, infos = _correr(pueblo, 3)
+    assert len(infos) == 2 * 3 * 12
+    assert infos[-1]["mes"] == 24
+    cerrados = {}
+    for info in infos:
+        cerrados.update(info["balances_cerrados_kwh"])
+    assert sorted(cerrados) == list(range(1, 25))
+    assert observaciones[-1].features[:, pueblo.nombres_features.index("balance_disponible")].all()
+    with pytest.raises(RuntimeError):
+        pueblo.step(0)
+
+
+def test_la_factura_del_mes_13_es_propia_y_difiere_de_la_del_mes_1():
+    pueblo = Pueblo(**_CHICO, anios=2)
+    _correr(pueblo, 3)
+    assert pueblo._facturas.shape[0] == 24
+    assert not np.array_equal(pueblo._facturas[12], pueblo._facturas[0])
+
+
+def test_un_anio_es_igual_al_pueblo_sin_el_parametro():
+    explicito, implicito = Pueblo(**_CHICO, anios=1), Pueblo(**_CHICO)
+    obs_a, infos_a = _correr(explicito, 4)
+    obs_b, infos_b = _correr(implicito, 4)
+    assert len(obs_a) == len(obs_b)
+    for a, b in zip(obs_a, obs_b):
+        np.testing.assert_array_equal(a.features, b.features)
+        np.testing.assert_array_equal(a.disponibles, b.disponibles)
+
+
+@pytest.mark.parametrize("anios", [0, -1, 1.5, True])
+def test_anios_invalidos(anios):
+    with pytest.raises(ValueError):
+        Pueblo(**_CHICO, anios=anios)
+
+
+# --- Criterio actual ---
+
+def _obs(denuncia, antecedente=None, zona=None, memoria=None, disponibles=None):
+    n = len(denuncia)
+    columnas = [
+        np.zeros(n), np.zeros(n), np.zeros(n), np.asarray(denuncia, dtype=float),
+        np.zeros(n) if antecedente is None else np.asarray(antecedente, dtype=float),
+        np.full(n, 0.05) if zona is None else np.asarray(zona, dtype=float),
+    ]
+    if memoria is not None:
+        columnas.append(np.asarray(memoria, dtype=float))
+    disp = np.ones(n, dtype=bool) if disponibles is None else np.asarray(disponibles, dtype=bool)
+    return Observacion(np.column_stack(columnas).astype(np.float32), disp, 3)
+
+
+def _criterio(memoria=False, **config):
+    nombres = NOMBRES_FEATURES + (("inspeccion_sin_hallazgo_reciente",) if memoria else ())
+    return CriterioActual(nombres, ConfigCriterio(**config), np.random.default_rng(0))
+
+
+def test_probabilidades_suman_uno_y_son_cero_en_no_disponibles():
+    criterio = _criterio(epsilon=0.1)
+    obs = _obs([1, 0, 0, 1, 0], antecedente=[0, 1, 0, 0, 0], disponibles=[1, 1, 1, 0, 1])
+    probabilidades = criterio.probabilidades(obs)
+    assert probabilidades.sum() == pytest.approx(1.0)
+    assert probabilidades[3] == 0
+    assert (probabilidades[obs.disponibles] > 0).all()
+    casa = criterio.elegir(obs)
+    assert criterio.ultima_prob == probabilidades[casa]
+
+
+def test_epsilon_uno_es_uniforme_y_empates_se_reparten():
+    obs = _obs([0, 0, 1, 0], disponibles=[1, 1, 1, 0])
+    np.testing.assert_allclose(_criterio(epsilon=1.0).probabilidades(obs), [1 / 3, 1 / 3, 1 / 3, 0])
+    # Tres casas empatadas en el máximo: cada una recibe 1/3 con temperatura chica.
+    empate = _obs([1, 1, 1, 0, 0])
+    esperado = np.array([1 / 3, 1 / 3, 1 / 3, 0, 0])
+    np.testing.assert_allclose(_criterio().probabilidades(empate), esperado, atol=1e-6)
+
+
+def test_el_puntaje_usa_denuncia_antecedente_zona_y_memoria():
+    obs = _obs([1, 0, 0, 0], antecedente=[0, 1, 0, 0], zona=[0.05, 0.05, 0.10, 0.05], memoria=[0, 0, 0, 1])
+    sin_zona = _criterio(memoria=True).probabilidades(obs)
+    assert sin_zona.argmax() == 0 and sin_zona[3] < sin_zona[2]
+    con_zona = _criterio(memoria=True, peso_zona=30.0).probabilidades(obs)
+    assert con_zona.argmax() == 2
+    # Sin la columna de memoria el término vale 0 aunque haya peso.
+    sin_columna = _criterio(memoria=False).probabilidades(_obs([0, 0, 0]))
+    np.testing.assert_allclose(sin_columna, 1 / 3, atol=1e-6)
+
+
+def test_frecuencia_empirica_coincide_con_la_propensión():
+    criterio = _criterio(epsilon=0.2, temperatura=1.0)
+    obs = _obs([1, 0, 0, 0], antecedente=[0, 1, 1, 0], disponibles=[1, 1, 1, 1])
+    teorica = criterio.probabilidades(obs)
+    sorteos = np.array([criterio.elegir(obs) for _ in range(20_000)])
+    empirica = np.bincount(sorteos, minlength=4) / sorteos.size
+    assert np.abs(empirica - teorica).max() < 0.01
+
+
+@pytest.mark.parametrize(
+    "parametros",
+    [dict(temperatura=0.0), dict(epsilon=1.5), dict(epsilon=-0.1), dict(peso_zona=float("nan"))],
+)
+def test_config_criterio_invalida(parametros):
+    with pytest.raises(ValueError):
+        ConfigCriterio(**parametros)
+
+
+# --- Generación y disco ---
+
+_PARAMETROS = dict(_CHICO, anios=2)
+_CRITERIO = ConfigCriterio(epsilon=0.1)
+
+
+def test_misma_semilla_da_arrays_identicos_y_otra_semilla_cambia_la_accion():
+    uno = generar_pueblo(_PARAMETROS, _CRITERIO, 5, 7)
+    dos = generar_pueblo(_PARAMETROS, _CRITERIO, 5, 7, verificar=False)
+    otro = generar_pueblo(_PARAMETROS, _CRITERIO, 5, 8)
+    for clave in CLAVES_PUEBLO:
+        np.testing.assert_array_equal(uno[clave], dos[clave])
+    assert not np.array_equal(uno["accion"], otro["accion"])
+
+
+def test_forma_de_los_arrays_y_propension():
+    pueblo = Pueblo(**_PARAMETROS)
+    arrays = generar_pueblo(_PARAMETROS, _CRITERIO, 5, 7)
+    n_pasos = pueblo.configuracion.visitas_por_episodio
+    assert arrays["fotos"].shape == (
+        len(pueblo.nombres_features), pueblo.configuracion.semanas_por_episodio + 1, pueblo.configuracion.n_casas,
+    )
+    assert arrays["fotos"].dtype == np.float32
+    for clave in ("paso", "accion", "r_simple", "r_economica", "gamma", "done", "prob_accion", "hallazgo"):
+        assert arrays[clave].shape == (n_pasos,)
+    assert arrays["done"].sum() == 1 and arrays["done"][-1]
+    assert ((arrays["prob_accion"] > 0) & (arrays["prob_accion"] <= 1)).all()
+    assert not np.isnan(arrays["r_economica"]).any()
+    assert (arrays["fotos"][pueblo.nombres_features.index("visitada_esta_semana")] == 0).all()
+
+
+def test_claves_del_npz_son_la_lista_blanca_sin_verdad(tmp_path):
+    arrays = generar_pueblo(_PARAMETROS, _CRITERIO, 5, 7)
+    ruta = tmp_path / "pueblo_5.npz"
+    guardar_pueblo(ruta, arrays)
+    with np.load(ruta) as archivo:
+        assert set(archivo.files) == set(CLAVES_PUEBLO)
+    cargado = cargar_pueblo(ruta)
+    for clave in CLAVES_PUEBLO:
+        np.testing.assert_array_equal(cargado[clave], arrays[clave])
+    assert arrays["fotos"].shape[0] == len(Pueblo(**_PARAMETROS).nombres_features)
+
+    with pytest.raises(ValueError):
+        guardar_pueblo(tmp_path / "x.npz", {**arrays, "robando": np.zeros(3, dtype=bool)})
+    np.savez(tmp_path / "con_verdad.npz", **arrays, robando=np.zeros(3, dtype=bool))
+    with pytest.raises(ValueError):
+        cargar_pueblo(tmp_path / "con_verdad.npz")
+
+
+def test_semillas_split_sin_solape_y_con_error_si_solapan():
+    config = {"semillas": {"entrenamiento": {"inicio": 1000, "n": 50}, "test": {"inicio": 900000, "n": 10}}}
+    split = semillas_split(config)
+    assert len(split["entrenamiento"]) == 50 and len(split["test"]) == 10
+    assert not set(split["entrenamiento"]) & set(split["test"])
+    config["semillas"]["test"]["inicio"] = 1049
+    with pytest.raises(ValueError):
+        semillas_split(config)
+
+
+def test_crear_pueblo_solo_acepta_la_fuente_sintetica():
+    assert isinstance(crear_pueblo(_PARAMETROS, grupo_hogares="cualquiera"), Pueblo)
+    with pytest.raises(ValueError):
+        crear_pueblo(_PARAMETROS, fuente_consumos="ecd_uy")
+
+
+# --- DatasetHistorial ---
+
+def _escribir_historial(carpeta, semillas=(5, 6)):
+    for semilla in semillas:
+        guardar_pueblo(
+            carpeta / "entrenamiento" / f"pueblo_{semilla}.npz",
+            generar_pueblo(_PARAMETROS, _CRITERIO, semilla, 7),
+        )
+    guardar_manifiesto(
+        carpeta, crear_manifiesto(_PARAMETROS, _CRITERIO, 7, {"entrenamiento": list(semillas), "test": [99]})
+    )
+    return list(semillas)
+
+
+def _vivas(semilla, acciones):
+    """Repite el episodio con las acciones guardadas y devuelve (obs, siguiente, info) vivas."""
+    pueblo = Pueblo(**_PARAMETROS)
+    obs = pueblo.reset(semilla)
+    for casa in acciones:
+        siguiente, _, _, _, info = pueblo.step(int(casa))
+        yield obs, siguiente, info
+        obs = siguiente
+
+
+def _iguales(transicion, obs, siguiente):
+    for dataset_obs, viva in ((transicion.obs, obs), (transicion.siguiente_obs, siguiente)):
+        np.testing.assert_array_equal(dataset_obs.features, viva.features)
+        np.testing.assert_array_equal(dataset_obs.disponibles, viva.disponibles)
+        assert dataset_obs.visitas_restantes == viva.visitas_restantes
+
+
+def test_el_dataset_reconstruye_las_observaciones_vivas(tmp_path):
+    semillas = _escribir_historial(tmp_path)
+    dataset = DatasetHistorial(tmp_path)
+    pasos = Pueblo(**_PARAMETROS).configuracion.visitas_por_episodio
+    assert len(dataset) == len(semillas) * pasos
+    assert dataset.n_features == len(Pueblo(**_PARAMETROS).nombres_features)
+
+    cambios_de_semana = fines = 0
+    vivas_por_indice = {}
+    for p, semilla in enumerate(semillas):
+        acciones = cargar_pueblo(tmp_path / "entrenamiento" / f"pueblo_{semilla}.npz")["accion"]
+        for t, (obs, siguiente, info) in enumerate(_vivas(semilla, acciones)):
+            i = p * pasos + t
+            transicion = dataset.transicion(i)
+            _iguales(transicion, obs, siguiente)
+            assert transicion.accion == info["casa"] and transicion.obs.disponibles[transicion.accion]
+            assert transicion.r_simple == pytest.approx(info["r_simple"])
+            assert transicion.r_economica == pytest.approx(info["r_economica"])
+            assert transicion.done == (t == pasos - 1)
+            cambios_de_semana += t % 3 == 2 and not transicion.done
+            fines += transicion.done
+            vivas_por_indice[i] = (obs, siguiente)
+    assert cambios_de_semana > 0 and fines == len(semillas)
+
+    # Lo mismo vía muestrear, con los índices que sortea el generador.
+    esperados = torch.randint(len(dataset), (64,), generator=torch.Generator().manual_seed(3)).numpy()
+    lote = dataset.muestrear(64, torch.Generator().manual_seed(3))
+    for fila, i in enumerate(esperados):
+        obs, siguiente = vivas_por_indice[int(i)]
+        np.testing.assert_array_equal(lote.casas[fila].numpy(), obs.features)
+        np.testing.assert_array_equal(lote.disponibles[fila].numpy(), obs.disponibles)
+        assert lote.visitas[fila].item() == obs.visitas_restantes
+        np.testing.assert_array_equal(lote.sig_casas[fila].numpy(), siguiente.features)
+        np.testing.assert_array_equal(lote.sig_disponibles[fila].numpy(), siguiente.disponibles)
+        assert lote.sig_visitas[fila].item() == siguiente.visitas_restantes
+        assert lote.done[fila].item() == float(i % pasos == pasos - 1)
+
+
+def test_dataset_elige_semillas_y_rechaza_economica_faltante(tmp_path):
+    _escribir_historial(tmp_path)
+    assert DatasetHistorial(tmp_path, semillas=[6]).semillas == [6]
+    with pytest.raises(ValueError):
+        DatasetHistorial(tmp_path, semillas=[6, 123])
+    economica = DatasetHistorial(tmp_path, recompensa="economica")
+    assert economica.lote(np.array([0, 1])).recompensa.dtype == torch.float32
+
+
+def test_entrenar_bc_con_el_dataset_historial(tmp_path):
+    _escribir_historial(tmp_path)
+    dataset = DatasetHistorial(tmp_path)
+    pasos = Pueblo(**_PARAMETROS).configuracion.visitas_por_episodio
+    assert len(dataset) == 2 * pasos
+    historia = entrenar(BC(dataset.n_features, ConfigBC()), dataset, 5, 16, torch.Generator().manual_seed(0), cada=5)
+    assert len(historia) == 1 and np.isfinite(historia[0]["perdida_pi"])
+
+
+# --- Calibración ---
+
+def test_calibracion_chica_subir_la_denuncia_sube_la_media_y_gana_al_azar():
+    parametros = dict(
+        n_transformadores=10, casas_por_transformador=20, semanas_por_anio=20, visitas_por_semana=3,
+        usar_memoria_inspeccion=True, anios=1,
+    )
+    semillas = list(range(20))
+    filas = calibrar(parametros, {"prob_denuncia_con_robo": [0.05, 0.5]}, semillas)
+    assert len(filas) == 2 * 20
+    resumen = {f["prob_denuncia_con_robo"]: f for f in resumir_calibracion(filas)}
+    assert resumen[0.5]["media_aciertos"] > resumen[0.05]["media_aciertos"]
+    assert resumen[0.5]["n_pueblos"] == 20
+
+    azar = []
+    for semilla in semillas:
+        pueblo, politica = Pueblo(**parametros), PoliticaAzar(np.random.default_rng(semilla))
+        obs, done, hallazgos, visitas = pueblo.reset(semilla), False, 0, 0
+        while not done:
+            obs, _, _, done, info = pueblo.step(politica.elegir(obs))
+            hallazgos, visitas = hallazgos + info["hallazgo"], visitas + 1
+        azar.append(100 * hallazgos / visitas)
+    assert resumen[0.5]["media_aciertos"] > np.mean(azar) + 5
+
+
+def test_regla_de_seleccion_exige_ambas_variantes_de_vecinos():
+    def fila(p, vecinos, media, pct):
+        return dict(
+            prob_denuncia_con_robo=p, peso_zona=0.0, efecto_vecinos=vecinos, n_pueblos=50,
+            media_aciertos=media, desvio=2.0, minimo=0.0, maximo=0.0, pct_en_rango=pct,
+        )
+
+    resumen = [
+        fila(0.15, True, 19.0, 95), fila(0.15, False, 30.0, 95),  # una variante fuera de rango
+        fila(0.20, True, 18.0, 92), fila(0.20, False, 18.5, 91),  # cumple, promedio 18,25
+        fila(0.25, True, 19.0, 80), fila(0.25, False, 19.0, 95),  # pocos pueblos en rango
+    ]
+    elegida, cumple = elegir_combinacion(resumen)
+    assert cumple and elegida["prob_denuncia_con_robo"] == 0.20
+    elegida, cumple = elegir_combinacion([resumen[0], resumen[1], resumen[4], resumen[5]])
+    assert not cumple
+
+
+def test_parametros_elegidos_dan_aciertos_en_rango_con_2000_casas():
+    raiz = Path(__file__).resolve().parent.parent
+    config = cargar_config(raiz / "configs" / "historial.yaml")
+    parametros = parametros_pueblo(config, raiz)
+    assert parametros["n_transformadores"] * parametros["casas_por_transformador"] == 2000
+    assert parametros["anios"] == 2
+    criterio = replace(config_criterio_de(config), epsilon=0.0)
+    semillas = semillas_split(config)["entrenamiento"][:10]
+    filas = calibrar(parametros, {}, semillas, criterio, config["semillas"]["criterio"])
+    assert len(filas) == 10
+    rango = config["calibracion"]["rango"]
+    assert rango[0] <= np.mean([f["aciertos_pct"] for f in filas]) <= rango[1]
