@@ -1,7 +1,10 @@
 import numpy as np
 import pytest
 
-from robo_energia.historial import ConfigCriterio, CriterioActual
+from robo_energia.historial import (
+    CLAVES_PUEBLO, ConfigCriterio, CriterioActual, cargar_pueblo, crear_pueblo, generar_pueblo,
+    guardar_pueblo, semillas_split,
+)
 from robo_energia.interfaces import Observacion
 from robo_energia.pueblo import NOMBRES_FEATURES, Pueblo
 
@@ -137,3 +140,68 @@ def test_frecuencia_empirica_coincide_con_la_propensión():
 def test_config_criterio_invalida(parametros):
     with pytest.raises(ValueError):
         ConfigCriterio(**parametros)
+
+
+# --- Generación y disco ---
+
+_PARAMETROS = dict(_CHICO, anios=2)
+_CRITERIO = ConfigCriterio(epsilon=0.1)
+
+
+def test_misma_semilla_da_arrays_identicos_y_otra_semilla_cambia_la_accion():
+    uno = generar_pueblo(_PARAMETROS, _CRITERIO, 5, 7)
+    dos = generar_pueblo(_PARAMETROS, _CRITERIO, 5, 7, verificar=False)
+    otro = generar_pueblo(_PARAMETROS, _CRITERIO, 5, 8)
+    for clave in CLAVES_PUEBLO:
+        np.testing.assert_array_equal(uno[clave], dos[clave])
+    assert not np.array_equal(uno["accion"], otro["accion"])
+
+
+def test_forma_de_los_arrays_y_propension():
+    pueblo = Pueblo(**_PARAMETROS)
+    arrays = generar_pueblo(_PARAMETROS, _CRITERIO, 5, 7)
+    n_pasos = pueblo.configuracion.visitas_por_episodio
+    assert arrays["fotos"].shape == (
+        len(pueblo.nombres_features), pueblo.configuracion.semanas_por_episodio + 1, pueblo.configuracion.n_casas,
+    )
+    assert arrays["fotos"].dtype == np.float32
+    for clave in ("paso", "accion", "r_simple", "r_economica", "gamma", "done", "prob_accion", "hallazgo"):
+        assert arrays[clave].shape == (n_pasos,)
+    assert arrays["done"].sum() == 1 and arrays["done"][-1]
+    assert ((arrays["prob_accion"] > 0) & (arrays["prob_accion"] <= 1)).all()
+    assert not np.isnan(arrays["r_economica"]).any()
+    assert (arrays["fotos"][pueblo.nombres_features.index("visitada_esta_semana")] == 0).all()
+
+
+def test_claves_del_npz_son_la_lista_blanca_sin_verdad(tmp_path):
+    arrays = generar_pueblo(_PARAMETROS, _CRITERIO, 5, 7)
+    ruta = tmp_path / "pueblo_5.npz"
+    guardar_pueblo(ruta, arrays)
+    with np.load(ruta) as archivo:
+        assert set(archivo.files) == set(CLAVES_PUEBLO)
+    cargado = cargar_pueblo(ruta)
+    for clave in CLAVES_PUEBLO:
+        np.testing.assert_array_equal(cargado[clave], arrays[clave])
+    assert arrays["fotos"].shape[0] == len(Pueblo(**_PARAMETROS).nombres_features)
+
+    with pytest.raises(ValueError):
+        guardar_pueblo(tmp_path / "x.npz", {**arrays, "robando": np.zeros(3, dtype=bool)})
+    np.savez(tmp_path / "con_verdad.npz", **arrays, robando=np.zeros(3, dtype=bool))
+    with pytest.raises(ValueError):
+        cargar_pueblo(tmp_path / "con_verdad.npz")
+
+
+def test_semillas_split_sin_solape_y_con_error_si_solapan():
+    config = {"semillas": {"entrenamiento": {"inicio": 1000, "n": 50}, "test": {"inicio": 900000, "n": 10}}}
+    split = semillas_split(config)
+    assert len(split["entrenamiento"]) == 50 and len(split["test"]) == 10
+    assert not set(split["entrenamiento"]) & set(split["test"])
+    config["semillas"]["test"]["inicio"] = 1049
+    with pytest.raises(ValueError):
+        semillas_split(config)
+
+
+def test_crear_pueblo_solo_acepta_la_fuente_sintetica():
+    assert isinstance(crear_pueblo(_PARAMETROS, grupo_hogares="cualquiera"), Pueblo)
+    with pytest.raises(ValueError):
+        crear_pueblo(_PARAMETROS, fuente_consumos="ecd_uy")
