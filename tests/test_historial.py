@@ -1,10 +1,13 @@
 import numpy as np
 import pytest
+import torch
 
 from robo_energia.historial import (
-    CLAVES_PUEBLO, ConfigCriterio, CriterioActual, cargar_pueblo, crear_pueblo, generar_pueblo,
-    guardar_pueblo, semillas_split,
+    CLAVES_PUEBLO, ConfigCriterio, CriterioActual, DatasetHistorial, cargar_pueblo, crear_manifiesto,
+    crear_pueblo, generar_pueblo, guardar_manifiesto, guardar_pueblo, semillas_split,
 )
+from robo_energia.metodos import BC, ConfigBC
+from robo_energia.metodos.comun import entrenar
 from robo_energia.interfaces import Observacion
 from robo_energia.pueblo import NOMBRES_FEATURES, Pueblo
 
@@ -205,3 +208,90 @@ def test_crear_pueblo_solo_acepta_la_fuente_sintetica():
     assert isinstance(crear_pueblo(_PARAMETROS, grupo_hogares="cualquiera"), Pueblo)
     with pytest.raises(ValueError):
         crear_pueblo(_PARAMETROS, fuente_consumos="ecd_uy")
+
+
+# --- DatasetHistorial ---
+
+def _escribir_historial(carpeta, semillas=(5, 6)):
+    for semilla in semillas:
+        guardar_pueblo(
+            carpeta / "entrenamiento" / f"pueblo_{semilla}.npz",
+            generar_pueblo(_PARAMETROS, _CRITERIO, semilla, 7),
+        )
+    guardar_manifiesto(
+        carpeta, crear_manifiesto(_PARAMETROS, _CRITERIO, 7, {"entrenamiento": list(semillas), "test": [99]})
+    )
+    return list(semillas)
+
+
+def _vivas(semilla, acciones):
+    """Repite el episodio con las acciones guardadas y devuelve (obs, siguiente, info) vivas."""
+    pueblo = Pueblo(**_PARAMETROS)
+    obs = pueblo.reset(semilla)
+    for casa in acciones:
+        siguiente, _, _, _, info = pueblo.step(int(casa))
+        yield obs, siguiente, info
+        obs = siguiente
+
+
+def _iguales(transicion, obs, siguiente):
+    for dataset_obs, viva in ((transicion.obs, obs), (transicion.siguiente_obs, siguiente)):
+        np.testing.assert_array_equal(dataset_obs.features, viva.features)
+        np.testing.assert_array_equal(dataset_obs.disponibles, viva.disponibles)
+        assert dataset_obs.visitas_restantes == viva.visitas_restantes
+
+
+def test_el_dataset_reconstruye_las_observaciones_vivas(tmp_path):
+    semillas = _escribir_historial(tmp_path)
+    dataset = DatasetHistorial(tmp_path)
+    pasos = Pueblo(**_PARAMETROS).configuracion.visitas_por_episodio
+    assert len(dataset) == len(semillas) * pasos
+    assert dataset.n_features == len(Pueblo(**_PARAMETROS).nombres_features)
+
+    cambios_de_semana = fines = 0
+    vivas_por_indice = {}
+    for p, semilla in enumerate(semillas):
+        acciones = cargar_pueblo(tmp_path / "entrenamiento" / f"pueblo_{semilla}.npz")["accion"]
+        for t, (obs, siguiente, info) in enumerate(_vivas(semilla, acciones)):
+            i = p * pasos + t
+            transicion = dataset.transicion(i)
+            _iguales(transicion, obs, siguiente)
+            assert transicion.accion == info["casa"] and transicion.obs.disponibles[transicion.accion]
+            assert transicion.r_simple == pytest.approx(info["r_simple"])
+            assert transicion.r_economica == pytest.approx(info["r_economica"])
+            assert transicion.done == (t == pasos - 1)
+            cambios_de_semana += t % 3 == 2 and not transicion.done
+            fines += transicion.done
+            vivas_por_indice[i] = (obs, siguiente)
+    assert cambios_de_semana > 0 and fines == len(semillas)
+
+    # Lo mismo vía muestrear, con los índices que sortea el generador.
+    esperados = torch.randint(len(dataset), (64,), generator=torch.Generator().manual_seed(3)).numpy()
+    lote = dataset.muestrear(64, torch.Generator().manual_seed(3))
+    for fila, i in enumerate(esperados):
+        obs, siguiente = vivas_por_indice[int(i)]
+        np.testing.assert_array_equal(lote.casas[fila].numpy(), obs.features)
+        np.testing.assert_array_equal(lote.disponibles[fila].numpy(), obs.disponibles)
+        assert lote.visitas[fila].item() == obs.visitas_restantes
+        np.testing.assert_array_equal(lote.sig_casas[fila].numpy(), siguiente.features)
+        np.testing.assert_array_equal(lote.sig_disponibles[fila].numpy(), siguiente.disponibles)
+        assert lote.sig_visitas[fila].item() == siguiente.visitas_restantes
+        assert lote.done[fila].item() == float(i % pasos == pasos - 1)
+
+
+def test_dataset_elige_semillas_y_rechaza_economica_faltante(tmp_path):
+    _escribir_historial(tmp_path)
+    assert DatasetHistorial(tmp_path, semillas=[6]).semillas == [6]
+    with pytest.raises(ValueError):
+        DatasetHistorial(tmp_path, semillas=[6, 123])
+    economica = DatasetHistorial(tmp_path, recompensa="economica")
+    assert economica.lote(np.array([0, 1])).recompensa.dtype == torch.float32
+
+
+def test_entrenar_bc_con_el_dataset_historial(tmp_path):
+    _escribir_historial(tmp_path)
+    dataset = DatasetHistorial(tmp_path)
+    pasos = Pueblo(**_PARAMETROS).configuracion.visitas_por_episodio
+    assert len(dataset) == 2 * pasos
+    historia = entrenar(BC(dataset.n_features, ConfigBC()), dataset, 5, 16, torch.Generator().manual_seed(0), cada=5)
+    assert len(historia) == 1 and np.isfinite(historia[0]["perdida_pi"])

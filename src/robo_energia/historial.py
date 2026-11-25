@@ -11,15 +11,18 @@ observable compacto (una foto de las features por semana) y las visitas
 elegidas. La verdad del pueblo (quién roba) no se guarda.
 """
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import torch
+import yaml
 from numpy.typing import NDArray
 
-from .interfaces import Observacion
+from .datos import Lote
+from .interfaces import Observacion, Transicion
 from .pueblo import NOMBRES_FEATURES, Pueblo
 
 _NOMBRE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
@@ -277,3 +280,181 @@ def cargar_pueblo(ruta: str | Path) -> dict[str, NDArray]:
         if set(archivo.files) != set(CLAVES_PUEBLO):
             raise ValueError(f"{ruta} no tiene exactamente las claves {CLAVES_PUEBLO}.")
         return {clave: archivo[clave] for clave in CLAVES_PUEBLO}
+
+
+def crear_manifiesto(
+    parametros: Mapping[str, Any],
+    config_criterio: ConfigCriterio,
+    semilla_criterio: int,
+    splits: Mapping[str, Sequence[int]],
+    grupo_hogares: str | None = None,
+    fuente_consumos: str = "sintetica",
+) -> dict[str, Any]:
+    """Describe una variante del historial: formato, features, calendario, criterio y semillas."""
+    pueblo = crear_pueblo(parametros, grupo_hogares, fuente_consumos)
+    config = pueblo.configuracion
+    return {
+        "formato": 1,
+        "features": list(pueblo.nombres_features),
+        "visitas_por_semana": config.visitas_por_semana,
+        "semanas": config.semanas_por_episodio,
+        "n_casas": config.n_casas,
+        "criterio": asdict(config_criterio),
+        "parametros": dict(parametros),
+        "semilla_criterio": int(semilla_criterio),
+        "splits": {nombre: [int(semilla) for semilla in valores] for nombre, valores in splits.items()},
+        "grupo_hogares": grupo_hogares,
+        "fuente_consumos": fuente_consumos,
+    }
+
+
+def guardar_manifiesto(carpeta: str | Path, manifiesto: Mapping[str, Any]) -> None:
+    carpeta = Path(carpeta)
+    carpeta.mkdir(parents=True, exist_ok=True)
+    (carpeta / "manifiesto.yaml").write_text(
+        yaml.safe_dump(dict(manifiesto), allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+
+
+class DatasetHistorial:
+    """Historial en disco como dataset de entrenamiento, reconstruido paso a paso en memoria.
+
+    Carga `carpeta/<split>/pueblo_*.npz` (o solo las `semillas` pedidas) y
+    `carpeta/manifiesto.yaml`. En RAM guarda las fotos semanales
+    `[P, S + 1, N, F]` y los arrays por paso `[P, T]`. El índice `i` es el paso
+    `t = i % T` del pueblo `p = i // T`, en la semana `w = t // V` y la posición
+    `pos = t % V` dentro de ella. La observación se arma con la foto de la semana,
+    marcando como visitadas las acciones previas de la semana; la siguiente
+    observación abre la foto de la semana siguiente (sin marcas) en el último
+    paso de la semana, y usa la foto final con todo ocupado al terminar.
+    """
+
+    def __init__(
+        self,
+        carpeta: str | Path,
+        split: str = "entrenamiento",
+        recompensa: str = "simple",
+        semillas: Sequence[int] | None = None,
+    ) -> None:
+        if recompensa not in ("simple", "economica"):
+            raise ValueError("recompensa debe ser 'simple' o 'economica'.")
+        carpeta = Path(carpeta)
+        manifiesto = yaml.safe_load((carpeta / "manifiesto.yaml").read_text(encoding="utf-8"))
+        rutas = sorted((carpeta / split).glob("pueblo_*.npz"))
+        if semillas is not None:
+            pedidas = {f"pueblo_{int(semilla)}.npz" for semilla in semillas}
+            rutas = [ruta for ruta in rutas if ruta.name in pedidas]
+            if len(rutas) != len(pedidas):
+                raise ValueError("Faltan pueblos pedidos en la carpeta del historial.")
+        if not rutas:
+            raise ValueError(f"No hay pueblos en {carpeta / split}.")
+        pueblos = [cargar_pueblo(ruta) for ruta in rutas]
+
+        self.manifiesto = manifiesto
+        self.nombres_features = tuple(manifiesto["features"])
+        self.n_features = len(self.nombres_features)
+        self.semillas = [int(pueblo["semilla_pueblo"]) for pueblo in pueblos]
+        self._visitas_semana = int(manifiesto["visitas_por_semana"])
+        self._semanas = int(manifiesto["semanas"])
+        self._pasos = self._visitas_semana * self._semanas
+        self._n_casas = int(manifiesto["n_casas"])
+        self._fotos = np.stack([pueblo["fotos"].transpose(1, 2, 0) for pueblo in pueblos])
+        if self._fotos.shape[1:] != (self._semanas + 1, self._n_casas, self.n_features):
+            raise ValueError("Las fotos no coinciden con el manifiesto.")
+        self._accion = np.stack([pueblo["accion"] for pueblo in pueblos]).astype(np.int64)
+        self._r_simple = np.stack([pueblo["r_simple"] for pueblo in pueblos])
+        self._r_economica = np.stack([pueblo["r_economica"] for pueblo in pueblos])
+        self._gamma = np.stack([pueblo["gamma"] for pueblo in pueblos])
+        self._done = np.stack([pueblo["done"] for pueblo in pueblos])
+        self._prob_accion = np.stack([pueblo["prob_accion"] for pueblo in pueblos])
+        if recompensa == "economica" and np.isnan(self._r_economica).any():
+            raise ValueError("Hay transiciones sin recompensa económica.")
+        self._recompensa = self._r_simple if recompensa == "simple" else self._r_economica
+
+    def __len__(self) -> int:
+        return self._accion.size
+
+    def _observaciones(
+        self, p: NDArray[np.intp], semana: NDArray[np.intp], inicio: NDArray[np.intp],
+        marcas: NDArray[np.intp], visitas: NDArray[np.intp], ocupado: NDArray[np.bool_],
+    ) -> tuple[NDArray[np.float32], NDArray[np.bool_], NDArray[np.float32]]:
+        """Features, máscara y visitas de un lote.
+
+        Marca como visitadas las `marcas` acciones desde el paso `inicio` del pueblo `p`.
+        """
+        lote = p.size
+        casas = self._fotos[p, semana]
+        ks = np.arange(self._visitas_semana)[None, :]
+        pasos = np.minimum(inicio[:, None] + ks, self._pasos - 1)
+        validas = ks < marcas[:, None]
+        filas = np.broadcast_to(np.arange(lote)[:, None], validas.shape)
+        visitadas = np.zeros((lote, self._n_casas), dtype=bool)
+        visitadas[filas[validas], self._accion[p[:, None], pasos][validas]] = True
+        casas[:, :, _VISITADA] = visitadas
+        disponibles = ~visitadas & ~ocupado[:, None]
+        return casas, disponibles, visitas.astype(np.float32)
+
+    def _lote_numpy(self, indices: NDArray[np.intp]) -> dict[str, NDArray]:
+        visitas_semana = self._visitas_semana
+        p, t = indices // self._pasos, indices % self._pasos
+        semana, pos = t // visitas_semana, t % visitas_semana
+        inicio = t - pos
+        sin_ocupar = np.zeros(p.size, dtype=bool)
+        casas, disponibles, visitas = self._observaciones(
+            p, semana, inicio, pos, visitas_semana - pos, sin_ocupar
+        )
+        fin = self._done[p, t]
+        cambia_semana = pos == visitas_semana - 1
+        # Al cambiar de semana la foto siguiente abre sin marcas; al terminar, todo queda ocupado.
+        marcas = np.where(cambia_semana, np.where(fin, visitas_semana, 0), pos + 1)
+        sig_casas, sig_disponibles, sig_visitas = self._observaciones(
+            p, semana + cambia_semana, inicio, marcas,
+            np.where(cambia_semana, np.where(fin, 0, visitas_semana), visitas_semana - pos - 1),
+            fin,
+        )
+        return {
+            "casas": casas, "disponibles": disponibles, "visitas": visitas,
+            "accion": self._accion[p, t], "recompensa": self._recompensa[p, t],
+            "r_simple": self._r_simple[p, t], "r_economica": self._r_economica[p, t],
+            "gamma": self._gamma[p, t], "sig_casas": sig_casas,
+            "sig_disponibles": sig_disponibles, "sig_visitas": sig_visitas, "done": fin,
+            "prob_accion": self._prob_accion[p, t],
+        }
+
+    def transicion(self, i: int) -> Transicion:
+        """Transición `i` con observaciones armadas igual que las vivas del simulador."""
+        if not 0 <= i < len(self):
+            raise IndexError(i)
+        d = self._lote_numpy(np.array([i]))
+        economica = float(d["r_economica"][0])
+        return Transicion(
+            obs=Observacion(d["casas"][0], d["disponibles"][0], int(d["visitas"][0])),
+            accion=int(d["accion"][0]),
+            r_simple=float(d["r_simple"][0]),
+            r_economica=None if np.isnan(economica) else economica,
+            gamma=float(d["gamma"][0]),
+            siguiente_obs=Observacion(d["sig_casas"][0], d["sig_disponibles"][0], int(d["sig_visitas"][0])),
+            done=bool(d["done"][0]),
+            prob_accion=float(d["prob_accion"][0]),
+        )
+
+    def lote(self, indices: NDArray[np.intp]) -> Lote:
+        """Lote con las transiciones de los `indices` dados."""
+        d = self._lote_numpy(np.asarray(indices, dtype=np.intp))
+        return Lote(
+            casas=torch.from_numpy(d["casas"]),
+            disponibles=torch.from_numpy(d["disponibles"]),
+            visitas=torch.from_numpy(d["visitas"]),
+            accion=torch.from_numpy(d["accion"]),
+            recompensa=torch.from_numpy(d["recompensa"].astype(np.float32)),
+            gamma=torch.from_numpy(d["gamma"].astype(np.float32)),
+            sig_casas=torch.from_numpy(d["sig_casas"]),
+            sig_disponibles=torch.from_numpy(d["sig_disponibles"]),
+            sig_visitas=torch.from_numpy(d["sig_visitas"]),
+            done=torch.from_numpy(d["done"].astype(np.float32)),
+        )
+
+    def muestrear(self, n: int, generador: torch.Generator) -> Lote:
+        """Lote de `n` transiciones con reposición."""
+        indices = torch.randint(len(self), (n,), generator=generador).numpy()
+        return self.lote(indices)
