@@ -9,6 +9,7 @@ from torch import Tensor, nn
 
 from ..datos import DatasetEntrenamiento, Lote
 from ..interfaces import Ambiente, Observacion, Politica
+from ..redes import RedPolitica
 
 
 class MetodoOffline(Protocol):
@@ -39,6 +40,25 @@ class PoliticaGreedy:
         casas, visitas, mascara = a_tensores(obs, self._dispositivo)
         puntajes = self._puntajes(casas, visitas).masked_fill(~mascara, -torch.inf)
         return int(puntajes.argmax(dim=-1).item())
+
+
+class PoliticaMuestreada:
+    """Sortea la casa con π(·|s) = softmax(logits) sobre las disponibles, con un rng propio."""
+
+    def __init__(
+        self, red: RedPolitica, rng: np.random.Generator, dispositivo: torch.device | str = "cpu"
+    ) -> None:
+        self._red = red
+        self._rng = rng
+        self._dispositivo = dispositivo
+
+    @torch.no_grad()
+    def elegir(self, obs: Observacion) -> int:
+        casas, visitas, mascara = a_tensores(obs, self._dispositivo)
+        logits = self._red.logits(casas, visitas, mascara)[0].double()
+        probabilidades = logits.softmax(dim=-1).cpu().numpy()
+        probabilidades = probabilidades / probabilidades.sum()
+        return int(self._rng.choice(probabilidades.size, p=probabilidades))
 
 
 def actualizar_suave(objetivo: nn.Module, red: nn.Module, tasa: float) -> None:

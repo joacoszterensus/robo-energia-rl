@@ -2,11 +2,13 @@
 
 from dataclasses import asdict, dataclass
 
+import numpy as np
 import torch
+from torch import nn
 
 from ..datos import Lote
 from ..redes import RedPolitica
-from .comun import PoliticaGreedy
+from .comun import PoliticaGreedy, PoliticaMuestreada
 
 
 @dataclass(frozen=True)
@@ -36,3 +38,10 @@ class BC:
 
     def politica(self) -> PoliticaGreedy:
         return PoliticaGreedy(lambda casas, visitas: self.pi.red_puntajes(casas, visitas), self.dispositivo)
+
+    def politica_muestreada(self, rng: np.random.Generator) -> PoliticaMuestreada:
+        """Política estocástica: sortea la casa con π(·|s) y el rng dado."""
+        return PoliticaMuestreada(self.pi, rng, self.dispositivo)
+
+    def modulos(self) -> dict[str, nn.Module]:
+        return {"pi": self.pi}

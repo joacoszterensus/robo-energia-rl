@@ -42,11 +42,31 @@ class _PuntajesPorCasa(nn.Module):
         self.resumen = _ResumenPueblo(n_features, dim_oculta)
         self.cabeza = _mlp(2 * dim_oculta + 1, dim_oculta, 1)
 
+    def _cabeza(self, por_casa: Tensor, contexto: Tensor) -> Tensor:
+        """Cabeza sobre cat(por_casa, contexto) sin armar la concatenación.
+
+        por_casa [B, M, h], contexto [B, 2h+1] → puntajes [B, M]. Usa los mismos
+        parámetros que `self.cabeza` (primera capa partida en columnas de casa y de contexto).
+        """
+        h = por_casa.shape[-1]
+        lineal = self.cabeza[0]
+        oculta = torch.nn.functional.linear(por_casa, lineal.weight[:, :h]) + torch.nn.functional.linear(
+            contexto, lineal.weight[:, h:], lineal.bias
+        ).unsqueeze(1)
+        return self.cabeza[2](torch.relu(oculta)).squeeze(-1)
+
     def forward(self, casas: Tensor, visitas_restantes: Tensor) -> Tensor:
         por_casa, contexto = self.resumen(casas, visitas_restantes)
-        contexto_por_casa = contexto.unsqueeze(1).expand(-1, casas.shape[1], -1)
-        entrada = torch.cat((por_casa, contexto_por_casa), dim=-1)
-        return self.cabeza(entrada).squeeze(-1)
+        return self._cabeza(por_casa, contexto)
+
+    def puntaje_de(self, casas: Tensor, visitas_restantes: Tensor, accion: Tensor) -> Tensor:
+        """Puntaje [B] de la casa `accion` [B] (long); igual a forward(...).gather(1, accion).
+
+        El resumen mira todas las casas, pero la cabeza se calcula solo en la elegida.
+        """
+        por_casa, contexto = self.resumen(casas, visitas_restantes)
+        elegida = por_casa[torch.arange(casas.shape[0], device=casas.device), accion].unsqueeze(1)
+        return self._cabeza(elegida, contexto).squeeze(1)
 
 
 class RedQ(_PuntajesPorCasa):
@@ -58,7 +78,8 @@ class RedQ(_PuntajesPorCasa):
     cuando busques una acción válida.
 
     Con 8 features por casa, `RedQ(8)(casas, visitas)` devuelve los
-    valores de Q.
+    valores de Q. `puntaje_de(casas, visitas, accion)` devuelve solo Q(s, a)
+    de la casa elegida (shape [B]) y es más barato que calcular todas.
     """
 
 

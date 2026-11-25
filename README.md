@@ -146,6 +146,13 @@ Entrena los tres métodos con 3 semillas, evalúa en 50 episodios de test y
 guarda la corrida en `runs/` y la tabla en
 [`outputs/results/juguete.csv`](outputs/results/juguete.csv).
 
+En el pueblo grande (historial `e005`, #15):
+
+```bash
+python scripts/entrenar_pueblo.py --config configs/pueblo_e005.yaml
+python scripts/entrenar_pueblo.py --pasos 1000 --semillas 0 --sin-copia   # prueba corta
+```
+
 ## Contrato y registro de corridas
 
 El ambiente devuelve una observación con una fila por casa, una máscara de casas

@@ -381,6 +381,10 @@ class DatasetHistorial:
     def __len__(self) -> int:
         return self._accion.size
 
+    def matriz_features(self) -> NDArray[np.float32]:
+        """Fotos semanales de los pueblos cargados como matriz [P·(S+1)·N, F] (vista, sin copia)."""
+        return self._fotos.reshape(-1, self.n_features)
+
     def _observaciones(
         self, p: NDArray[np.intp], semana: NDArray[np.intp], inicio: NDArray[np.intp],
         marcas: NDArray[np.intp], visitas: NDArray[np.intp], ocupado: NDArray[np.bool_],

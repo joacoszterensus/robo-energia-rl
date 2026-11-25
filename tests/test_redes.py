@@ -106,3 +106,31 @@ def test_forward_y_backward_en_cpu_con_2000_casas():
         for parametro in red.parameters():
             assert parametro.grad is not None
             assert torch.isfinite(parametro.grad).all()
+
+
+def test_cabeza_factorizada_igual_a_la_concatenacion():
+    torch.manual_seed(3)
+    red = RedQ(8)
+    casas = torch.randn(4, 30, 8)
+    visitas = torch.tensor([1, 2, 3, 1])
+    por_casa, contexto = red.resumen(casas, visitas)
+    entrada = torch.cat((por_casa, contexto.unsqueeze(1).expand(-1, 30, -1)), dim=-1)
+    esperado = red.cabeza(entrada).squeeze(-1)
+    torch.testing.assert_close(red(casas, visitas), esperado, atol=1e-5, rtol=0)
+
+
+@pytest.mark.parametrize("crear", [lambda: RedQ(8), lambda: RedPolitica(8).red_puntajes])
+def test_puntaje_de_igual_a_gather(crear):
+    torch.manual_seed(4)
+    red = crear()
+    casas = torch.randn(5, 20, 8)
+    visitas = torch.tensor([1, 2, 3, 1, 2])
+    accion = torch.randint(20, (5,))
+    elegido = red.puntaje_de(casas, visitas, accion)
+    completo = red(casas, visitas).gather(1, accion[:, None]).squeeze(1)
+    torch.testing.assert_close(elegido, completo, atol=1e-5, rtol=0)
+
+    g1 = torch.autograd.grad(elegido.sum(), list(red.parameters()), allow_unused=True)
+    g2 = torch.autograd.grad(completo.sum(), list(red.parameters()), allow_unused=True)
+    for a, b in zip(g1, g2):
+        torch.testing.assert_close(a, b, atol=1e-5, rtol=0)

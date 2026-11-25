@@ -391,3 +391,62 @@ planificar en #15 (lote 32 a 64, MPS o GCP).
 "Pendiente de decisión del grupo" más arriba.
 
 El plan y la revisión los hizo Claude Opus 5.5 y la implementación, Claude Sonnet 5.5, con Claude Code.
+
+### 2026-11-24 — Entrenamiento en el pueblo grande (#15)  (Joaquin)
+
+Se agregó `scripts/entrenar_pueblo.py` con `configs/pueblo_e005.yaml`: entrena BC, DQN e IQL sobre el historial `e005` (50 pueblos, 15.600 transiciones, 9 features, 2.000 casas) y evalúa en vivo en los 10 pueblos de test, siempre desde el checkpoint (`runs/<corrida>/modelos/*.pt`). `--reevaluar` evalúa una corrida sin entrenar. Los pueblos de test se recrean con el manifiesto y `criterio` en vivo da exactamente el 18,65 % del historial de test (consistencia gratis); el oráculo da 100 %. Las métricas de recompensa simple salen de `info["r_simple"]`, porque el `r` de `step` es el económico.
+
+**Normalización** (`normalizacion.py`; estadísticas solo con las fotos de entrenamiento, guardadas en `normalizador.json` y dentro de cada checkpoint):
+
+| Feature | Tipo |
+|---|---|
+| consumo_facturado_kwh, consumo_facturado_promedio_transformador_kwh | `log_z` (log1p, media y desvío) |
+| tasa_hallazgos_zona, balance_transformador_kwh | `z` |
+| visitada_esta_semana, denuncia_semana, antecedente_positivo, balance_disponible, inspeccion_sin_hallazgo_reciente | `identidad` |
+
+`visitada_esta_semana` vale siempre 0 en las fotos (desvío 0), por eso va `identidad`. Evidencia: BC con 300 pasos y features crudas acierta 1,4 cada 100 visitas (peor que el azar); normalizado, 10,0 a 300 pasos y 9,7 a 13,4 a 1.000 pasos.
+
+**Velocidad.** Cabeza factorizada en `redes.py` (la primera capa se parte en columnas de casa y de contexto, sin materializar `[B, N, 2h+1]`) y `puntaje_de` (Q solo de la acción elegida). No cambia parámetros ni checkpoints; el juguete da los mismos números a 300 pasos. IQL con lote 64 pasa de 298 a 194 ms por paso en CPU. Medido por el planificador (lote 64, `dim_oculta` 64, CPU 8 hilos): IQL 194 ms, BC y DQN 65 a 80 ms; con MPS ≈ 20 % menos. El costo escala lineal con lote y `dim_oculta` (limitado por memoria), 8 hilos rinde como 4 y `torch.compile` no ayuda. Medido por el script en la prueba corta (CPU, 8 hilos): BC 71 ms, DQN 67 ms, IQL 218 ms por paso.
+
+**Greedy vs muestreada.** Misma lección que el 20/11: la política greedy pierde mucho frente a muestrear de π (BC a 1.000 pasos: 9,7 a 13,4 greedy vs 19,7 muestreada en 3 pueblos). Se reportan los dos modos; DQN solo tiene greedy.
+
+**Prueba corta** (1.000 pasos, semilla 0, lote 64, CPU, 10 pueblos de test; corrida `runs/20261125T012127Z_pueblo_e005`, commit `f6dac96`, árbol limpio):
+
+| Política | Aciertos cada 100 visitas | Retorno | Infractores distintos |
+|---|---|---|---|
+| azar | 5,2 | -5,66 | 15,6 |
+| criterio | 18,7 | 14,40 | 35,1 |
+| oráculo | 100 | 131,65 | 193,0 |
+| bc_greedy | 10,5 | 4,41 | 18,7 |
+| bc_muestreada | 19,0 | 15,79 | 35,2 |
+| dqn_greedy | 2,9 | -5,40 | 9,1 |
+| iql_greedy | 26,4 | 28,12 | 50,9 |
+| iql_muestreada | 30,6 | 33,96 | 60,7 |
+| iql_argmax_q | 3,7 | -3,96 | 11,5 |
+
+BC muestreada imita al criterio (19,0 vs 18,7) y IQL ya lo supera con 1.000 pasos. Nada se ajustó mirando los pueblos de test. Lo que no cierra es el argmax de Q, que queda por debajo del azar; se diagnostica en la entrada siguiente.
+
+### 2026-11-24 — argmax de Q por debajo del azar en el pueblo grande (#15)  (Joaquin)
+
+**Síntoma.** El argmax de Q rinde menos que el azar: DQN greedy 2,9 % e IQL argmax Q 3,7 %, contra azar 5,2 % (prueba corta, corrida `runs/20261125T012127Z_pueblo_e005`, commit `f6dac96`).
+
+**Hipótesis.**
+1. H1: bug en las redes o en la normalización (cabeza factorizada, `puntaje_de`, normalizador distinto al entrenar y al evaluar).
+2. H2: sobreestimación de Q fuera de la distribución del historial, que se realimenta.
+3. H3: falta de entrenamiento (Q se propaga lento).
+
+**Experimento discriminante.** Comparar el forward nuevo con la concatenación vieja y `puntaje_de` con `gather` en 512 estados; comparar el normalizador del JSON con el de los checkpoints; entrenar DQN e IQL con más pasos; mirar qué casas elige argmax Q (features crudas) frente a las acciones del historial; medir Q en la casa elegida y en la acción del historial; AUC de Q sobre las acciones del historial.
+
+**Evidencia.**
+- H1 descartada: el forward nuevo difiere de la concatenación vieja en ≤ 1e-6 y `puntaje_de` de `gather` en ≤ 5e-7; el normalizador es idéntico en el JSON y en los checkpoints.
+- H3 descartada: DQN da 2,5 % a 1k pasos, 0,85 % a 2k, 1,07 % a 3k y 0,64 % a 6k; las casas distintas visitadas bajan de 20 a 6–7 y `q_medio` sube de 1,2 a 25 sin cota. IQL argmax Q da 3,8 % a 1k y 0,85 % a 2k. Más entrenamiento empeora.
+- H2 confirmada: las casas que elige argmax Q tienen memoria de inspección sin hallazgo ≈ 0,61–0,62, y en las acciones del historial es 0,026. La combinación "memoria > 0,5 y antecedente 0" aparece en 3 de 15.600 acciones del historial, las 3 sin hallazgo. En el historial, memoria > 0 casi siempre viene con antecedente 1 y acierta el 50 % (frenados que vuelven), y Q extrapola "memoria → bueno". Se arma un bucle: visita negativa → la memoria sube a 1 → Q la vuelve a elegir. En el pueblo 900000 DQN visita solo 22 casas distintas y repite una 91 veces. Q en la casa elegida es 3,02 y en la acción del historial 2,53; el retorno real de DQN greedy es −7,6 con Q estimado 2,96. Dentro de la distribución Q sí aprendió: AUC sobre las acciones del historial 0,65 (DQN) y 0,75 (IQL).
+- Ahora `metricas.csv` guarda `frac_visitas_memoria_sin_antecedente` (fracción de visitas a casas con memoria > 0,5 y antecedente 0, en features crudas) para documentar el bucle en el informe.
+
+**Lección.** Es el resultado esperado de E2, no un bug: DQN sin correcciones sobreestima fuera de la distribución y la política greedy se mete en la zona sin soporte. Con 10.000 pasos DQN va a empeorar. IQL evita esto porque su política (AWR) solo pondera acciones del historial, mientras que su argmax Q cae en la misma trampa.
+
+**Nota para E1 y #9.** Un clasificador miope (MLP sobre las 9 features de las acciones del historial, greedy) da 25,8 % en test, casi igual que IQL greedy (26,4 %); la mayor parte de la señal viene del consumo facturado (los ladrones facturan el 65 %). IQL muestreada (30,6 %) le gana por poco. El baseline de #9 va a ser exigente.
+
+**Corrida completa** (10.000 pasos, 3 semillas, 3 métodos): ≈ 57 min por semilla en la Mac con los tiempos medidos (IQL 218 ms × 10.000 ≈ 36 min, BC ≈ 12, DQN ≈ 11), ≈ 3 h en total en CPU. En GCP la misma config con `--dispositivo cuda --trabajos 3` (no medido). Falta: la corrida completa con 3 semillas, la recompensa económica y el clasificador con top-k (#9, dejado enganchado en `metodos/fabrica.py` y `evaluacion.py`). Si se ajustan β o pasos, hay que separar los últimos pueblos de entrenamiento como validación. Los números del juguete pueden cambiar en algún decimal por la cabeza factorizada (redondeo, ≈ 1e-7), no es un cambio de método.
+
+El plan y la revisión los hizo Claude Opus 5.5 y la implementación, Claude Sonnet 5.5, con Claude Code.
