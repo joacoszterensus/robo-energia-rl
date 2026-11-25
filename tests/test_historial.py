@@ -1,3 +1,6 @@
+from dataclasses import replace
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
@@ -5,12 +8,13 @@ import torch
 from robo_energia.historial import (
     CLAVES_PUEBLO, ConfigCriterio, CriterioActual, DatasetHistorial, cargar_pueblo, crear_manifiesto,
     crear_pueblo, calibrar, elegir_combinacion, generar_pueblo, guardar_manifiesto, guardar_pueblo,
-    resumir_calibracion, semillas_split,
+    config_criterio_de, parametros_pueblo, resumir_calibracion, semillas_split,
 )
 from robo_energia.metodos import BC, ConfigBC
 from robo_energia.metodos.comun import entrenar
 from robo_energia.interfaces import Observacion
 from robo_energia.pueblo import NOMBRES_FEATURES, PoliticaAzar, Pueblo
+from robo_energia.registro import cargar_config
 
 _DINAMICA = dict(
     usar_balance=True, usar_memoria_inspeccion=True, frenar_hallados=True, efecto_vecinos=True,
@@ -339,3 +343,17 @@ def test_regla_de_seleccion_exige_ambas_variantes_de_vecinos():
     assert cumple and elegida["prob_denuncia_con_robo"] == 0.20
     elegida, cumple = elegir_combinacion([resumen[0], resumen[1], resumen[4], resumen[5]])
     assert not cumple
+
+
+def test_parametros_elegidos_dan_aciertos_en_rango_con_2000_casas():
+    raiz = Path(__file__).resolve().parent.parent
+    config = cargar_config(raiz / "configs" / "historial.yaml")
+    parametros = parametros_pueblo(config, raiz)
+    assert parametros["n_transformadores"] * parametros["casas_por_transformador"] == 2000
+    assert parametros["anios"] == 2
+    criterio = replace(config_criterio_de(config), epsilon=0.0)
+    semillas = semillas_split(config)["entrenamiento"][:10]
+    filas = calibrar(parametros, {}, semillas, criterio, config["semillas"]["criterio"])
+    assert len(filas) == 10
+    rango = config["calibracion"]["rango"]
+    assert rango[0] <= np.mean([f["aciertos_pct"] for f in filas]) <= rango[1]
