@@ -336,19 +336,27 @@ los meses siguen de 1 a 24.
 **Calibración.** Regla fijada antes de mirar los resultados: en ambas variantes de vecinos, media de
 aciertos en [13, 25] y al menos 90 % de los pueblos en [13, 25]. Gana la media (promedio de las dos
 variantes) más cercana a 19; empate, menor `prob_denuncia_con_robo` y luego mayor `peso_zona`. Grilla
-de 64 combinaciones con ε = 0, 2 años y los 50 pueblos de entrenamiento (`scripts/calibrar_criterio.py`,
-tabla completa en `outputs/results/calibracion_criterio.csv`). Algunas filas, con `w_a = 0`:
+de 32 combinaciones con ε = 0, 2 años y los 50 pueblos de entrenamiento (`scripts/calibrar_criterio.py`,
+tabla completa en `outputs/results/calibracion_criterio.csv`).
 
-| p_den_robo | w_z | media con vecinos | media sin vecinos | % en rango (con / sin) |
-|---|---|---|---|---|
-| 0,15 | 0 | 13,4 | 13,4 | 60 / 60 |
-| 0,20 | 0 | 17,1 | 17,1 | 100 / 100 |
-| 0,25 | 0 | 20,3 | 20,4 | 100 / 100 |
-| 0,30 | 0 | 22,9 | 23,0 | 84 / 86 |
-| 0,30 | 0,1 | **18,9** | **19,6** | **100 / 100** |
-| 0,30 | 0,3 | 12,5 | 12,7 | 34 / 44 |
+`peso_antecedente` quedó fijo en 1 como **corrección de diseño**, no como reajuste a posteriori: la
+primera calibración lo había dejado libre en la grilla (y eligió 0), pero el criterio actual es zona +
+reincidencia + denuncias. El historial tiene que conservar el sesgo de reincidencia que IQL debería poder
+corregir: con el frenado el hallado no roba 26 semanas y el criterio igual vuelve a visitarlo. Con la
+reincidencia fija, la regla elige la misma combinación. Algunas filas (media con vecinos / sin vecinos,
+% en rango con / sin):
 
-Elegida: `prob_denuncia_con_robo = 0,30`, `peso_zona = 0,1`, `peso_antecedente = 0`. Se escribió
+| p_den_robo | w_z | media con / sin | % en rango con / sin |
+|---|---|---|---|
+| 0,15 | 0 | 15,6 / 15,6 | 88 / 84 |
+| 0,20 | 0 | 18,4 / 18,4 | 100 / 100 |
+| 0,25 | 0 | 21,2 / 21,0 | 100 / 100 |
+| 0,25 | 0,1 | 18,1 / 17,9 | 98 / 100 |
+| 0,30 | 0 | 23,1 / 23,3 | 78 / 80 |
+| 0,30 | 0,1 | **19,6 / 19,6** | **98 / 98** |
+| 0,30 | 0,3 | 12,6 / 12,5 | 38 / 40 |
+
+Elegida: `prob_denuncia_con_robo = 0,30`, `peso_zona = 0,1`, `peso_antecedente = 1`. Se escribió
 `prob_denuncia_con_robo: 0,30` en `configs/pueblo_dinamica.yaml` (el default del dataclass sigue en
 0,15). **La tabla del 20/11 (azar 3 a 6, regla fija 4 a 9) se midió con 0,15**; con 0,30 las
 denuncias son más informativas y esos números cambian. Con `w_z = 0,3` el rendimiento cae (la zona
@@ -356,21 +364,28 @@ empuja hacia zonas ya vaciadas). El efecto de los vecinos mueve la media menos d
 puede dar diferencias chicas entre `e005` y `e005_sin_vecinos`.
 
 **Datos generados** (`scripts/generar_historial.py`; `data/processed/` no se versiona, la procedencia
-queda en `runs/*_historial_*` y en la copia de `config.yaml` de cada variante, con commit `3d6270c` y
-árbol limpio). Variantes, cada una con 50 pueblos de entrenamiento (semillas 1000 a 1049) y 10 de test
+queda en `runs/*_historial_*` y en la copia de `config.yaml` de cada variante, con árbol limpio).
+Variantes, cada una con 50 pueblos de entrenamiento (semillas 1000 a 1049) y 10 de test
 (semillas 900000 a 900009), semilla del criterio 7:
 
 | Variante | ε | Vecinos | Aciertos medios (entrenamiento / test) |
 |---|---|---|---|
-| e000 | 0 | sí | 18,9 / 19,6 |
-| e005 | 0,05 | sí | 18,7 / 18,9 |
-| e020 | 0,20 | sí | 17,2 / 16,8 |
-| e005_sin_vecinos | 0,05 | no | 19,0 / 19,0 |
+| e000 | 0 | sí | 19,6 / 19,4 |
+| e005 | 0,05 | sí | 19,1 / 18,7 |
+| e020 | 0,20 | sí | 17,2 / 16,7 |
+| e005_sin_vecinos | 0,05 | no | 19,4 / 18,8 |
 
 Cada variante ocupa unos 15 MB (≈0,25 MB por pueblo, 61 MB en total). En disco se guardan, por pueblo,
 una foto de las features al empezar cada semana y las visitas con su recompensa, descuento, fin y
 propensión; no se guarda la verdad del pueblo. `DatasetHistorial` reconstruye en memoria la observación
 y la siguiente, y los tests las comparan con las del simulador vivo.
+
+Hoy los pueblos de test salen del mismo generador sintético que los de entrenamiento (solo cambia la
+semilla), hasta que exista #2.
+
+IQL en el pueblo grande tarda ≈ 1,4 s por paso con lote 256 en CPU: el muestreo del dataset es ≈ 7 ms y
+el costo son las pasadas de red sobre 256 × 2.000 casas, así que 10.000 pasos serían ≈ 4 h. Queda para
+planificar en #15 (lote 32 a 64, MPS o GCP).
 
 **Entrenamiento.** Se entrena con la recompensa simple. La económica también se guarda, ver
 "Pendiente de decisión del grupo" más arriba.
