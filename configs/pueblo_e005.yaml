@@ -1,0 +1,32 @@
+# Entrenamiento y evaluación en el pueblo grande (#15). E1–E4 copian este archivo y cambian
+# historial (variante), métodos (τ) o semillas. Los hiperparámetros no dependen de la máquina.
+historial: data/processed/historial/e005   # carpeta de la variante (manifiesto.yaml, entrenamiento/, test/)
+recompensa: simple
+semillas: [0, 1, 2]
+dispositivo: auto      # auto = cuda si hay, si no cpu; mps solo explícito (--dispositivo mps)
+hilos: 8
+trabajos: 1            # procesos en paralelo (método × semilla); en GCP, 3
+entrenamiento:
+  pasos: 10000
+  tam_lote: 64
+  cada: 500
+normalizacion:         # tipo por feature; estadísticas solo con los pueblos de entrenamiento
+  consumo_facturado_kwh: log_z
+  consumo_facturado_promedio_transformador_kwh: log_z
+  visitada_esta_semana: identidad
+  denuncia_semana: identidad
+  antecedente_positivo: identidad
+  tasa_hallazgos_zona: z
+  balance_transformador_kwh: z
+  balance_disponible: identidad
+  inspeccion_sin_hallazgo_reciente: identidad
+metodos:
+  bc: {tipo: bc}
+  dqn: {tipo: dqn}
+  iql: {tipo: iql, tau: 0.7, beta: 10.0}   # β = 10 como en el juguete (bitácora 20/11)
+  # Para #9: cada método declara su `tipo`; el clasificador con top-k todavía no existe
+  # (crear_metodo lanza NotImplementedError) y se engancha en metodos/fabrica.py y evaluacion.py.
+  # clasificador_topk: {tipo: clasificador}
+evaluacion:
+  modos: [greedy, muestreada]
+  pueblos_test: null   # null = los 10 del manifiesto
