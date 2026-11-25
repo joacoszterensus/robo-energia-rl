@@ -1,7 +1,9 @@
 import numpy as np
 import pytest
 
-from robo_energia.pueblo import Pueblo
+from robo_energia.historial import ConfigCriterio, CriterioActual
+from robo_energia.interfaces import Observacion
+from robo_energia.pueblo import NOMBRES_FEATURES, Pueblo
 
 _DINAMICA = dict(
     usar_balance=True, usar_memoria_inspeccion=True, frenar_hallados=True, efecto_vecinos=True,
@@ -66,3 +68,72 @@ def test_un_anio_es_igual_al_pueblo_sin_el_parametro():
 def test_anios_invalidos(anios):
     with pytest.raises(ValueError):
         Pueblo(**_CHICO, anios=anios)
+
+
+# --- Criterio actual ---
+
+def _obs(denuncia, antecedente=None, zona=None, memoria=None, disponibles=None):
+    n = len(denuncia)
+    columnas = [
+        np.zeros(n), np.zeros(n), np.zeros(n), np.asarray(denuncia, dtype=float),
+        np.zeros(n) if antecedente is None else np.asarray(antecedente, dtype=float),
+        np.full(n, 0.05) if zona is None else np.asarray(zona, dtype=float),
+    ]
+    if memoria is not None:
+        columnas.append(np.asarray(memoria, dtype=float))
+    disp = np.ones(n, dtype=bool) if disponibles is None else np.asarray(disponibles, dtype=bool)
+    return Observacion(np.column_stack(columnas).astype(np.float32), disp, 3)
+
+
+def _criterio(memoria=False, **config):
+    nombres = NOMBRES_FEATURES + (("inspeccion_sin_hallazgo_reciente",) if memoria else ())
+    return CriterioActual(nombres, ConfigCriterio(**config), np.random.default_rng(0))
+
+
+def test_probabilidades_suman_uno_y_son_cero_en_no_disponibles():
+    criterio = _criterio(epsilon=0.1)
+    obs = _obs([1, 0, 0, 1, 0], antecedente=[0, 1, 0, 0, 0], disponibles=[1, 1, 1, 0, 1])
+    probabilidades = criterio.probabilidades(obs)
+    assert probabilidades.sum() == pytest.approx(1.0)
+    assert probabilidades[3] == 0
+    assert (probabilidades[obs.disponibles] > 0).all()
+    casa = criterio.elegir(obs)
+    assert criterio.ultima_prob == probabilidades[casa]
+
+
+def test_epsilon_uno_es_uniforme_y_empates_se_reparten():
+    obs = _obs([0, 0, 1, 0], disponibles=[1, 1, 1, 0])
+    np.testing.assert_allclose(_criterio(epsilon=1.0).probabilidades(obs), [1 / 3, 1 / 3, 1 / 3, 0])
+    # Tres casas empatadas en el máximo: cada una recibe 1/3 con temperatura chica.
+    empate = _obs([1, 1, 1, 0, 0])
+    esperado = np.array([1 / 3, 1 / 3, 1 / 3, 0, 0])
+    np.testing.assert_allclose(_criterio().probabilidades(empate), esperado, atol=1e-6)
+
+
+def test_el_puntaje_usa_denuncia_antecedente_zona_y_memoria():
+    obs = _obs([1, 0, 0, 0], antecedente=[0, 1, 0, 0], zona=[0.05, 0.05, 0.10, 0.05], memoria=[0, 0, 0, 1])
+    sin_zona = _criterio(memoria=True).probabilidades(obs)
+    assert sin_zona.argmax() == 0 and sin_zona[3] < sin_zona[2]
+    con_zona = _criterio(memoria=True, peso_zona=30.0).probabilidades(obs)
+    assert con_zona.argmax() == 2
+    # Sin la columna de memoria el término vale 0 aunque haya peso.
+    sin_columna = _criterio(memoria=False).probabilidades(_obs([0, 0, 0]))
+    np.testing.assert_allclose(sin_columna, 1 / 3, atol=1e-6)
+
+
+def test_frecuencia_empirica_coincide_con_la_propensión():
+    criterio = _criterio(epsilon=0.2, temperatura=1.0)
+    obs = _obs([1, 0, 0, 0], antecedente=[0, 1, 1, 0], disponibles=[1, 1, 1, 1])
+    teorica = criterio.probabilidades(obs)
+    sorteos = np.array([criterio.elegir(obs) for _ in range(20_000)])
+    empirica = np.bincount(sorteos, minlength=4) / sorteos.size
+    assert np.abs(empirica - teorica).max() < 0.01
+
+
+@pytest.mark.parametrize(
+    "parametros",
+    [dict(temperatura=0.0), dict(epsilon=1.5), dict(epsilon=-0.1), dict(peso_zona=float("nan"))],
+)
+def test_config_criterio_invalida(parametros):
+    with pytest.raises(ValueError):
+        ConfigCriterio(**parametros)
