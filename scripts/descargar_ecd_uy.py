@@ -75,12 +75,13 @@ def _archivo_de(articulo: dict, nombre: str) -> dict | None:
 def _archivos_mensuales(articulos: list[dict], meses: tuple[int, ...]):
     por_titulo = {articulo["title"]: articulo for articulo in articulos}
     for mes in meses:
-        nombre = f"{PREFIJO_THC}{mes}.csv.tar.gz"
-        articulo = por_titulo.get(nombre)
-        archivo = _archivo_de(articulo, nombre) if articulo else None
+        titulo = f"{PREFIJO_THC}{mes}.csv.tar.gz"
+        articulo = por_titulo.get(titulo)
+        # Adentro del artículo el archivo se llama sin el prefijo THC- del título.
+        archivo = _archivo_de(articulo, f"consumption_data_{mes}.csv.tar.gz") if articulo else None
         if archivo is None:
-            raise ValueError(f"No se encontró {nombre} en la colección de Figshare")
-        yield mes, archivo
+            raise ValueError(f"No se encontró {titulo} en la colección de Figshare")
+        yield mes, {**archivo, "nombre": titulo}
 
 
 def _archivo_clientes(articulos: list[dict]) -> dict:

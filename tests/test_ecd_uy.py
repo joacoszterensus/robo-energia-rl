@@ -47,8 +47,9 @@ def _mock_figshare(monkeypatch, archivos):
         contenido = ruta.read_bytes()
         api[url] = contenido
         articulos.append({"title": ruta.name if ruta.suffix != ".csv" else "Customer metadata", "id": numero})
+        # Como en Figshare: el archivo del artículo THC-consumption_data_AAAAMM se llama sin "THC-".
         api[f"{ecd.API}/articles/{numero}"] = json.dumps({"files": [{
-            "name": ruta.name, "computed_md5": hashlib.md5(contenido).hexdigest(),
+            "name": ruta.name.removeprefix("THC-"), "computed_md5": hashlib.md5(contenido).hexdigest(),
             "size": len(contenido), "download_url": url,
         }]}).encode()
     api[f"{ecd.API}/collections/{ecd.COLECCION}/articles?page_size=100"] = json.dumps(articulos).encode()
