@@ -87,13 +87,9 @@ class CriterioActual:
         self._memoria = nombres.index(_NOMBRE_MEMORIA) if _NOMBRE_MEMORIA in nombres else None
         self.ultima_prob = float("nan")
 
-    def _softmax(self, obs: Observacion) -> NDArray[np.float64]:
-        """Distribución de la parte softmax, con 0 en las casas no disponibles."""
+    def _puntaje(self, features: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Puntaje de cada casa disponible."""
         config = self.config
-        disponibles = obs.disponibles
-        if not disponibles.any():
-            raise ValueError("No hay casas disponibles.")
-        features = obs.features[disponibles].astype(np.float64)
         puntaje = (
             config.peso_denuncia * features[:, self._denuncia]
             + config.peso_antecedente * features[:, self._antecedente]
@@ -101,7 +97,16 @@ class CriterioActual:
         )
         if self._memoria is not None:
             puntaje -= config.peso_memoria * features[:, self._memoria]
-        pesos = np.exp((puntaje - puntaje.max()) / config.temperatura)
+        return puntaje
+
+    def _softmax(self, obs: Observacion) -> NDArray[np.float64]:
+        """Distribución de la parte softmax, con 0 en las casas no disponibles."""
+        disponibles = obs.disponibles
+        if not disponibles.any():
+            raise ValueError("No hay casas disponibles.")
+        features = obs.features[disponibles].astype(np.float64)
+        puntaje = self._puntaje(features)
+        pesos = np.exp((puntaje - puntaje.max()) / self.config.temperatura)
         distribucion = np.zeros(disponibles.size)
         distribucion[disponibles] = pesos / pesos.sum()
         return distribucion
