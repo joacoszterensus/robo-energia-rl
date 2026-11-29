@@ -154,6 +154,21 @@ python scripts/entrenar_pueblo.py --config configs/pueblo_e005.yaml
 python scripts/entrenar_pueblo.py --pasos 1000 --semillas 0 --sin-copia   # prueba corta
 ```
 
+## Reglas escritas a mano
+
+¿Alcanza con una regla que mire lo mismo que IQL? `scripts/evaluar_reglas.py` evalúa el criterio
+actual sin exploración y tres reglas de puntaje con pesos fijados antes de correr (más peso a
+reincidentes, factura baja frente al transformador, balance del transformador) en los 10 pueblos
+de test del historial:
+
+```bash
+PYTHONPATH=src python scripts/generar_historial.py --config configs/historial.yaml --variantes e000 e005 e020
+PYTHONPATH=src python scripts/evaluar_reglas.py --historial data/processed/historial/e005
+```
+
+Copia el resumen a `outputs/results/reglas_<variante>.csv`. Ninguna regla supera al criterio sin
+exploración (20,2 %); IQL muestreada acierta 30,1 %.
+
 ## Contrato y registro de corridas
 
 El ambiente devuelve una observación con una fila por casa, una máscara de casas
