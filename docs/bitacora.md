@@ -562,3 +562,58 @@ con entrenamiento es, en los hechos, entrenar un modelo como la logística de #9
 
 Se implementó con asistencia de Codex (GPT-6.2 Sol)
 
+### 2026-11-29 — Descarga y agregación de ECD-UY (#2)  (Martin)
+
+Sumamos los kWh por hogar y mes calendario de Montevideo (UTC−3). Conservamos
+los fragmentos que cruzan el corte de mes entre tars y los reunimos al
+consolidar. El tar de noviembre de 2020 puede aportar lecturas al cierre local
+de octubre. Noviembre queda fuera de la muestra porque el último mes es parcial.
+
+El corte de outliers es 10 kWh en 15 minutos (40 kW sostenidos). El umbral fijo
+permite procesar cada tar sin cruzarlo con potencia contratada. Contamos como
+outliers las lecturas que exceden el corte, las negativas, las vacías y las no
+finitas. `n_registros` incluye todas las filas leídas y `n_ceros` cuenta los
+ceros exactos. Para medir cobertura descontamos los outliers y contamos los
+ceros como lecturas válidas.
+
+Cada hogar tiene que alcanzar el 95 % de las lecturas válidas esperadas
+(96 por día) en cada uno de los 22 meses completos, tener consumo medio
+positivo y figurar en `customers.csv`. La cobertura usa el conteo de filas y
+supone una lectura por hogar e intervalo. Sumamos lo observado sin imputar
+huecos. Calculamos la estacionalidad por mes del año sobre la muestra.
+
+**Cuántos hogares.** De 110.953 hogares observados, 96.236 no llegan al 95 % de
+lecturas válidas en los 22 meses, 37 tienen consumo medio cero y ninguno falta en
+`customers.csv`: quedan **14.680 elegibles**. El plan era sortear unos 5.000 y
+reservar 1.000 para test, pero un pueblo tiene 2.000 casas y se sortean sin
+reposición, así que con 1.000 no se arma ni un pueblo de test. Sorteamos
+**10.000 hogares** sin reemplazo con semilla `20261129`: 6.000 de entrenamiento y
+4.000 de test. Cada pueblo de entrenamiento sortea un tercio de su grupo y cada
+pueblo de test la mitad. La separación por hogar evita reutilizar el mismo perfil
+en ambos grupos. Con los datos mensuales, el tamaño ya no es un costo.
+
+**Evidencia.** Descarga en paralelo, con reintentos porque Figshare corta
+conexiones largas (≈ 0,5 MB/s por conexión): 23 tars, unos 24 GB transferidos,
+crudos borrados al terminar cada mes. Consolidación en
+`runs/20261129T233103Z_ecd_uy_consolidacion` (commit `71843c0`, árbol limpio),
+con los MD5 de cada tar y de cada agregado mensual.
+Los parquet quedan fuera de git; las estadísticas se copiaron a
+[`outputs/results/ecd_uy_estadisticas.csv`](../outputs/results/ecd_uy_estadisticas.csv):
+
+| Dato de la muestra (10.000 hogares × 22 meses) | Valor |
+|---|---:|
+| Consumo medio por hogar y mes | 301 kWh |
+| Consumo mediano | 222 kWh |
+| Meses en cero | 1,9 % |
+| Mes de mayor consumo medio | julio, 362 kWh |
+| Mes de menor consumo medio | abril, 263 kWh |
+| Lecturas descartadas como outlier en la muestra | 670 |
+
+**Lección.** Los consumos reales difieren del pueblo sintético en dos cosas que
+pueden importar: la estacionalidad tiene el pico en invierno (julio, +20 % sobre
+la media) y no en enero como el coseno sintético, y la dispersión entre hogares
+es mayor (media 301 contra mediana 222). Eso es lo que prueba E7: si las
+políticas aprendidas siguen funcionando con consumos que no salen del modelo que
+generó el historial sintético.
+
+Se implementó con asistencia de Codex (GPT-6.2 Sol)

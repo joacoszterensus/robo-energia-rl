@@ -16,7 +16,7 @@ contra otras políticas en un simulador propio.
 |---|---|
 | Pueblo | 2.000 casas, 20 transformadores de 100 casas, 3 inspecciones por semana (7,8 % del pueblo por año) |
 | Paso / año | Un paso = una visita; un año = 156 pasos |
-| Consumos | [ECD-UY](https://www.nature.com/articles/s41597-022-01122-x): sampleamos ~5.000 hogares y agregamos a diario y mensual |
+| Consumos | [ECD-UY](https://www.nature.com/articles/s41597-022-01122-x): 10.000 hogares con datos completos (6.000 de entrenamiento, 4.000 de test), consumo mensual de enero de 2019 a octubre de 2020 |
 | Robos con medidor | Las 6 recetas de [TDD2022](https://data.mendeley.com/datasets/c3c7329tjj/3) |
 | Robos sin medidor | Con `usar_balance`, el 30 % de los kWh robados por cada infractor se consume fuera del medidor. El transformador mide el balance al cierre de cada mes, con 7 % de pérdidas técnicas sobre la entrada y ruido configurable. |
 | Dinámica | 5 % roba al inicio. Al encontrado lo frenamos 26 semanas y vuelve con prob. 0,5. Por cada 3 robos encontrados, 1 vecino del transformador deja de robar 8 semanas (Rincke y Traxler, 2011). Se reponen ladrones para que la cantidad quede estable. Cobro hacia atrás: hasta 12 meses, se cobra la mitad |
@@ -117,6 +117,40 @@ y compara zonas con y sin infractores. Podés correrla directamente desde la
 raíz con la misma instalación. Regenera las cifras y el gráfico a partir de
 [su configuración](configs/balance_transformador.yaml).
 [Distribución del balance por zona](outputs/figures/balance_transformador.png).
+
+## Datos reales: ECD-UY
+
+Desde la raíz, con el entorno del proyecto activado, corré la descarga y después
+la consolidación:
+
+```bash
+PYTHONPATH=src python scripts/descargar_ecd_uy.py
+PYTHONPATH=src python scripts/descargar_ecd_uy.py --consolidar
+```
+
+`--listar` muestra tamaño y MD5 por mes. `--meses 201901 201902` limita la
+descarga a esos archivos y también obtiene `customers.csv` si falta. Podés
+retomar la descarga con el mismo comando: los agregados existentes se saltean.
+Reservá unos 2 GB de disco para el crudo más grande (1,38 GB) y los parquet. Se
+transfieren unos 24,1 GB en total. A 100 Mbps son unos 32 minutos de transferencia
+ideal, más el procesamiento. Calculá de una a varias horas según la conexión y
+el equipo. El CSV se lee dentro del tar y el tar se borra al terminar bien.
+Si el repo está en una carpeta sincronizada (Google Drive, Dropbox), mandá los
+crudos afuera con `ECD_UY_CRUDOS=/ruta/local` para no subir gigas a la nube.
+
+En `data/processed/ecd_uy/` quedan los `mensual_AAAAMM.parquet` de cada tar de
+origen. Cada fila usa el mes de Montevideo, por lo que un mes local puede
+aparecer en dos archivos. `--consolidar` reúne esos fragmentos sin usar la red y
+genera `consumo_mensual.parquet`, `hogares.parquet` y `estadisticas.csv` para los
+22 meses completos (enero de 2019 a octubre de 2020). Cada hogar de la muestra
+tiene al menos el 95 % de las lecturas válidas esperadas en cada mes y consumo
+medio positivo. La suma mensual excluye lecturas de más de 10 kWh por cuarto de
+hora y valores negativos, vacíos o no finitos. El registro de `runs/` guarda la
+configuración y los MD5 de los insumos.
+
+Los datos tienen licencia CC BY 4.0.
+[Chavat et al. (2022)](https://doi.org/10.1038/s41597-022-01122-x),
+[colección de Figshare](https://figshare.com/collections/_/5428608).
 
 ## Métodos offline y pueblo de juguete
 

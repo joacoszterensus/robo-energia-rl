@@ -1,4 +1,4 @@
-"""Pueblo v0 con consumos sintéticos e inspecciones semanales."""
+"""Pueblo con consumos sintéticos o reales e inspecciones semanales."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -7,6 +7,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from .interfaces import Observacion
+from .robos import sortear_tramo
 
 NOMBRES_FEATURES = (
     "consumo_facturado_kwh",
@@ -18,6 +19,7 @@ NOMBRES_FEATURES = (
 )
 _NOMBRES_FEATURES_BALANCE = ("balance_transformador_kwh", "balance_disponible")
 _NOMBRE_FEATURE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
+_NOMBRE_FEATURE_CAMBIO = "cambio_consumo_propio"
 
 _MESES_POR_ANIO = 12
 _HALLAZGOS_PREVIOS_PRIOR = 1
@@ -58,6 +60,8 @@ class ConfiguracionPueblo:
     recompensa: str = "simple"
     tarifa_kwh: float = 150.0  # ARS/kWh, a confirmar
     costo_visita: float = 30000.0  # ARS por visita, a confirmar
+    recetas_robo: str = "fija"
+    usar_cambio_consumo: bool = False
 
     def __post_init__(self) -> None:
         for nombre in (
@@ -90,12 +94,14 @@ class ConfiguracionPueblo:
         for nombre in (
             "usar_balance", "usar_memoria_inspeccion", "frenar_hallados", "efecto_vecinos",
             "reponer_ladrones", "cobro_retroactivo",
-            "factura_mes_cerrado",
+            "factura_mes_cerrado", "usar_cambio_consumo",
         ):
             if not isinstance(getattr(self, nombre), (bool, np.bool_)):
                 raise ValueError(f"{nombre} debe ser booleano.")
         if self.recompensa not in ("simple", "economica"):
             raise ValueError("recompensa debe ser 'simple' o 'economica'.")
+        if self.recetas_robo not in ("fija", "tdd2022"):
+            raise ValueError("recetas_robo debe ser 'fija' o 'tdd2022'.")
         if self.recompensa == "economica" and not self.usar_balance:
             raise ValueError("La recompensa económica requiere usar_balance.")
         for nombre in ("tarifa_kwh", "costo_visita"):
@@ -145,8 +151,19 @@ class Pueblo:
     tasa de la zona resumen las inspecciones de las semanas anteriores.
     """
 
-    def __init__(self, **parametros: int | float | bool | str) -> None:
+    def __init__(
+        self, *, consumos_hogares: NDArray[np.float64] | None = None, **parametros: int | float | bool | str
+    ) -> None:
         self.configuracion = ConfiguracionPueblo(**parametros)
+        if consumos_hogares is not None:
+            if consumos_hogares.ndim != 2 or not consumos_hogares.shape[1]:
+                raise ValueError("Los consumos deben tener forma [hogares, meses] y al menos un mes.")
+            n_hogares = consumos_hogares.shape[0]
+            if n_hogares < self.configuracion.n_casas:
+                raise ValueError(
+                    f"El pueblo necesita {self.configuracion.n_casas} hogares y el grupo solo tiene {n_hogares}."
+                )
+        self._consumos_hogares = consumos_hogares
         self._visitas: int | None = None
 
     @property
@@ -156,22 +173,38 @@ class Pueblo:
             nombres += _NOMBRES_FEATURES_BALANCE
         if self.configuracion.usar_memoria_inspeccion:
             nombres += (_NOMBRE_FEATURE_MEMORIA,)
+        if self.configuracion.usar_cambio_consumo:
+            nombres += (_NOMBRE_FEATURE_CAMBIO,)
         return nombres
 
     def reset(self, seed: int) -> Observacion:
-        """Genera el pueblo con la semilla dada y arranca en la primera semana."""
+        """Arranca el episodio y, si hay consumos reales, sortea hogares sin reposición.
+
+        La serie real empieza en el primer mes disponible y se repite desde el
+        principio si el episodio dura más meses que la serie.
+        """
         config = self.configuracion
         rng = np.random.default_rng(seed)
         n_ladrones = round(config.n_casas * config.prevalencia)
         self._robando = np.zeros(config.n_casas, dtype=bool)
         self._robando[rng.choice(config.n_casas, size=n_ladrones, replace=False)] = True
 
-        consumo_tipico = rng.lognormal(mean=np.log(250), sigma=0.45, size=config.n_casas)
-        meses = np.arange(config.meses_por_episodio)[:, None]
-        estacionalidad = 1 + 0.18 * np.cos(2 * np.pi * meses / _MESES_POR_ANIO)
-        variacion_mensual = rng.lognormal(sigma=0.15, size=(config.meses_por_episodio, config.n_casas))
-        consumo_base = consumo_tipico * estacionalidad * variacion_mensual
-        semillas = np.random.SeedSequence(seed).spawn(5)
+        # La última semilla es para ECD-UY; las anteriores conservan su posición.
+        semillas = np.random.SeedSequence(seed).spawn(7)
+        if self._consumos_hogares is None:
+            consumo_tipico = rng.lognormal(mean=np.log(250), sigma=0.45, size=config.n_casas)
+            meses = np.arange(config.meses_por_episodio)[:, None]
+            estacionalidad = 1 + 0.18 * np.cos(2 * np.pi * meses / _MESES_POR_ANIO)
+            variacion_mensual = rng.lognormal(sigma=0.15, size=(config.meses_por_episodio, config.n_casas))
+            consumo_base = consumo_tipico * estacionalidad * variacion_mensual
+        else:
+            rng_hogares = np.random.default_rng(semillas[6])
+            indices = rng_hogares.choice(self._consumos_hogares.shape[0], size=config.n_casas, replace=False)
+            series = self._consumos_hogares[indices]
+            consumo_tipico = series.mean(axis=1)
+            meses = np.arange(config.meses_por_episodio) % series.shape[1]
+            consumo_base = series[:, meses].T
+
         self._rng_dinamica = np.random.default_rng(semillas[3])
         self._consumo_base = consumo_base
         self._consumo_tipico = consumo_tipico
@@ -191,9 +224,15 @@ class Pueblo:
         # Antigüedad del robo previo al episodio; los ladrones nuevos tienen 0.
         # `_robo_previo_kwh` es el robo mensual de la casa antes del episodio.
         self._meses_previos = np.zeros(config.n_casas, dtype=np.int64)
-        self._robo_previo_kwh = consumo_tipico * (1 - config.fraccion_facturada)
+        iniciales = np.flatnonzero(self._robando)
+        if config.recetas_robo == "tdd2022":
+            self._rng_recetas = np.random.default_rng(semillas[5])
+            self._facturas_receta = np.zeros(forma)
+            self._robo_previo_kwh = np.zeros(config.n_casas)
+            self._asignar_recetas(iniciales)
+        else:
+            self._robo_previo_kwh = consumo_tipico * (1 - config.fraccion_facturada)
         if config.cobro_retroactivo:
-            iniciales = np.flatnonzero(self._robando)
             rng_antiguedad = np.random.default_rng(semillas[4])
             self._meses_previos[iniciales] = rng_antiguedad.integers(
                 0, 25, size=iniciales.size
@@ -311,6 +350,18 @@ class Pueblo:
     def _mes(self, semana: int) -> int:
         return semana * _MESES_POR_ANIO // self.configuracion.semanas_por_anio
 
+    def _asignar_recetas(self, casas: NDArray[np.intp]) -> None:
+        """Sortea un tramo por casa a partir del próximo mes que se vaya a facturar."""
+        desde = self._meses_facturados
+        for casa in casas:
+            tipico = self._consumo_tipico[casa]
+            facturas, fraccion_esperada = sortear_tramo(
+                self._consumo_base[desde:, casa], tipico, self._rng_recetas,
+            )
+            self._facturas_receta[desde:, casa] = facturas
+            if desde == 0:
+                self._robo_previo_kwh[casa] = tipico * (1 - fraccion_esperada)
+
     def _facturar_hasta(self, mes: int) -> None:
         """Factura los meses pendientes hasta `mes` inclusive."""
         while self._meses_facturados <= mes:
@@ -322,25 +373,33 @@ class Pueblo:
         config = self.configuracion
         foto = self._robando.copy()
         base = self._consumo_base[mes]
-        self._robo_kwh[mes] = base * (1 - config.fraccion_facturada) * foto
         forma = (config.n_transformadores, config.casas_por_transformador)
+        factura = base.copy()
+        if config.recetas_robo == "tdd2022":
+            factura[foto] = self._facturas_receta[mes, foto]
+            robo = base - factura
+            self._robo_kwh[mes] = robo
+            if config.usar_balance:
+                fuera_medidor = config.fraccion_robo_sin_medidor * robo
+                consumo_entregado = base + fuera_medidor
+                factura = base - (1 - config.fraccion_robo_sin_medidor) * robo
+        else:
+            self._robo_kwh[mes] = base * (1 - config.fraccion_facturada) * foto
+            if config.usar_balance:
+                fraccion_sin_medidor = config.fraccion_robo_sin_medidor * (1 - config.fraccion_facturada)
+                consumo_entregado = base.copy()
+                consumo_entregado[foto] *= 1 + fraccion_sin_medidor
+                # Solo la parte adulterada reduce la factura del consumo base.
+                factura[foto] *= config.fraccion_facturada + fraccion_sin_medidor
+            else:
+                factura[foto] *= config.fraccion_facturada
+
         if config.usar_balance:
-            fraccion_sin_medidor = config.fraccion_robo_sin_medidor * (1 - config.fraccion_facturada)
-            consumo_entregado = base.copy()
-            consumo_entregado[foto] *= 1 + fraccion_sin_medidor
-
-            # Solo la parte adulterada reduce la factura del consumo base.
-            factura = base.copy()
-            factura[foto] *= config.fraccion_facturada + fraccion_sin_medidor
-
             eficiencia = 1 - config.perdida_tecnica
             entrada = consumo_entregado.reshape(forma).sum(axis=1) / eficiencia
             facturado = factura.reshape(forma).sum(axis=1)
             ruido = (config.ruido_balance_relativo * entrada) * self._ruido_estandar[mes]
             self._balances[mes] = entrada * eficiencia - facturado + ruido
-        else:
-            factura = base.copy()
-            factura[foto] *= config.fraccion_facturada
         self._facturas[mes] = factura.astype(np.float32)
         self._promedios[mes] = np.repeat(
             self._facturas[mes].reshape(forma).mean(axis=1), config.casas_por_transformador
@@ -392,6 +451,8 @@ class Pueblo:
         vencidas = np.flatnonzero(self._frenada_hasta == semana)
         if vencidas.size:
             self._robando[vencidas] = self._volvera[vencidas]
+            if config.recetas_robo == "tdd2022":
+                self._asignar_recetas(vencidas[self._volvera[vencidas]])
             self._frenada_hasta[vencidas] = -1
             self._volvera[vencidas] = False
             self._frenada_por_vecino[vencidas] = False
@@ -406,6 +467,8 @@ class Pueblo:
             if faltan > 0:
                 nuevas = rng.choice(libres, size=faltan, replace=False)
                 self._robando[nuevas] = True
+                if config.recetas_robo == "tdd2022":
+                    self._asignar_recetas(nuevas)
 
     def _cerrar_semana(self, semana: int) -> None:
         """Cierra la semana: actualiza el historial, factura el mes que abre y sortea denuncias."""
@@ -445,9 +508,18 @@ class Pueblo:
         memoria = 1 - semanas_desde / self.configuracion.memoria_inspeccion_semanas
         return np.where(negativa >= 0, np.maximum(0, memoria), 0).astype(np.float32)
 
+    def _cambio_consumo_propio(self, mes: int) -> NDArray[np.float32]:
+        """Compara el último mes cerrado visible con las facturas que lo preceden."""
+        cambio = np.ones(self.configuracion.n_casas, dtype=np.float32)
+        if mes > 0:
+            media = self._facturas[:mes].mean(axis=0, dtype=np.float64)
+            np.divide(self._facturas[mes], media, out=cambio, where=media > 0)
+        return cambio
+
     def _observacion(self, semana: int, done: bool = False) -> Observacion:
         config = self.configuracion
         mes = self._mes(semana)
+        meses_cerrados = config.meses_por_episodio if done else mes
         # Con `factura_mes_cerrado` se muestra el último mes cerrado, que ya no depende
         # de los cambios de quién roba al abrir el mes.
         mes_factura = mes - 1 if config.factura_mes_cerrado and mes > 0 else mes
@@ -456,7 +528,6 @@ class Pueblo:
             self._denuncias, self._antecedentes_positivos, self._tasas_por_casa,
         )
         if config.usar_balance:
-            meses_cerrados = config.meses_por_episodio if done else mes
             if meses_cerrados:
                 balance = np.repeat(
                     self._balances[meses_cerrados - 1].astype(np.float32),
@@ -468,6 +539,9 @@ class Pueblo:
             columnas += (balance, balance_disponible)
         if config.usar_memoria_inspeccion:
             columnas += (self._memoria_sin_hallazgo(semana),)
+        if config.usar_cambio_consumo:
+            ultimo_cerrado_visible = min(mes_factura, meses_cerrados - 1)
+            columnas += (self._cambio_consumo_propio(ultimo_cerrado_visible),)
         features = np.column_stack(columnas)
         disponibles = np.zeros_like(self._visitadas) if done else ~self._visitadas
         visitas_por_semana = config.visitas_por_semana
