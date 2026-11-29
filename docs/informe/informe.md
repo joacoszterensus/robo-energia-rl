@@ -170,7 +170,10 @@ dan lo mismo.
 **El clasificador depende de que el historial tenga visitas al azar.** Con ε = 0, aun sin revisitar,
 el clasificador cae a 10,5–11,3 % (el criterio da 19,4 %), mientras IQL muestreada se mantiene en 29 %.
 Sin exploración, todas las visitas etiquetadas tienen denuncia y el clasificador no aprende a ordenar
-casas que el criterio nunca eligió. <<PENDIENTE: e020 y sin vecinos.>>
+casas que el criterio nunca eligió. Con más visitas al azar (ε = 20 %) o sin efecto vecinos, la logística
+sin revisita acierta 27,2–27,6 %; la versión sin regla de la logística cae en el bucle con todos los
+historiales (91–98 % de sus visitas), y el boosting solo con e005. Que caiga o no depende de detalles del
+historial que el AUC no muestra.
 
 <<PENDIENTE: métricas económicas de #14 para todas las políticas.>>
 
