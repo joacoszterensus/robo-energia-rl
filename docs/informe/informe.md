@@ -153,6 +153,8 @@ Para las políticas de π reportamos dos modos: **greedy** (la casa de mayor pro
 |---|---|---|
 | Azar | 5,2 | 15,6 |
 | Criterio actual | 18,7 | 35,1 |
+| Criterio actual sin visitas al azar | 20,2 ± 1,8 | 39,2 |
+| Mejor regla escrita a mano (criterio + reincidentes + factura + balance) | 19,4 ± 0,8 | 35,9 |
 | BC muestreada | 18,9 ± 0,2 | 36,0 |
 | DQN offline | 1,0 ± 0,1 | 3,2 |
 | IQL greedy | 24,6 ± 0,5 | 47,0 |
@@ -174,6 +176,14 @@ casas que el criterio nunca eligió. Con más visitas al azar (ε = 20 %) o sin 
 sin revisita acierta 27,2–27,6 %; la versión sin regla de la logística cae en el bucle con todos los
 historiales (91–98 % de sus visitas), y el boosting solo con e005. Que caiga o no depende de detalles del
 historial que el AUC no muestra.
+
+**¿No alcanzaba con una regla?** Probamos tres reglas escritas a mano con lo que IQL elige más:
+reincidentes, factura baja frente al transformador y balance del transformador. Los pesos se fijaron
+antes de correr. Ninguna supera al criterio sin visitas al azar (20,2 %); la mejor da 19,4 %. Con las
+mismas features, pesos aprendidos del historial (logística sin revisita) llegan a 27,2 % e IQL a 30,1 %.
+La comparación justa de IQL contra el criterio es entonces +9,9 puntos (+49 %): el criterio del
+historial pierde 1,5 puntos por sus visitas al azar. Límite: son tres reglas; un experto podría escribir
+una mejor.
 
 <<PENDIENTE: métricas económicas de #14 para todas las políticas.>>
 
