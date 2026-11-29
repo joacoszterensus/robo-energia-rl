@@ -33,8 +33,9 @@ contra otras políticas en un simulador propio.
 
 **Experimentos:** E1 todos los métodos con ε = 5 %. E2 valor estimado vs real (DQN vs IQL).
 E3 τ = 0,5/0,7/0,9 × con/sin efecto vecinos. E4 ε = 0/5/20 % para IQL e imitación.
-Métricas: resultado neto por año, robos cada 100 visitas, semanas hasta encontrar, energía no
-recuperada. 3 semillas.
+Medimos el resultado neto y el saldo de las inspecciones por año, los robos cada 100 visitas,
+la demora y el porcentaje de tramos encontrados, y la energía no recuperada por año.
+Para los modelos reportamos media e IC del 95 % entre 3 semillas.
 
 ## Fechas
 
@@ -152,6 +153,21 @@ En el pueblo grande (historial `e005`, #15):
 python scripts/entrenar_pueblo.py --config configs/pueblo_e005.yaml
 python scripts/entrenar_pueblo.py --pasos 1000 --semillas 0 --sin-copia   # prueba corta
 ```
+
+## Reglas escritas a mano
+
+¿Alcanza con una regla que mire lo mismo que IQL? `scripts/evaluar_reglas.py` evalúa el criterio
+actual sin exploración y tres reglas de puntaje con pesos fijados antes de correr (más peso a
+reincidentes, factura baja frente al transformador, balance del transformador) en los 10 pueblos
+de test del historial:
+
+```bash
+PYTHONPATH=src python scripts/generar_historial.py --config configs/historial.yaml --variantes e000 e005 e020
+PYTHONPATH=src python scripts/evaluar_reglas.py --historial data/processed/historial/e005
+```
+
+Copia el resumen a `outputs/results/reglas_<variante>.csv`. Ninguna regla supera al criterio sin
+exploración (20,2 %); IQL muestreada acierta 30,1 %.
 
 ## Contrato y registro de corridas
 

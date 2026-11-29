@@ -450,3 +450,115 @@ BC muestreada imita al criterio (19,0 vs 18,7) y IQL ya lo supera con 1.000 paso
 **Corrida completa** (10.000 pasos, 3 semillas, 3 métodos): ≈ 57 min por semilla en la Mac con los tiempos medidos (IQL 218 ms × 10.000 ≈ 36 min, BC ≈ 12, DQN ≈ 11), ≈ 3 h en total en CPU. En GCP la misma config con `--dispositivo cuda --trabajos 3` (no medido). Falta: la corrida completa con 3 semillas, la recompensa económica y el clasificador con top-k (#9, dejado enganchado en `metodos/fabrica.py` y `evaluacion.py`). Si se ajustan β o pasos, hay que separar los últimos pueblos de entrenamiento como validación. Los números del juguete pueden cambiar en algún decimal por la cabeza factorizada (redondeo, ≈ 1e-7), no es un cambio de método.
 
 El plan y la revisión los hizo Claude Opus 5.5 y la implementación, Claude Sonnet 5.5, con Claude Code.
+
+### 2026-11-29 — Métricas económicas y de demora (#14)  (Martin)
+
+**Cuentas del episodio.** `cobro_kwh_total` suma el cobro retroactivo y `perdida_kwh_total` suma
+los balances de todos los meses cerrados y todos los transformadores. El balance mide la energía
+entregada y no facturada, con el ajuste por pérdida técnica y el ruido de medición. `energia_no_recuperada_kwh`
+es pérdida menos cobro. Es un saldo contable que puede incluso quedar negativo porque el cobro
+incluye meses previos al episodio y recupera solo una fracción del robo. El resultado de las
+inspecciones es `tarifa·cobro_kwh_total − costo_visita·visitas`. El resultado neto es la recompensa
+económica total e incluye además `−tarifa·perdida_kwh_total`.
+
+**Demora.** Un tramo son las semanas consecutivas en que una casa figura robando al abrir la semana.
+Tomamos el primer hallazgo de cada tramo y restamos la semana de comienzo a la del hallazgo. Para
+los tramos ya activos en la semana 1, la demora observada arranca ahí. Esos tramos están censurados
+a izquierda, así que también damos la media de los tramos nuevos encontrados. El porcentaje usa
+todos los tramos que existieron como denominador, incluidos los que quedaron sin encontrar.
+La verdad de `info` solo se usa en el evaluador para estas cuentas.
+
+**Resumen.** Para cada métrica nueva promediamos los pueblos con valor definido dentro de cada
+semilla del modelo y después promediamos las semillas con el mismo peso. `<m>_ic95` guarda el
+margen a sumar y restar a la media, `t(0,975; n−1)·s/√n`, con desvío muestral `s` (Bessel).
+Con menos de dos semillas válidas el margen queda en `NaN`. Las columnas de desvío conservan
+el desvío poblacional que ya usaban.
+
+**Referencias.** `python scripts/evaluar_referencias.py` en
+los 10 pueblos de test de `e005` (semillas 900000 a 900009). Corrida
+`runs/20261129T183321Z_referencias_e005`, commit `a662693`, árbol limpio ([resumen](../outputs/results/referencias_e005.csv)). El azar usa la semilla
+20261124 y el criterio la 7, combinadas con la de cada pueblo. El criterio reprodujo los aciertos
+del historial pueblo por pueblo. Se evaluaron dos años corridos y 312 visitas por pueblo. Los CSV
+guardan totales por episodio y la tabla divide por dos las magnitudes en ARS y kWh. Las referencias
+tienen una sola evaluación por pueblo y el IC entre semillas del modelo queda en `NaN`.
+
+| Métrica | Azar | Criterio | Oráculo |
+|---|---:|---:|---:|
+| Aciertos cada 100 visitas | 5,19 | 18,65 | 100,00 |
+| Resultado neto (ARS/año) | -21.356.994 | -19.647.887 | -12.995.952 |
+| Cobro (kWh/año) | 4.287 | 9.696 | 23.527 |
+| Pérdida (kWh/año) | 115.467 | 109.482 | 78.967 |
+| Energía no recuperada (kWh/año) | 111.180 | 99.786 | 55.440 |
+| Ingreso por cobro (ARS/año) | 642.995 | 1.454.385 | 3.529.099 |
+| Costo de visitas (ARS/año) | 4.680.000 | 4.680.000 | 4.680.000 |
+| Resultado de inspecciones (ARS/año) | -4.037.005 | -3.225.615 | -1.150.901 |
+| Semanas hasta encontrar | 47,62 | 21,72 | 6,93 |
+| Semanas hasta encontrar, tramos nuevos | 27,87 | 7,12 | 2,22 |
+| Tramos encontrados (%) | 14,26 | 37,29 | 83,08 |
+
+**Lectura.** En estas referencias, al subir los aciertos también subió el ingreso por cobro y cayó
+la pérdida medida del pueblo. El ingreso por cobro quedó por debajo del costo de visitas incluso
+para el oráculo. La demora se lee junto con la cobertura de tramos: el azar detectó el 14,26 % y
+su media de 47,62 semanas corresponde a ese grupo.
+
+Se implementó con asistencia de Codex (GPT-6.2 Sol) y la revisión la hizo Claude Code (Claude Opus 5.5).
+
+### 2026-11-30 — ¿Alcanza con una regla?  (Martin)
+
+**Pregunta.** IQL acierta 30,1 % y el criterio actual 18,7 %. ¿Se consigue lo mismo con una regla
+escrita a mano que mire lo que mira IQL? En la prueba corta del análisis de comportamiento (#21),
+IQL eligió más casas con antecedente (47 % de sus visitas contra 26 % del criterio), con factura
+más baja que el promedio de su transformador (0,77 contra 0,97) y en transformadores con más
+balance.
+
+**Reglas, fijadas antes de correr.** Todas son el puntaje del criterio
+(`2·denuncia + peso_antecedente·antecedente + 0,1·tasa_zona/0,05 − 2·memoria`), softmax con
+temperatura 0,05 y **ε = 0**:
+
+- `criterio_e0`: el criterio actual tal cual, sin exploración.
+- `regla_reincidentes`: `peso_antecedente = 2` (en vez de 1).
+- `regla_factura`: la anterior + `2 · clip(1 − factura / promedio_del_transformador, 0, 1)`.
+- `regla_balance`: la anterior + `1 · balance_disponible · clip(balance_transformador / B, 0, 1)`,
+  con B = percentil 90 del balance en las fotos de entrenamiento (≈ 252 kWh).
+
+No se probaron otras reglas ni otros pesos. `CriterioActual` solo cambió de forma (el puntaje pasó a
+un método propio): el historial e005 regenerado coincide byte a byte con el anterior.
+
+**Evidencia.** Corridas `runs/20261129T235050Z_reglas_e000`, `runs/20261129T235057Z_reglas_e005` y
+`runs/20261129T235104Z_reglas_e020` (commit `efcb17b`, árbol limpio). 10 pueblos de test, 2 años,
+semillas de sorteo 7, 8 y 9; media ± IC 95 % entre semillas. Las reglas no dependen del historial
+(salvo B), así que dan casi lo mismo en los tres; acá va e005.
+[e000](../outputs/results/reglas_e000.csv) · [e005](../outputs/results/reglas_e005.csv) ·
+[e020](../outputs/results/reglas_e020.csv).
+
+| Política (e005) | Aciertos cada 100 visitas | Infractores distintos | Resultado neto (M ARS) | Tramos encontrados (%) |
+|---|---:|---:|---:|---:|
+| criterio del historial (ε = 5 %) | 18,65 | 35,1 | −39,30 | 37,3 |
+| `criterio_e0` | **20,20 ± 1,82** | 39,2 | −38,68 | 39,1 |
+| `regla_reincidentes` | 17,23 ± 1,66 | 31,5 | −39,66 | 35,3 |
+| `regla_factura` | 16,58 ± 0,30 | 29,3 | −44,22 | 34,2 |
+| `regla_balance` | 19,38 ± 0,80 | 35,9 | −43,49 | 36,9 |
+| Logística sin revisita (#9) | 27,15 | 61,8 | −40,31 | — |
+| IQL muestreada (E1) | 30,1 ± 0,4 | 58,6 | — | — |
+
+**Lección.** Con estas reglas no alcanza. Ninguna supera al criterio sin exploración:
+- Más peso a los reincidentes baja a 17,2 %.
+- Sumar factura baja frente al transformador baja a 16,6 %.
+- El balance lo recupera a 19,4 %.
+
+Con las mismas features, la logística con pesos aprendidos del historial y la regla sin revisita
+llega a 27,2 %, e IQL a 30,1 %. Lo que aprendió IQL no es "factura baja" sola, sino una combinación
+que no sale sumando términos con pesos razonables.
+
+Hipótesis, sin probar: la factura baja frente al transformador la tienen sobre todo los hogares que
+consumen poco. El consumo típico es lognormal con σ = 0,45, más ancho que la parte robada, así que
+con peso 2 el término compite con la denuncia y desplaza visitas a casas que no roban.
+
+**Comparación justa con el criterio.** Sin las visitas al azar, el criterio sube de 18,65 a 20,20.
+La comparación justa contra IQL es entonces 30,1 contra 20,2: +9,9 puntos, +49 %, en vez de +61 %.
+
+**Límite.** Probamos solo tres reglas. Buscar pesos mirando test sería sobreajustar, y ajustarlos
+con entrenamiento es, en los hechos, entrenar un modelo como la logística de #9.
+
+Se implementó con asistencia de Codex (GPT-6.2 Sol)
+
