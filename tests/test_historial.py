@@ -1,4 +1,5 @@
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
@@ -163,6 +164,20 @@ def test_misma_semilla_da_arrays_identicos_y_otra_semilla_cambia_la_accion():
     assert not np.array_equal(uno["accion"], otro["accion"])
 
 
+def test_huella_del_historial_sintetico():
+    # Huella tomada antes de conectar ECD-UY, en ad4582a.
+    raiz = Path(__file__).resolve().parents[1]
+    parametros = cargar_config(raiz / "configs" / "pueblo_dinamica.yaml")["pueblo"]
+    parametros.update(anios=2, n_transformadores=2, casas_por_transformador=16)
+    arrays = generar_pueblo(parametros, ConfigCriterio(epsilon=0.05), 0, 7)
+    huella = sha256()
+    # Los float64 de recompensa económica y propensión pueden variar con libm.
+    for clave in ("fotos", "accion", "hallazgo", "r_simple", "gamma", "done"):
+        datos = arrays[clave]
+        huella.update(datos.astype(datos.dtype.newbyteorder("<")).tobytes())
+    assert huella.hexdigest() == "a97b3e24c36499dc891078dd9598bf56c8f45c88a58379f21923610bde6d137c"
+
+
 def test_forma_de_los_arrays_y_propension():
     pueblo = Pueblo(**_PARAMETROS)
     arrays = generar_pueblo(_PARAMETROS, _CRITERIO, 5, 7)
@@ -207,9 +222,11 @@ def test_semillas_split_sin_solape_y_con_error_si_solapan():
         semillas_split(config)
 
 
-def test_crear_pueblo_solo_acepta_la_fuente_sintetica():
+def test_crear_pueblo_valida_fuente_y_grupo():
     assert isinstance(crear_pueblo(_PARAMETROS, grupo_hogares="cualquiera"), Pueblo)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="fuente_consumos desconocida"):
+        crear_pueblo(_PARAMETROS, fuente_consumos="otra")
+    with pytest.raises(ValueError, match="Indicá grupo_hogares"):
         crear_pueblo(_PARAMETROS, fuente_consumos="ecd_uy")
 
 

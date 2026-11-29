@@ -14,7 +14,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from .historial import ConfigCriterio, CriterioActual, crear_pueblo
+from .historial import ConfigCriterio, CriterioActual, crear_pueblo, grupo_hogares_de_split
 from .interfaces import Observacion, Politica
 from .normalizacion import Normalizador, PoliticaNormalizada
 from .pueblo import PoliticaAzar, PoliticaOraculo, Pueblo
@@ -42,10 +42,10 @@ def es_visita_de_memoria_sin_antecedente(
 
 def pueblos_de_test(manifiesto: Mapping[str, Any]) -> tuple[Callable[[], Pueblo], list[int]]:
     """Fábrica del pueblo (parámetros, grupo y fuente del manifiesto) y semillas de test."""
+    grupo = grupo_hogares_de_split(manifiesto.get("grupo_hogares"), "test")
+
     def crear() -> Pueblo:
-        return crear_pueblo(
-            manifiesto["parametros"], manifiesto["grupo_hogares"], manifiesto["fuente_consumos"]
-        )
+        return crear_pueblo(manifiesto["parametros"], grupo, manifiesto["fuente_consumos"])
 
     return crear, [int(s) for s in manifiesto["splits"]["test"]]
 

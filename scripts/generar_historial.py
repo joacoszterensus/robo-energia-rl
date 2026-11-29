@@ -25,6 +25,7 @@ from robo_energia.historial import (  # noqa: E402
     config_criterio_de,
     crear_manifiesto,
     generar_pueblo,
+    grupo_hogares_de_split,
     guardar_manifiesto,
     guardar_pueblo,
     parametros_pueblo,
@@ -71,11 +72,15 @@ def main() -> None:
 
     split = semillas_split(config)
     semilla_criterio = config["semillas"]["criterio"]
-    grupo, fuente = config.get("grupo_hogares"), config["fuente_consumos"]
+    fuente_base = config.get("fuente_consumos", "sintetica")
     with ProcessPoolExecutor(args.procesos) as pool:
         for variante in variantes:
             parametros = parametros_pueblo(config, RAIZ, variante)
             criterio = config_criterio_de(config, variante)
+            fuente = config["variantes"][variante].get("fuente_consumos", fuente_base)
+            manifiesto = crear_manifiesto(
+                parametros, criterio, semilla_criterio, split, config.get("grupo_hogares"), fuente,
+            )
             corrida = crear_corrida(
                 f"historial_{variante}", {**config, "variante": variante}, semilla=semilla_criterio,
                 raiz=RAIZ / "runs",
@@ -84,12 +89,13 @@ def main() -> None:
             if carpeta.exists():
                 shutil.rmtree(carpeta)
             carpeta.mkdir(parents=True)
-            comun = (parametros, criterio, semilla_criterio, grupo, fuente)
-            tareas = [(comun, (variante, nombre, semilla)) for nombre, semillas in split.items() for semilla in semillas]
+            tareas = []
+            for nombre, semillas in split.items():
+                grupo = grupo_hogares_de_split(manifiesto["grupo_hogares"], nombre)
+                comun = (parametros, criterio, semilla_criterio, grupo, fuente)
+                tareas.extend((comun, (variante, nombre, semilla)) for semilla in semillas)
             filas = list(pool.map(_generar, tareas, chunksize=2))
-            guardar_manifiesto(
-                carpeta, crear_manifiesto(parametros, criterio, semilla_criterio, split, grupo, fuente)
-            )
+            guardar_manifiesto(carpeta, manifiesto)
             shutil.copy(corrida / "config.yaml", carpeta / "config.yaml")
             guardar_metricas(corrida, filas)
             for nombre in split:
