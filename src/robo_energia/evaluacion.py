@@ -92,8 +92,8 @@ def politicas_de_modelo(
     """Políticas a evaluar de un método entrenado, ya envueltas en PoliticaNormalizada.
 
     bc: `<nombre>_greedy`, `<nombre>_muestreada`; iql: además `<nombre>_argmax_q` (diagnóstico);
-    dqn: `<nombre>_greedy`. Las de IQL y DQN llevan estimador de valor (E2). Es el punto de
-    enganche de #9: un tipo nuevo agrega su rama acá.
+    dqn: `<nombre>_greedy`. Las de IQL y DQN llevan estimador de valor (E2).
+    El clasificador arma sus políticas en su propio script y llama a `evaluar_politicas`.
     """
     estimador = _estimador(metodo, normalizador)
 
@@ -102,7 +102,7 @@ def politicas_de_modelo(
 
     politicas: dict[str, tuple[FabricaPolitica, Estimador | None]] = {}
     if tipo not in ("bc", "dqn", "iql"):
-        raise NotImplementedError(f"tipo '{tipo}' sin política de evaluación (pendiente de #9)")
+        raise NotImplementedError(f"tipo '{tipo}' sin política de evaluación para métodos de torch")
     if "greedy" in modos:
         politicas[f"{nombre}_greedy"] = (lambda pueblo, semilla: envolver(metodo.politica()), estimador)
     if "muestreada" in modos and tipo in ("bc", "iql"):
