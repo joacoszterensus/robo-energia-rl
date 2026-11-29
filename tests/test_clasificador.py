@@ -158,7 +158,8 @@ def test_script_clasificador_punta_a_punta(tmp_path, escribir_historial):
         f"{metrica}_{estadistico}" for metrica in METRICAS_RESUMEN
         for estadistico in ("media", "desvio_semillas", "desvio_pueblos")
     ]
-    assert list(resumen[0]) == columnas
+    # Mismas columnas que entrenar_pueblo.py, en el mismo orden; #14 puede agregar otras (p. ej. IC) al final.
+    assert list(resumen[0])[:len(columnas)] == columnas
     filas = _leer(corrida / "clasificacion.csv")
     assert len(filas) == 4 and {f["split"] for f in filas} == {"test", "validacion"}
     for fila in filas:
