@@ -616,4 +616,95 @@ es mayor (media 301 contra mediana 222). Eso es lo que prueba E7: si las
 políticas aprendidas siguen funcionando con consumos que no salen del modelo que
 generó el historial sintético.
 
+### 2026-11-29 — Clasificador + top-k (#9)  (Martin)
+
+**Diseño.** Cada fila del dataset supervisado contiene las 9 features crudas de
+la casa justo antes de inspeccionarla, el hallazgo y los kWh cobrados. Se agregó
+`cobro_kwh` al `.npz`. Los historiales viejos cargan con NaN en esa columna.
+Usamos logística con los mismos tipos de normalización que las redes y
+estadísticas de las visitas de ajuste. El boosting usa las features crudas.
+El regresor de cobro se ajusta a visitas con hallazgo y cobro conocido,
+incluidos los cobros de cero kWh. Los hiperparámetros quedaron fijos en
+[`configs/clasificador_e005.yaml`](../configs/clasificador_e005.yaml).
+
+`prob` elige la casa disponible con mayor probabilidad de hallazgo y `valor`
+multiplica esa probabilidad por el cobro esperado dado un hallazgo (con piso
+de cero kWh). En empates gana el menor índice de casa. La máscara del pueblo
+deja afuera a las ya visitadas, así que tres elecciones completan el top-3
+semanal. La comparación con las referencias usa `evaluar_politicas` como #15,
+con dos años por pueblo y los diez pueblos de test del manifiesto.
+
+**Sesgo de selección.** Solo hay etiquetas donde el criterio del historial
+decidió ir. El AUC y el log-loss sobre esas visitas describen esa distribución.
+La precisión top-3 se mide en vivo y cuenta los hallazgos de las tres
+inspecciones semanales elegidas por cada política. Dejamos los pueblos
+1040–1049 para validación y ajustamos con los 40 anteriores. Las métricas de
+test se calculan en los pueblos 900000–900009. Los hiperparámetros se fijaron
+antes de correr la evaluación.
+
+**Regla sin revisita.** Para separar el modelo del bucle, cada política tiene
+una variante `_sin_revisita`: saca de las disponibles las casas con
+`inspeccion_sin_hallazgo_reciente > 0` (inspeccionadas sin hallazgo en las
+últimas 26 semanas), salvo que no quede ninguna. Es la regla práctica "no volver
+a una casa limpia" y no usa nada que el criterio no vea.
+
+**Evidencia en e005.** Corrida `runs/20261129T183952Z_clasificador_e005`
+(commit `f301f77`, árbol limpio), con el historial de
+`runs/20261129T181542Z_historial_e005`. Media de los diez pueblos de test. Los
+modelos son deterministas: las semillas 0, 1 y 2 dan lo mismo (desvío 0).
+[Tabla de resultados](../outputs/results/clasificador_e005.csv).
+
+| Política | Aciertos (%) | Infractores distintos | Recompensa económica (M ARS) | Visitas en memoria sin antecedente |
+|---|---:|---:|---:|---:|
+| azar | 5,19 | 15,6 | −42,71 | 1,4 % |
+| criterio | 18,65 | 35,1 | −39,30 | 0,2 % |
+| oráculo | 100,00 | 193,0 | −25,99 | 0 % |
+| `clf_logistica_prob` | 1,15 | 3,6 | −44,81 | 97,8 % |
+| `clf_logistica_valor` | 1,25 | 3,9 | −43,12 | 96,6 % |
+| `clf_gbm_prob` | 11,31 | 35,3 | −42,75 | 55,3 % |
+| `clf_gbm_valor` | 9,23 | 28,8 | −37,63 | 58,7 % |
+| `clf_logistica_prob_sin_revisita` | **27,15** | 61,8 | −40,31 | 0 % |
+| `clf_logistica_valor_sin_revisita` | 24,26 | 75,5 | −32,12 | 0 % |
+| `clf_gbm_prob_sin_revisita` | 24,39 | 75,8 | −39,39 | 0 % |
+| `clf_gbm_valor_sin_revisita` | 20,64 | 64,4 | −33,25 | 0 % |
+
+En las visitas del historial de test, la logística dio AUC 0,765 y el boosting
+0,792. En vivo, la precisión top-3 equivale al porcentaje de aciertos de la
+tabla, porque se hacen tres visitas por semana.
+
+**Lección 1: buen AUC no es buena política.** La logística discrimina las
+visitas que eligió el criterio y se queda por debajo del azar cuando elige ella.
+La memoria de inspección negativa tiene coeficiente +5,31 en el logit y
+`clf_logistica_prob` pasa el 97,8 % de las visitas en casas con memoria > 0,5 y
+antecedente cero. En el ajuste esa combinación aparece en 3 de 12.480 visitas,
+las tres sin hallazgo: el modelo extrapola donde no hay datos. Es el mismo bucle
+que el argmax de Q del 24/11. Con la regla sin revisita, la misma logística
+acierta 27,15 %: entre IQL greedy (24,6) e IQL muestreada (30,1) de E1.
+
+**Barrido.** Los cuatro historiales, semillas 0, 1 y 2. Aciertos cada 100
+visitas (desvío entre semillas 0 en todos).
+
+| Historial | Corrida | Criterio | Logística prob | GBM prob | Logística prob sin revisita | GBM prob sin revisita | AUC test (log. / GBM) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| [e000](../outputs/results/clasificador_e000.csv) | `runs/20261129T185223Z_clasificador_e000` | 19,36 | 0,32 | 1,47 | 11,31 | 10,51 | 0,753 / 0,781 |
+| [e005](../outputs/results/clasificador_e005.csv) | `runs/20261129T183952Z_clasificador_e005` | 18,65 | 1,15 | 11,31 | 27,15 | 24,39 | 0,765 / 0,792 |
+| [e020](../outputs/results/clasificador_e020.csv) | `runs/20261129T222019Z_clasificador_e020` | 16,67 | 1,67 | 24,68 | 27,15 | 24,52 | 0,795 / 0,836 |
+| [e005 sin vecinos](../outputs/results/clasificador_e005_sin_vecinos.csv) | `runs/20261129T231148Z_clasificador_e005_sin_vecinos` | 18,81 | 1,44 | 24,81 | 27,60 | 25,26 | 0,763 / 0,789 |
+
+Las corridas de e000, e020 y e005 sin vecinos quedaron marcadas `dirty: true`
+solo porque las anteriores del mismo barrido ya habían copiado su
+`outputs/results/clasificador_*.csv` (archivo sin seguimiento). El código es el
+del commit registrado: `f301f77` para e000 y `f4dd5aa` para las otras dos, que
+solo cambia un test.
+
+**Lección 2: el clasificador necesita visitas al azar; IQL casi no.** Con ε = 0,
+aun sin revisitar, el clasificador acierta 10,5–11,3 %, por debajo del criterio
+(19,4). IQL muestreada en el mismo historial acierta 29,0 % (E4). Sin
+exploración, todas las visitas etiquetadas tienen denuncia y el clasificador no
+aprende a ordenar las casas sin denuncia, que son las que tiene que elegir cuando
+se le acaban las denunciadas. **Lección 3:** sin la regla, el boosting sale del
+bucle cuando el historial tiene más casos raros (e020) o cuando no hay efecto
+vecinos, y cae en él con e005; la logística cae siempre (91–98 % de las visitas).
+Que caiga o no depende de detalles del historial que no se ven en el AUC.
+
 Se implementó con asistencia de Codex (GPT-6.2 Sol)
