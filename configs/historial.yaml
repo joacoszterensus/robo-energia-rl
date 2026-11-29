@@ -19,6 +19,7 @@ variantes:
   e005: {epsilon: 0.05}
   e020: {epsilon: 0.20}
   e005_sin_vecinos: {epsilon: 0.05, pueblo: {efecto_vecinos: false}}
+  e005_recetas: {epsilon: 0.05, pueblo: {recetas_robo: tdd2022, usar_cambio_consumo: true}}
 calibracion:
   # Regla fijada antes de mirar los resultados: en ambas variantes de vecinos la media de
   # aciertos está en `rango` y al menos `minimo_pct_en_rango` % de los pueblos también.
