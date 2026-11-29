@@ -10,6 +10,10 @@ import pandas as pd
 import pytest
 import yaml
 
+from robo_energia.historial import parametros_pueblo
+from robo_energia.pueblo import ConfiguracionPueblo
+from robo_energia.registro import cargar_config
+
 RAIZ = Path(__file__).resolve().parent.parent
 _ESPEC = importlib.util.spec_from_file_location("descargar_ecd_uy", RAIZ / "scripts" / "descargar_ecd_uy.py")
 ecd = importlib.util.module_from_spec(_ESPEC)
@@ -110,6 +114,12 @@ def test_agrega_tar_por_mes_de_montevideo(tmp_path, monkeypatch):
         ("001", 201902): {"kwh": 0.0, "n_registros": 2, "n_ceros": 1, "n_outliers": 1},
         ("002", 201901): {"kwh": 10.0, "n_registros": 1, "n_ceros": 0, "n_outliers": 0},
     }
+
+
+def test_cada_grupo_alcanza_para_un_pueblo_sin_reposicion():
+    config = cargar_config(RAIZ / "configs" / "historial.yaml")
+    n_casas = ConfiguracionPueblo(**parametros_pueblo(config, RAIZ)).n_casas
+    assert min(ecd.N_TEST, ecd.N_HOGARES - ecd.N_TEST) >= n_casas
 
 
 def test_cuenta_lecturas_invalidas_sin_sumarlas(tmp_path):
