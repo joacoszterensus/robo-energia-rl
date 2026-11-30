@@ -244,7 +244,23 @@ una fracción distinta cada mes y una fracción del consumo típico, que deja la
 
 ![Recetas de robo sobre un hogar](../../outputs/figures/recetas_robo.png)
 
-<<PENDIENTE: E5 (recetas, con y sin la feature de cambio de consumo) y E7 (consumos reales de ECD-UY).>>
+**E5: recetas de robo.** Con las recetas, el criterio acierta lo mismo (18,7 %), porque no mira el
+consumo. IQL, en cambio, sube:
+
+| Aciertos cada 100 visitas | Robo de fracción fija | Recetas | Recetas + cambio de consumo propio |
+|---|---:|---:|---:|
+| Criterio | 18,7 | 18,7 | 18,7 |
+| BC muestreada | 18,9 | 18,9 | 18,5 |
+| IQL muestreada | 30,1 | 36,0 | **37,1** |
+| Argmax de Q de IQL | 1,3 | 5,5 | 25,5 ± 6,6 |
+
+La ventaja de IQL no era un artefacto del robo fijo: con robos más variados crece, y encuentra el doble
+de ladrones distintos que el criterio (72 contra 35). Nuestra hipótesis, sin probar, es que con las
+recetas la factura de un ladrón cae más y de formas más visibles frente a la del transformador. La
+feature de cambio de consumo propio suma poco a la política, pero saca bastante al argmax de Q del
+bucle (5,5 → 25,5 %, con mucha variación entre semillas).
+
+<<PENDIENTE: E7 (consumos reales de ECD-UY).>>
 
 ## 6. Caso de diagnóstico: el argmax de Q elige peor que el azar
 
@@ -294,7 +310,8 @@ esfuerzo entre más casas parecidas y se encuentran más infractores distintos (
   el clasificador top-k) caen por debajo del azar por extrapolar en una zona sin datos. La causa es el
   sesgo de selección del historial, no la red.
 - La recompensa tiene que medir lo que la acción controla: pagar por kWh cobrados mejora la caja; cargar la pérdida del pueblo la empeora.
-- <<PENDIENTE: recetas y consumos reales.>>
+- Con robos más variados (recetas de TDD2022), la ventaja de IQL sobre el criterio crece de +11 a +18 puntos.
+- <<PENDIENTE: consumos reales.>>
 - **Límites.** Todo es simulado; los parámetros sin dato (reincidencia, efecto vecinos, tarifa y costo)
   pueden cambiar el ranking económico. Un paso siguiente sería probarlo con el historial real de una
   cooperativa, comparando contra lo que ya encontraron con el mismo número de visitas.
