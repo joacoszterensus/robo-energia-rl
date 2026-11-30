@@ -308,6 +308,75 @@ def test_dataset_elige_semillas_y_rechaza_economica_faltante(tmp_path):
     assert economica.lote(np.array([0, 1])).recompensa.dtype == torch.float32
 
 
+def test_recompensa_cobro_usa_tarifa_y_costo_del_historial(tmp_path):
+    parametros = {**_PARAMETROS, "tarifa_kwh": 17.0, "costo_visita": 31.0}
+    pueblo = generar_pueblo(parametros, _CRITERIO, 5, 7)
+    guardar_pueblo(tmp_path / "entrenamiento" / "pueblo_5.npz", pueblo)
+    guardar_manifiesto(tmp_path, crear_manifiesto(parametros, _CRITERIO, 7, {"entrenamiento": [5], "test": []}))
+
+    dataset = DatasetHistorial(tmp_path, recompensa="cobro")
+    recompensas = dataset.lote(np.arange(len(dataset))).recompensa.numpy()
+    np.testing.assert_allclose(recompensas, 17 * pueblo["cobro_kwh"] - 31)
+    assert (pueblo["cobro_kwh"] > 0).any()
+    assert (recompensas[pueblo["cobro_kwh"] == 0] == -31).all()
+
+
+@pytest.mark.parametrize("ausente", [False, True])
+def test_recompensa_cobro_rechaza_historial_sin_kwh_validos(tmp_path, ausente):
+    _escribir_historial(tmp_path, semillas=(5,))
+    ruta = tmp_path / "entrenamiento" / "pueblo_5.npz"
+    pueblo = cargar_pueblo(ruta)
+    if ausente:
+        pueblo.pop("cobro_kwh")
+    else:
+        pueblo["cobro_kwh"][0] = np.nan
+    np.savez(ruta, **pueblo)
+    with pytest.raises(ValueError, match="requiere cobro_kwh"):
+        DatasetHistorial(tmp_path, recompensa="cobro")
+    for recompensa in ("simple", "economica"):
+        lote = DatasetHistorial(tmp_path, recompensa=recompensa).lote(np.array([0]))
+        assert torch.isfinite(lote.recompensa).all()
+
+
+@pytest.mark.parametrize("recompensa", ["simple", "cobro", "economica"])
+def test_escala_iguala_el_desvio_de_entrenamiento_sin_desplazar(tmp_path, escribir_historial, recompensa):
+    escribir_historial(tmp_path)
+    simple = DatasetHistorial(tmp_path)
+    original = DatasetHistorial(tmp_path, recompensa=recompensa)
+    escalado = DatasetHistorial(tmp_path, recompensa=recompensa, escala_recompensa=None)
+    indices = np.arange(len(original))
+    r_simple = simple.lote(indices).recompensa.numpy()
+    r_original = original.lote(indices).recompensa.numpy()
+    r_escalada = escalado.lote(indices).recompensa.numpy()
+
+    escala = r_simple.std(dtype=np.float64) / r_original.std(dtype=np.float64)
+    assert escalado.escala_recompensa == pytest.approx(escala)
+    np.testing.assert_allclose(r_escalada, escala * r_original, rtol=1e-6)
+    assert r_escalada.std(dtype=np.float64) == pytest.approx(r_simple.std(dtype=np.float64))
+    assert escalado.transicion(0).r_economica == original.transicion(0).r_economica
+    assert escalado.transicion(0).r_simple == original.transicion(0).r_simple
+    with pytest.raises(ValueError, match="solo se calcula con el split de entrenamiento"):
+        DatasetHistorial(tmp_path, "test", recompensa, escala_recompensa=None)
+    test_crudo = DatasetHistorial(tmp_path, "test", recompensa)
+    test_escalado = DatasetHistorial(tmp_path, "test", recompensa, escala_recompensa=escalado.escala_recompensa)
+    indices_test = np.arange(len(test_crudo))
+    np.testing.assert_allclose(
+        test_escalado.lote(indices_test).recompensa.numpy(),
+        escala * test_crudo.lote(indices_test).recompensa.numpy(),
+        rtol=1e-6,
+    )
+
+
+def test_escala_automatica_rechaza_una_recompensa_sin_variacion(tmp_path):
+    _escribir_historial(tmp_path, semillas=(5,))
+    ruta = tmp_path / "entrenamiento" / "pueblo_5.npz"
+    pueblo = cargar_pueblo(ruta)
+    pueblo["cobro_kwh"][:] = 0
+    guardar_pueblo(ruta, pueblo)
+    with pytest.raises(ValueError, match="desvío finito y positivo"):
+        DatasetHistorial(tmp_path, recompensa="cobro", escala_recompensa=None)
+
+
 def test_entrenar_bc_con_el_dataset_historial(tmp_path):
     _escribir_historial(tmp_path)
     dataset = DatasetHistorial(tmp_path)

@@ -16,8 +16,8 @@ contra otras políticas en un simulador propio.
 |---|---|
 | Pueblo | 2.000 casas, 20 transformadores de 100 casas, 3 inspecciones por semana (7,8 % del pueblo por año) |
 | Paso / año | Un paso = una visita; un año = 156 pasos |
-| Consumos | [ECD-UY](https://www.nature.com/articles/s41597-022-01122-x): 10.000 hogares con datos completos (6.000 de entrenamiento, 4.000 de test), consumo mensual de enero de 2019 a octubre de 2020 |
-| Robos con medidor | Las 6 recetas de [TDD2022](https://data.mendeley.com/datasets/c3c7329tjj/3) |
+| Consumos | Sintéticos por defecto (lognormal con estacionalidad). Con `fuente_consumos: ecd_uy`, series mensuales reales de [ECD-UY](https://www.nature.com/articles/s41597-022-01122-x): 10.000 hogares con datos completos (6.000 de entrenamiento, 4.000 de test), de enero de 2019 a octubre de 2020 |
+| Robos con medidor | Por defecto, fracción fija de 0,65 del consumo base (si se activa el balance, solo la parte adulterada del robo reduce la factura). Con `recetas_robo: tdd2022`, cada tramo sortea una de las cuatro recetas de [TDD2022](https://data.mendeley.com/datasets/c3c7329tjj/3) que pueden reducir el total mensual. |
 | Robos sin medidor | Con `usar_balance`, el 30 % de los kWh robados por cada infractor se consume fuera del medidor. El transformador mide el balance al cierre de cada mes, con 7 % de pérdidas técnicas sobre la entrada y ruido configurable. |
 | Dinámica | 5 % roba al inicio. Al encontrado lo frenamos 26 semanas y vuelve con prob. 0,5. Por cada 3 robos encontrados, 1 vecino del transformador deja de robar 8 semanas (Rincke y Traxler, 2011). Se reponen ladrones para que la cantidad quede estable. Cobro hacia atrás: hasta 12 meses, se cobra la mitad |
 | Historial | 2 años de visitas con el criterio actual (zona + reincidencia + denuncias con ruido) + fracción ε al azar. 50 pueblos de entrenamiento, 10 de test (hogares distintos) |
