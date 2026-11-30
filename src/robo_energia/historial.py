@@ -25,10 +25,12 @@ import yaml
 from numpy.typing import NDArray
 
 from .datos import Lote
+from .ecd_uy import cargar_consumos
 from .interfaces import Observacion, Transicion
 from .registro import cargar_config
 from .pueblo import NOMBRES_FEATURES, ConfiguracionPueblo, Pueblo
 
+RUTA_ECD_UY = Path(__file__).resolve().parents[2] / "data" / "processed" / "ecd_uy"
 _NOMBRE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
 _ESCALA_TASA_ZONA = 0.05  # tasa de hallazgos de la zona que equivale a un punto de puntaje
 _VISITADA = NOMBRES_FEATURES.index("visitada_esta_semana")
@@ -151,15 +153,22 @@ def crear_pueblo(
     grupo_hogares: str | None = None,
     fuente_consumos: str = "sintetica",
 ) -> Pueblo:
-    """Crea el pueblo del historial.
-
-    Es el punto de enganche para los consumos reales de ECD-UY (#2). Hoy solo
-    existe la fuente sintética y `grupo_hogares` se ignora: queda en el
-    manifiesto para cuando haya grupos de hogares.
-    """
-    if fuente_consumos != "sintetica":
+    """Crea un pueblo sintético o uno que sortea hogares del grupo de ECD-UY."""
+    if fuente_consumos == "sintetica":
+        return Pueblo(**parametros)
+    if fuente_consumos != "ecd_uy":
         raise ValueError(f"fuente_consumos desconocida: {fuente_consumos}")
-    return Pueblo(**parametros)
+    if grupo_hogares is None:
+        raise ValueError("Indicá grupo_hogares para usar la fuente ecd_uy.")
+    grupos = cargar_consumos(RUTA_ECD_UY)
+    if grupo_hogares not in grupos:
+        raise ValueError(f"No hay un grupo '{grupo_hogares}' en hogares.parquet de ECD-UY.")
+    return Pueblo(consumos_hogares=grupos[grupo_hogares], **parametros)
+
+
+def grupo_hogares_de_split(grupos: Mapping[str, str] | str | None, split: str) -> str | None:
+    """Lee el grupo del split o el valor común de un manifiesto anterior."""
+    return grupos[split] if isinstance(grupos, Mapping) else grupos
 
 
 def _reconstruir(
@@ -311,7 +320,12 @@ def crear_manifiesto(
     fuente_consumos: str = "sintetica",
 ) -> dict[str, Any]:
     """Describe una variante del historial: formato, features, calendario, criterio y semillas."""
-    pueblo = crear_pueblo(parametros, grupo_hogares, fuente_consumos)
+    grupos = grupo_hogares
+    if fuente_consumos == "ecd_uy":
+        grupos = {"entrenamiento": "entrenamiento", "test": "test"}
+        # Validar el tamaño de test antes de generar cualquier historial.
+        crear_pueblo(parametros, grupos["test"], fuente_consumos)
+    pueblo = crear_pueblo(parametros, grupo_hogares_de_split(grupos, "entrenamiento"), fuente_consumos)
     config = pueblo.configuracion
     return {
         "formato": 1,
@@ -323,7 +337,7 @@ def crear_manifiesto(
         "parametros": dict(parametros),
         "semilla_criterio": int(semilla_criterio),
         "splits": {nombre: [int(semilla) for semilla in valores] for nombre, valores in splits.items()},
-        "grupo_hogares": grupo_hogares,
+        "grupo_hogares": grupos,
         "fuente_consumos": fuente_consumos,
     }
 

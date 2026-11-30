@@ -1,4 +1,4 @@
-"""Pueblo v0 con consumos sintéticos e inspecciones semanales."""
+"""Pueblo con consumos sintéticos o reales e inspecciones semanales."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -151,8 +151,19 @@ class Pueblo:
     tasa de la zona resumen las inspecciones de las semanas anteriores.
     """
 
-    def __init__(self, **parametros: int | float | bool | str) -> None:
+    def __init__(
+        self, *, consumos_hogares: NDArray[np.float64] | None = None, **parametros: int | float | bool | str
+    ) -> None:
         self.configuracion = ConfiguracionPueblo(**parametros)
+        if consumos_hogares is not None:
+            if consumos_hogares.ndim != 2 or not consumos_hogares.shape[1]:
+                raise ValueError("Los consumos deben tener forma [hogares, meses] y al menos un mes.")
+            n_hogares = consumos_hogares.shape[0]
+            if n_hogares < self.configuracion.n_casas:
+                raise ValueError(
+                    f"El pueblo necesita {self.configuracion.n_casas} hogares y el grupo solo tiene {n_hogares}."
+                )
+        self._consumos_hogares = consumos_hogares
         self._visitas: int | None = None
 
     @property
@@ -167,19 +178,33 @@ class Pueblo:
         return nombres
 
     def reset(self, seed: int) -> Observacion:
-        """Genera el pueblo con la semilla dada y arranca en la primera semana."""
+        """Arranca el episodio y, si hay consumos reales, sortea hogares sin reposición.
+
+        La serie real empieza en el primer mes disponible y se repite desde el
+        principio si el episodio dura más meses que la serie.
+        """
         config = self.configuracion
         rng = np.random.default_rng(seed)
         n_ladrones = round(config.n_casas * config.prevalencia)
         self._robando = np.zeros(config.n_casas, dtype=bool)
         self._robando[rng.choice(config.n_casas, size=n_ladrones, replace=False)] = True
 
-        consumo_tipico = rng.lognormal(mean=np.log(250), sigma=0.45, size=config.n_casas)
-        meses = np.arange(config.meses_por_episodio)[:, None]
-        estacionalidad = 1 + 0.18 * np.cos(2 * np.pi * meses / _MESES_POR_ANIO)
-        variacion_mensual = rng.lognormal(sigma=0.15, size=(config.meses_por_episodio, config.n_casas))
-        consumo_base = consumo_tipico * estacionalidad * variacion_mensual
-        semillas = np.random.SeedSequence(seed).spawn(6)
+        # La última semilla es para ECD-UY; las anteriores conservan su posición.
+        semillas = np.random.SeedSequence(seed).spawn(7)
+        if self._consumos_hogares is None:
+            consumo_tipico = rng.lognormal(mean=np.log(250), sigma=0.45, size=config.n_casas)
+            meses = np.arange(config.meses_por_episodio)[:, None]
+            estacionalidad = 1 + 0.18 * np.cos(2 * np.pi * meses / _MESES_POR_ANIO)
+            variacion_mensual = rng.lognormal(sigma=0.15, size=(config.meses_por_episodio, config.n_casas))
+            consumo_base = consumo_tipico * estacionalidad * variacion_mensual
+        else:
+            rng_hogares = np.random.default_rng(semillas[6])
+            indices = rng_hogares.choice(self._consumos_hogares.shape[0], size=config.n_casas, replace=False)
+            series = self._consumos_hogares[indices]
+            consumo_tipico = series.mean(axis=1)
+            meses = np.arange(config.meses_por_episodio) % series.shape[1]
+            consumo_base = series[:, meses].T
+
         self._rng_dinamica = np.random.default_rng(semillas[3])
         self._consumo_base = consumo_base
         self._consumo_tipico = consumo_tipico
