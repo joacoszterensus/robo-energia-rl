@@ -4,7 +4,7 @@
 Martin Bianchi, Joaquin Szterensus, Matias Lein — Código: github.com/joacoszterensus/robo-energia-rl
 
 > **BORRADOR.** Lo armamos con los números de las corridas registradas en `runs/` y en la bitácora.
-> Los `<<PENDIENTE>>` se completan con la corrida final de E1 y el análisis de comportamiento. Reescribirlo con nuestras palabras antes de entregar.
+> Reescribirlo con nuestras palabras antes de entregar.
 
 ## 1. Objetivos
 
@@ -185,7 +185,21 @@ La comparación justa de IQL contra el criterio es entonces +9,9 puntos (+49 %):
 historial pierde 1,5 puntos por sus visitas al azar. Límite: son tres reglas; un experto podría escribir
 una mejor.
 
-<<PENDIENTE: métricas económicas de #14 para todas las políticas.>>
+**¿Y en plata?** Repetimos E1 en la VM con las métricas económicas (corrida `20261130T022529Z_pueblo_e005`;
+ahí IQL muestreada acierta 30,4 %). Totales de 2 años, con tarifa y costo de visita provisorios:
+
+| Política | Aciertos | kWh cobrados | Resultado neto |
+|---|---:|---:|---:|
+| Oráculo | 100 % | 47.055 | −26,0 M ARS |
+| Logística por valor, sin revisita | 24,3 % | **42.421** | **−32,1 M ARS** |
+| GBM por valor, sin revisita | 20,6 % | 38.870 | −33,3 M ARS |
+| IQL muestreada | **30,4 %** | 28.745 | −37,3 M ARS |
+| Criterio actual | 18,7 % | 19.392 | −39,3 M ARS |
+| Azar | 5,2 % | 8.573 | −42,7 M ARS |
+
+En plata ganan los clasificadores que ordenan por probabilidad × energía esperada y no revisitan:
+aciertan menos, pero van a casas que roban más. IQL se entrenó para acertar; la sección 5.4 muestra qué
+pasa si se lo entrena para cobrar.
 
 ### 5.2 E2: valor estimado contra retorno real
 
@@ -220,14 +234,14 @@ Entrenamos IQL con tres recompensas, cada una escalada para que tenga el mismo d
 
 | IQL muestreada entrenado con… | Aciertos | kWh cobrados | Pérdida del pueblo (kWh) | Resultado neto (2 años) |
 |---|---:|---:|---:|---:|
-| Recompensa simple | **30,5 %** | 28.745 | 215.114 | −37,3 M ARS |
+| Recompensa simple | **30,4 %** | 28.745 | 215.114 | −37,3 M ARS |
 | Cobro de la visita | 27,0 % | **34.738** | **192.234** | **−33,0 M ARS** |
 | Económica | 19,3 % | 21.328 | 216.224 | −38,6 M ARS |
 | Criterio actual | 18,7 % | 19.392 | 218.964 | −39,3 M ARS |
 
 Pagarle por kWh cobrados hace que IQL priorice a los que más roban. Acierta 3,5 puntos menos, pero
 recupera 21 % más energía (412 kWh por hallazgo contra 303), baja la pérdida del pueblo y es la mejor
-en resultado neto.
+de las tres en resultado neto. Queda cerca de los clasificadores por valor (−32,1 M), sin superarlos.
 
 La recompensa económica, que parecía la "correcta", empeora todo. En el historial tiene correlación
 0,06 con lo que pasa en la visita: la pérdida del pueblo cargada al cierre del mes depende de todas las
@@ -309,17 +323,44 @@ no solo cuánto acierta.
 
 ## 7. Qué aprendió la política
 
-<<PENDIENTE: comparar features de las casas que eligen IQL, el criterio y el clasificador (denuncia,
-antecedente, memoria, consumo relativo a la zona, balance). Hipótesis a verificar: IQL usa el consumo
-facturado y el balance, que el criterio ignora, y no vuelve a casas limpias.>>
+Volvimos a correr las políticas en los pueblos de test y anotamos las features de cada casa elegida
+(71.760 visitas; corrida `20261130T031712Z_comportamiento_20261130T022529Z_pueblo_e005`).
 
-La diferencia entre greedy (24,6 %) y muestreada (30,1 %) se explica porque al sortear se reparte el
-esfuerzo entre más casas parecidas y se encuentran más infractores distintos (47 contra 59).
+| | Criterio | IQL muestreada | Argmax de Q / DQN |
+|---|---:|---:|---:|
+| Visitas con denuncia | 95 % | 100 % | 7–8 % |
+| Visitas a casas con robo encontrado antes | 29 % | 48 % | 0 % |
+| Visitas a casas revisadas sin hallazgo | 0,2 % | **0 %** | **97 %** |
+| Factura / promedio del transformador (mediana) | 0,88 | **0,70** | 0,29–0,34 |
+| Balance del transformador (kWh) | 87 | **165** | 156–365 |
+| Aciertos en primeras visitas | 16,6 % | **36,9 %** | — |
+| Aciertos en revisitas | 22,8 % | 23,7 % | — |
+
+![Qué casas elige cada política](../../outputs/figures/p4_comportamiento.png)
+
+**Lo que aprendió IQL.** Entre las casas con denuncia, IQL va a las de factura baja frente a su
+transformador y a las de transformadores con faltante: dos señales que el criterio no usa. Vuelve a los
+reincidentes (el 97 % de sus revisitas son a casas con robo encontrado) y nunca a casas limpias. Dos
+tercios de su ventaja vienen de elegir mejor casas nuevas (+24 hallazgos por episodio) y el tercio
+restante, de volver más a reincidentes (+13). Las reglas de la sección 5.1 usaban las mismas señales con
+pesos fijados a mano y no superaban al criterio: lo que suma IQL es cómo las combina.
+
+**Los que fallan buscan lo mismo en el lugar equivocado.** El argmax de Q y DQN van a facturas todavía más
+bajas, pero de casas que ya se revisaron sin hallazgo: 9 casas distintas por episodio. Es el bucle de la
+sección 6 visto desde las casas elegidas.
+
+**Una explicación nuestra que no se sostuvo.** Atribuíamos la ventaja de la muestreada sobre la greedy
+(30,4 contra 24,0 %) a que sortear reparte el esfuerzo entre más casas. Las dos visitan casi las mismas
+casas distintas (159 y 161). La diferencia está en el acierto de las primeras visitas (36,9 contra
+28,3 %), y todavía no sabemos por qué.
 
 ## 8. Conclusiones
 
 - Con el mismo cupo de visitas, IQL aprendido solo del historial sesgado encuentra un 67 % más de
   infractores que el criterio actual, y lo sostiene con ε entre 0 y 20 % y con τ entre 0,5 y 0,9.
+  Aprendió a mirar la factura frente al transformador y el balance, que el criterio ignora.
+- Si el objetivo es la caja y no los aciertos, un clasificador que ordena por energía esperada con la
+  regla de no revisitar es tan bueno o mejor que IQL, incluso entrenado para cobrar.
 - Los métodos que eligen por el máximo de una estimación aprendida del historial (DQN, el argmax de Q y
   el clasificador top-k) caen por debajo del azar por extrapolar en una zona sin datos. La causa es el
   sesgo de selección del historial, no la red.
