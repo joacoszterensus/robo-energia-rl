@@ -51,8 +51,10 @@ Para los modelos reportamos media e IC del 95 % entre 3 semillas.
 ## Estructura
 
 ```
-parte1_pueblo.ipynb  primer notebook, compara azar, regla fija y oráculo
-parte2_balance.ipynb segundo notebook, mide el faltante mensual por transformador
+parte1_pueblo.ipynb       1 · ¿Cómo es el pueblo que simulamos y qué ve la cooperativa?
+parte2_historial.ipynb    2 · ¿Qué datos deja la forma actual de inspeccionar?
+parte3_resultados.ipynb   3 · ¿Cuánto mejora cada método?
+parte4_que_aprendio.ipynb 4 · ¿Qué aprendió IQL y por qué fallan DQN y el clasificador?
 configs/          configuraciones YAML de pueblos, métodos y experimentos
 data/             datos crudos y procesados (no se versionan)
 docs/bitacora.md  bitácora para el caso de diagnóstico del informe
@@ -98,25 +100,21 @@ python -m pytest -q
 
 ### Notebooks
 
-Desde la raíz, instalá JupyterLab en el mismo entorno y abrí la parte 1.
+Los cuatro notebooks recorren el proyecto en orden sin entrenar ni simular adentro (todo el código de gráficos vive en [`src/robo_energia/notebooks.py`](src/robo_energia/notebooks.py) y lee los CSV de `outputs/results/`):
+
+1. [`parte1_pueblo.ipynb`](parte1_pueblo.ipynb) — Consumos sintéticos vs ECD-UY, recetas de TDD2022, señales (denuncias y balance) y dinámica a 2 años.
+2. [`parte2_historial.ipynb`](parte2_historial.ipynb) — Composición de visitas del criterio actual (`e000`/`e005`/`e020`), tasas por tipo y el hueco en "memoria alta sin antecedente".
+3. [`parte3_resultados.ipynb`](parte3_resultados.ipynb) — Comparación E1 (`e005`), reglas a mano, efecto de ε (E4) y de τ/vecinos (E3), y resultado económico.
+4. [`parte4_que_aprendio.ipynb`](parte4_que_aprendio.ipynb) — Sobreestimación de Q (E2) y el bucle de revisitas del clasificador y de `argmax Q`.
+
+Para regenerar los CSV auxiliares y re-ejecutar los cuatro notebooks desde la raíz (hace falta `python -m pip install jupyterlab` en el mismo entorno):
 
 ```bash
-python -m pip install jupyterlab
-python -m jupyterlab parte1_pueblo.ipynb
+PYTHONPATH=src python scripts/preparar_notebooks.py
+for nb in parte1_pueblo.ipynb parte2_historial.ipynb parte3_resultados.ipynb parte4_que_aprendio.ipynb; do
+  PYTHONPATH=src python -m nbconvert --to notebook --execute --inplace --ExecutePreprocessor.kernel_name=python3 "$nb"
+done
 ```
-
-[Parte 1 — El pueblo sintético](parte1_pueblo.ipynb) compara tres formas de
-elegir a quién visitar. El azar elige una casa disponible al azar. La regla fija
-prioriza denuncias, antecedentes de inspección y aciertos previos en la zona.
-El oráculo conoce de antemano qué casas roban. Cada política dispone de 156
-visitas por pueblo. La tabla muestra el porcentaje de visitas con hallazgo y
-cuántos domicilios distintos se descubrieron. [Resultados por semilla](outputs/results/pueblo_v0.csv).
-
-[Parte 2 — Balance mensual](parte2_balance.ipynb) activa el robo sin medidor
-y compara zonas con y sin infractores. Podés correrla directamente desde la
-raíz con la misma instalación. Regenera las cifras y el gráfico a partir de
-[su configuración](configs/balance_transformador.yaml).
-[Distribución del balance por zona](outputs/figures/balance_transformador.png).
 
 ## Datos reales: ECD-UY
 

@@ -526,7 +526,7 @@ un método propio): el historial e005 regenerado coincide byte a byte con el ant
 
 **Evidencia.** Corridas `runs/20261129T235050Z_reglas_e000`, `runs/20261129T235057Z_reglas_e005` y
 `runs/20261129T235104Z_reglas_e020` (commit `efcb17b`, árbol limpio). 10 pueblos de test, 2 años,
-semillas de sorteo 7, 8 y 9; media ± IC 95 % entre semillas. Las reglas no dependen del historial
+semillas de sorteo 7, 8 y 9; media ± desvío entre semillas (como en E1). Las reglas no dependen del historial
 (salvo B), así que dan casi lo mismo en los tres; acá va e005.
 [e000](../outputs/results/reglas_e000.csv) · [e005](../outputs/results/reglas_e005.csv) ·
 [e020](../outputs/results/reglas_e020.csv).
@@ -534,11 +534,11 @@ semillas de sorteo 7, 8 y 9; media ± IC 95 % entre semillas. Las reglas no depe
 | Política (e005) | Aciertos cada 100 visitas | Infractores distintos | Resultado neto (M ARS) | Tramos encontrados (%) |
 |---|---:|---:|---:|---:|
 | criterio del historial (ε = 5 %) | 18,65 | 35,1 | −39,30 | 37,3 |
-| `criterio_e0` | **20,20 ± 1,82** | 39,2 | −38,68 | 39,1 |
-| `regla_reincidentes` | 17,23 ± 1,66 | 31,5 | −39,66 | 35,3 |
-| `regla_factura` | 16,58 ± 0,30 | 29,3 | −44,22 | 34,2 |
-| `regla_balance` | 19,38 ± 0,80 | 35,9 | −43,49 | 36,9 |
-| Logística sin revisita (#9) | 27,15 | 61,8 | −40,31 | — |
+| `criterio_e0` | **20,20 ± 0,60** | 39,2 | −38,68 | 39,1 |
+| `regla_reincidentes` | 17,23 ± 0,55 | 31,5 | −39,66 | 35,3 |
+| `regla_factura` | 16,58 ± 0,10 | 29,3 | −44,22 | 34,2 |
+| `regla_balance` | 19,38 ± 0,26 | 35,9 | −43,49 | 36,9 |
+| Logística sin revisita (#9) | 27,15 ± 0,00 | 61,8 | −40,31 | — |
 | IQL muestreada (E1) | 30,1 ± 0,4 | 58,6 | — | — |
 
 **Lección.** Con estas reglas no alcanza. Ninguna supera al criterio sin exploración:
@@ -547,7 +547,7 @@ semillas de sorteo 7, 8 y 9; media ± IC 95 % entre semillas. Las reglas no depe
 - El balance lo recupera a 19,4 %.
 
 Con las mismas features, la logística con pesos aprendidos del historial y la regla sin revisita
-llega a 27,2 %, e IQL a 30,1 %. Lo que aprendió IQL no es "factura baja" sola, sino una combinación
+llega a 27,1 %, e IQL a 30,1 %. Lo que aprendió IQL no es "factura baja" sola, sino una combinación
 que no sale sumando términos con pesos razonables.
 
 Hipótesis, sin probar: la factura baja frente al transformador la tienen sobre todo los hogares que
@@ -708,3 +708,13 @@ vecinos, y cae en él con e005; la logística cae siempre (91–98 % de las visi
 Que caiga o no depende de detalles del historial que no se ven en el AUC.
 
 Se implementó con asistencia de Codex (GPT-6.2 Sol)
+
+### 2026-11-30 — Notebooks de recorrido (Martin)
+
+Se reemplazaron `parte1_pueblo.ipynb` y `parte2_balance.ipynb` por cuatro notebooks livianos (`parte1_pueblo.ipynb`, `parte2_historial.ipynb`, `parte3_resultados.ipynb`, `parte4_que_aprendio.ipynb`) que solo leen CSV de `outputs/results/` mediante `src/robo_energia/notebooks.py`:
+- Parte 1: consumo sintético vs ECD-UY, recetas de TDD2022 a escala mensual, denuncias y balance por transformador, y dinámica a 2 años.
+- Parte 2: qué visita el criterio en `e000`/`e005`/`e020`, aciertos por tipo, casas nunca visitadas (~90 %) y el hueco de "memoria alta sin antecedente" (3 de 15.600 visitas en `e005`).
+- Parte 3: comparación E1, reglas a mano vs IQL, E4 (ε), E3 (τ y vecinos) y resultado económico; además quedan listas y testeadas `recompensas()` (E6) y `robustez()` (E5/E7).
+- Parte 4: sobreestimación de Q (E2), el bucle de revisitas en el clasificador y `comportamiento()` (lista y testeada para cuando corra #21 completo).
+
+Los insumos derivados de simulaciones e historiales se precalcularon con `scripts/preparar_notebooks.py` (`runs/20261130T001957Z_preparar_notebooks`). Se implementó con asistencia de Gemini 4 Hydrogen (agy).
