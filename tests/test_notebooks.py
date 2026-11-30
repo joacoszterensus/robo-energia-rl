@@ -338,3 +338,20 @@ def test_falta_csv_lanza_file_not_found(tmp_path):
         notebooks.consumo_mensual(resultados=tmp_path, figuras=tmp_path)
     with pytest.raises(FileNotFoundError):
         notebooks.comportamiento(resultados=tmp_path, figuras=tmp_path)
+
+
+def test_neto_por_semana_resta_el_criterio(tmp_path):
+    res, fig = tmp_path / "results", tmp_path / "figures"
+    filas = []
+    for pol, pendiente in (("criterio", -1.0e6), ("iql_muestreada", -0.9e6), ("oraculo", -0.5e6), ("azar", -1.2e6)):
+        for semana in range(1, 105):
+            filas.append({"politica": pol, "semana": semana, "neto_acumulado_ars_media": pendiente * semana,
+                          "neto_acumulado_ars_desvio_semillas": 0.0, "n_semillas": 1})
+    _escribir(res / "neto_semanal_demo.csv", pd.DataFrame(filas))
+    ruta, df = notebooks.neto_por_semana(corrida="demo", resultados=res, figuras=fig)
+    assert ruta.is_file()
+    assert list(df.index) == [13, 26, 52, 78, 104]
+    assert df.loc[104, "iql_muestreada"] == pytest.approx(10.4)
+    assert df.loc[104, "azar"] == pytest.approx(-20.8)
+    with pytest.raises(FileNotFoundError):
+        notebooks.neto_por_semana(resultados=tmp_path / "vacio", figuras=fig)

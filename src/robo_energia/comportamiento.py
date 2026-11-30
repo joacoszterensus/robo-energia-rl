@@ -77,7 +77,11 @@ def evaluar_comportamiento(
     politicas: Mapping[str, FabricaPolitica],
     semilla_modelo: int | None = None,
 ) -> list[dict]:
-    """Corre un episodio por política y pueblo, y devuelve una fila por visita."""
+    """Corre un episodio por política y pueblo, y devuelve una fila por visita.
+
+    Además de las features, cada fila guarda la semana, el hallazgo, la recompensa económica y el cobro
+    de esa visita, para poder acumular el resultado neto semana a semana.
+    """
     pueblo = crear_pueblo()
     filas = []
     for nombre, fabrica in politicas.items():
@@ -89,7 +93,31 @@ def evaluar_comportamiento(
             while not terminado:
                 casa = politica.elegir(obs)
                 obs, _, _, terminado, info = pueblo.step(casa)
-                politica.visitas[-1]["hallazgo"] = bool(info["hallazgo"])
+                visita = politica.visitas[-1]
+                visita["hallazgo"] = bool(info["hallazgo"])
+                visita["semana"] = int(info["semana"])
+                # Sin balance el pueblo no calcula la recompensa económica: quedan en NaN.
+                visita["r_economica"] = float(info.get("r_economica", np.nan))
+                visita["cobro_kwh"] = float(info.get("cobro_kwh", np.nan))
             etiqueta = {"politica": nombre, "semilla_modelo": semilla_modelo, "semilla_pueblo": semilla}
             filas.extend({**etiqueta, **visita} for visita in politica.visitas)
     return filas
+
+
+def neto_semanal(visitas) -> "pd.DataFrame":
+    """Resultado neto acumulado por semana: media entre pueblos de cada semilla y después entre semillas.
+
+    `visitas` es la tabla que devuelve `evaluar_comportamiento` (como DataFrame).
+    """
+    import pandas as pd
+
+    datos = visitas.copy()
+    datos["semilla_modelo"] = datos["semilla_modelo"].astype("Int64").fillna(-1)
+    claves = ["politica", "semilla_modelo", "semilla_pueblo"]
+    por_semana = datos.groupby(claves + ["semana"], sort=False)["r_economica"].sum().reset_index()
+    por_semana["neto_acumulado"] = por_semana.groupby(claves, sort=False)["r_economica"].cumsum()
+    por_semilla = por_semana.groupby(["politica", "semilla_modelo", "semana"], sort=False)["neto_acumulado"].mean()
+    resumen = por_semilla.groupby(["politica", "semana"], sort=False).agg(["mean", "std", "count"]).reset_index()
+    resumen.columns = ["politica", "semana", "neto_acumulado_ars_media", "neto_acumulado_ars_desvio_semillas", "n_semillas"]
+    resumen["neto_acumulado_ars_desvio_semillas"] = resumen["neto_acumulado_ars_desvio_semillas"].fillna(0.0)
+    return resumen

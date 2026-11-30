@@ -1,7 +1,9 @@
 import numpy as np
 import pytest
 
-from robo_energia.comportamiento import PoliticaConRegistro, evaluar_comportamiento
+import pandas as pd
+
+from robo_energia.comportamiento import PoliticaConRegistro, evaluar_comportamiento, neto_semanal
 from robo_energia.evaluacion import correr_episodio, pueblos_de_test, referencias
 from robo_energia.interfaces import Observacion
 
@@ -89,3 +91,22 @@ def test_derivadas_usan_casas_disponibles_y_mediciones_definidas():
     assert fila["poblacion_balance"] == 6
     assert fila["cambio_consumo_propio"] == 1
     assert fila["poblacion_cambio_consumo_propio"] == 3
+
+
+def test_neto_semanal_acumula_la_recompensa_economica_del_episodio(mundo):
+    crear, semillas = pueblos_de_test(mundo)
+    fabrica = referencias(mundo)["criterio"]
+    filas = pd.DataFrame(evaluar_comportamiento(crear, semillas, {"criterio": fabrica}))
+    config = crear().configuracion
+    semanas = config.visitas_por_episodio // config.visitas_por_semana
+    assert sorted(filas["semana"].unique()) == list(range(1, semanas + 1))
+
+    resumen = neto_semanal(filas)
+    assert len(resumen) == semanas
+    totales = []
+    for semilla in semillas:
+        metricas, _ = correr_episodio(crear(), semilla, fabrica)
+        totales.append(metricas["recompensa_economica_total"])
+    assert np.isfinite(totales).all()
+    ultimo = resumen.loc[resumen["semana"] == semanas, "neto_acumulado_ars_media"].item()
+    assert ultimo == pytest.approx(np.mean(totales))

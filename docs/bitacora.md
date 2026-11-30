@@ -1096,3 +1096,29 @@ estaba en `outputs/results/resultados_pueblo.csv` (corridas de E1–E4 del 25/11
 encuentra más casos, pero no de los que más roban. La logística por valor sí gana en plata, pero depende
 de que el historial explore, igual que en aciertos. Con ε = 0, IQL queda 0,6 M debajo del criterio, dentro
 de su desvío entre semillas, así que no lo leemos como una diferencia.
+
+### 2026-11-30 — Resultado neto semana a semana (#16)  (Martin)
+
+#16 pedía el resultado neto acumulado por semana, y las corridas solo guardaban el total del episodio.
+`evaluar_comportamiento` ahora registra, por visita, la semana, la recompensa económica y el cobro.
+`scripts/analizar_comportamiento.py` escribe además `neto_semanal.csv`: suma por semana, acumula, promedia
+los pueblos de cada semilla y después las semillas. También evalúa la logística por valor sin revisita,
+que es la mejor en plata en E1.
+
+**Corrida.** En la Mac, sobre los modelos de `runs/20261130T022529Z_pueblo_e005` y
+`runs/20261130T030814Z_clasificador_e005`: `runs/20261130T042448Z_comportamiento_20261130T022529Z_pueblo_e005` (commit `db6ed8c`, árbol limpio).
+- **Control 1:** el resumen de comportamiento coincide con el de la VM del 30/11 (diferencia máxima 0,03,
+  una casa en 30 episodios), así que la tabla de esa entrada sigue valiendo.
+- **Control 2:** el neto acumulado de la semana 104 coincide con el total de E1 de cada política
+  (criterio −39,30 M, IQL muestreada −37,32 M, logística por valor −32,12 M).
+
+| Diferencia acumulada contra el criterio (M ARS) | Semana 13 | Semana 52 | Semana 104 |
+|---|---:|---:|---:|
+| Oráculo | +1,9 | +7,3 | +13,3 |
+| Logística por valor, sin revisita | +1,2 | +4,5 | **+7,2** |
+| IQL muestreada | +0,3 | +1,2 | +2,0 |
+| BC muestreada | +0,0 | −0,0 | +0,5 |
+| Azar | −0,4 | −2,1 | −3,4 |
+
+**Lectura.** Las ventajas crecen parejo: no se ve un efecto de largo plazo (vecinos, reincidencia) que
+haga despegar a IQL en el segundo año. Figura `outputs/figures/p3_neto_semanal.png`, también en el notebook 3.
