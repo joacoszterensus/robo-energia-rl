@@ -154,6 +154,26 @@ python scripts/entrenar_pueblo.py --config configs/pueblo_e005.yaml
 python scripts/entrenar_pueblo.py --pasos 1000 --semillas 0 --sin-copia   # prueba corta
 ```
 
+### Clasificador supervisado con top-k (#9)
+
+```bash
+python scripts/generar_historial.py --config configs/historial.yaml
+python scripts/entrenar_clasificador.py --config configs/clasificador_e005.yaml
+```
+
+Si ya tenés un historial sin `cobro_kwh`, regeneralo con `--sobrescribir`. La
+logística y el gradient boosting aprenden de las visitas registradas. Cada uno
+ordena las casas por probabilidad de hallazgo (`prob`) o por kWh esperados de
+cobro (`valor`). El resumen de los pueblos de test queda en
+[`outputs/results/clasificador_e005.csv`](outputs/results/clasificador_e005.csv).
+La corrida guarda también `clasificacion.csv` con AUC y log-loss sobre las visitas
+del historial y la precisión semanal top-3 en el simulador, para validación y test.
+Usá `--historial data/processed/historial/e020` para cambiar de variante, o
+`--semillas 0 --pueblos-test 1 --sin-copia` para una prueba corta. Cada modelo
+se evalúa también `_sin_revisita`, que no vuelve a casas inspeccionadas sin
+hallazgo en las últimas 26 semanas. En e005, la logística acierta 1,2 % sola y
+27,2 % con esa regla (criterio 18,7, IQL muestreada 30,1).
+
 ## Contrato y registro de corridas
 
 El ambiente devuelve una observación con una fila por casa, una máscara de casas
