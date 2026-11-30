@@ -33,8 +33,9 @@ contra otras políticas en un simulador propio.
 
 **Experimentos:** E1 todos los métodos con ε = 5 %. E2 valor estimado vs real (DQN vs IQL).
 E3 τ = 0,5/0,7/0,9 × con/sin efecto vecinos. E4 ε = 0/5/20 % para IQL e imitación.
-Métricas: resultado neto por año, robos cada 100 visitas, semanas hasta encontrar, energía no
-recuperada. 3 semillas.
+Medimos el resultado neto y el saldo de las inspecciones por año, los robos cada 100 visitas,
+la demora y el porcentaje de tramos encontrados, y la energía no recuperada por año.
+Para los modelos reportamos media e IC del 95 % entre 3 semillas.
 
 ## Fechas
 

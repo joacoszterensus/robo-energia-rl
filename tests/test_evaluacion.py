@@ -1,4 +1,5 @@
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -9,11 +10,12 @@ from robo_energia.evaluacion import (
     referencias, resumir,
 )
 from robo_energia.historial import DatasetHistorial, cargar_pueblo
+from robo_energia.juguete import PuebloJuguete
 from robo_energia.metodos.comun import entrenar
 from robo_energia.metodos.fabrica import crear_metodo
 from robo_energia.normalizacion import DatasetNormalizado, Normalizador, TIPOS_PUEBLO
 from robo_energia.interfaces import Observacion
-from robo_energia.pueblo import PoliticaAzar
+from robo_energia.pueblo import PoliticaAzar, Pueblo
 
 
 @pytest.fixture
@@ -164,3 +166,115 @@ def test_fraccion_de_visitas_memoria_sin_antecedente(mundo):
         esperado += es_visita_de_memoria_sin_antecedente(obs, casa, paralelo.nombres_features)
         obs, _, _, done, _ = paralelo.step(casa)
     assert metricas["frac_visitas_memoria_sin_antecedente"] == pytest.approx(esperado / 72)
+
+
+def test_metricas_economicas_y_tramos_a_mano():
+    visitas = [
+        # semana, casa visitada, casas que robaban al abrir la semana
+        (1, 3, [1, 0, 0, 0]),
+        (2, 3, [1, 0, 1, 0]),
+        (3, 0, [1, 1, 1, 0]),
+        (3, 3, [1, 1, 1, 0]),
+        (4, 0, [1, 1, 1, 0]),
+        (5, 1, [0, 1, 1, 0]),
+        (6, 0, [1, 1, 1, 0]),
+    ]
+    obs = Observacion(np.zeros((4, 0), np.float32), np.ones(4, bool), 1)
+
+    class PuebloFalso:
+        nombres_features = ()
+        configuracion = SimpleNamespace(tarifa_kwh=10.0, costo_visita=3.0)
+
+        def reset(self, seed):
+            self.paso = 0
+            return obs
+
+        def step(self, casa):
+            semana, esperada, verdad = visitas[self.paso]
+            assert casa == esperada
+            hallazgo = bool(verdad[casa])
+            cierres = {1: {1: [2, 3], 2: [-1, 4]}, 6: {3: [3, 1]}}
+            cobros = {2: 2, 5: 8, 6: 4}
+            r_simple = 1.0 if hallazgo else -0.1
+            info = {
+                "semana": semana, "verdad": np.array(verdad, dtype=bool),
+                "hallazgo": hallazgo, "casa": casa, "r_simple": r_simple,
+                "cobro_kwh": cobros.get(self.paso, 0),
+                "balances_cerrados_kwh": cierres.get(self.paso, {}),
+            }
+            self.paso += 1
+            return obs, r_simple, 1.0, self.paso == len(visitas), info
+
+    acciones = iter(casa for _, casa, _ in visitas)
+    metricas, _ = correr_episodio(PuebloFalso(), 0, lambda p, s: SimpleNamespace(elegir=lambda o: next(acciones)))
+    assert metricas["hallazgos"] == 4  # uno repite el tramo inicial
+    assert metricas["semanas_hasta_encontrar"] == pytest.approx((2 + 2 + 0) / 3)
+    assert metricas["semanas_hasta_encontrar_nuevos"] == 1  # la casa 0 vuelve a robar en la semana 6
+    assert metricas["pct_tramos_encontrados"] == 75  # la casa 2 queda sin encontrar
+    assert metricas["cobro_kwh_total"] == 14
+    assert metricas["perdida_kwh_total"] == 12
+    assert metricas["energia_no_recuperada_kwh"] == -2
+    assert metricas["ingreso_cobro_ars"] == 140
+    assert metricas["costo_visitas_ars"] == 21
+    assert metricas["resultado_inspecciones_ars"] == 119
+
+
+def test_metricas_con_y_sin_diagnosticos_del_pueblo(mundo):
+    _, manifiesto = mundo
+    crear, semillas = pueblos_de_test(manifiesto)
+    refs = referencias(manifiesto)
+    pueblo = crear()
+    for semilla in semillas:
+        azar, pasos = correr_episodio(pueblo, semilla, refs["azar"])
+        pueblo.reset(semilla)
+        balances = {}
+        for paso in pasos:
+            _, _, _, _, info = pueblo.step(paso["accion"])
+            balances.update(info["balances_cerrados_kwh"])
+        assert set(balances) == set(range(1, 25))
+        assert azar["perdida_kwh_total"] == pytest.approx(np.sum(list(balances.values())))
+        assert azar["recompensa_economica_total"] == pytest.approx(
+            azar["resultado_inspecciones_ars"] - pueblo.configuracion.tarifa_kwh * azar["perdida_kwh_total"]
+        )
+        oraculo, _ = correr_episodio(pueblo, semilla, refs["oraculo"])
+        # Acá el freno dura más que el episodio, así que cada hallazgo es de un tramo distinto.
+        assert oraculo["hallazgos"] > azar["hallazgos"]
+        assert oraculo["pct_tramos_encontrados"] > azar["pct_tramos_encontrados"]
+
+
+def test_metricas_con_diagnosticos_ausentes():
+    def azar(pueblo, semilla):
+        return PoliticaAzar(np.random.default_rng(semilla))
+
+    juguete = PuebloJuguete(semanas=1)
+    v0 = Pueblo(n_transformadores=1, casas_por_transformador=10, prevalencia=0.2, semanas_por_anio=1)
+    metricas_juguete, _ = correr_episodio(juguete, 0, azar)
+    metricas_v0, _ = correr_episodio(v0, 0, azar)
+    for clave in ("cobro_kwh_total", "perdida_kwh_total", "energia_no_recuperada_kwh",
+                  "ingreso_cobro_ars", "resultado_inspecciones_ars"):
+        assert math.isnan(metricas_juguete[clave]) and math.isnan(metricas_v0[clave])
+    for clave in ("costo_visitas_ars", "semanas_hasta_encontrar", "semanas_hasta_encontrar_nuevos",
+                  "pct_tramos_encontrados"):
+        assert math.isnan(metricas_juguete[clave])
+    assert metricas_v0["costo_visitas_ars"] == v0.configuracion.costo_visita * metricas_v0["visitas"]
+    assert math.isfinite(metricas_v0["pct_tramos_encontrados"])
+    assert math.isnan(metricas_v0["semanas_hasta_encontrar_nuevos"])
+
+
+def test_resumir_ic95_de_student_y_demoras_indefinidas():
+    filas = [
+        dict(politica="bc", semilla_modelo=semilla, semilla_pueblo=pueblo,
+             aciertos_pct=2 * semilla, semanas_hasta_encontrar=demora)
+        for semilla, demoras in enumerate(((1, 3), (np.nan, 4), (5, 7)))
+        for pueblo, demora in enumerate(demoras)
+    ]
+    filas.append(dict(politica="ref", semilla_pueblo=0, aciertos_pct=10, semanas_hasta_encontrar=5))
+    modelo, referencia = resumir(filas)
+    margen = 4.3026527297 * 2 / math.sqrt(3)  # t(0,975; 2) × s / √n
+    assert modelo["aciertos_pct_ic95"] == pytest.approx(margen)
+    assert modelo["aciertos_pct_desvio_semillas"] == pytest.approx(math.sqrt(8 / 3))
+    assert modelo["semanas_hasta_encontrar_media"] == 4  # medias por semilla: 2, 4 y 6
+    assert modelo["semanas_hasta_encontrar_ic95"] == pytest.approx(margen)
+    assert math.isnan(modelo["semanas_hasta_encontrar_nuevos_media"])
+    assert math.isnan(referencia["aciertos_pct_ic95"])
+    assert math.isnan(referencia["semanas_hasta_encontrar_ic95"])
