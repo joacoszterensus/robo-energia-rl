@@ -4,7 +4,7 @@
 Martin Bianchi, Joaquin Szterensus, Matias Lein — Código: github.com/joacoszterensus/robo-energia-rl
 
 > **BORRADOR.** Lo armamos con los números de las corridas registradas en `runs/` y en la bitácora.
-> Los `<<PENDIENTE>>` se completan cuando terminen E5–E7. Reescribirlo con nuestras palabras antes de entregar.
+> Los `<<PENDIENTE>>` se completan con la corrida final de E1 y el análisis de comportamiento. Reescribirlo con nuestras palabras antes de entregar.
 
 ## 1. Objetivos
 
@@ -254,13 +254,27 @@ consumo. IQL, en cambio, sube:
 | IQL muestreada | 30,1 | 36,0 | **37,1** |
 | Argmax de Q de IQL | 1,3 | 5,5 | 25,5 ± 6,6 |
 
-La ventaja de IQL no era un artefacto del robo fijo: con robos más variados crece, y encuentra el doble
-de ladrones distintos que el criterio (72 contra 35). Nuestra hipótesis, sin probar, es que con las
-recetas la factura de un ladrón cae más y de formas más visibles frente a la del transformador. La
-feature de cambio de consumo propio suma poco a la política, pero saca bastante al argmax de Q del
-bucle (5,5 → 25,5 %, con mucha variación entre semillas).
+Con consumos sintéticos, la ventaja de IQL crece con robos más variados: encuentra el doble de
+ladrones distintos que el criterio (72 contra 35). La feature de cambio de consumo propio suma poco a la
+política, pero saca bastante al argmax de Q del bucle (5,5 → 25,5 %, con mucha variación entre semillas).
 
-<<PENDIENTE: E7 (consumos reales de ECD-UY).>>
+**E7: consumos reales.** Reemplazamos los consumos sintéticos por series mensuales de 10.000 hogares
+uruguayos de ECD-UY. Los pueblos de entrenamiento y los de test usan hogares distintos (6.000 y 4.000).
+El historial tiene las mismas visitas y los mismos hallazgos; cambia lo que ve la política.
+
+| Aciertos cada 100 visitas | Sintético, robo fijo | Sintético, recetas | Real, robo fijo | Real, recetas |
+|---|---:|---:|---:|---:|
+| Criterio | 18,7 | 18,7 | 18,7 | 18,7 |
+| BC muestreada | 18,9 | 18,5 | 19,4 | 18,5 |
+| IQL muestreada | 30,1 | 37,1 | **28,9** | 29,6 |
+| Argmax de Q de IQL | 1,3 | 25,5 | 6,7 | 2,9 |
+
+Con consumos reales, IQL sigue 10 puntos arriba del criterio: 56 ladrones distintos contra 35, y
++6,9 M ARS en 2 años. **Lo que no se sostiene es la mejora de las recetas.** En una casa honesta real,
+la factura cae por debajo de 0,65 × su media en el 14 % de los meses (vacaciones, casa vacía, meses en
+0); en el consumo sintético, en el 1,5 %. Con consumos reales, que la factura baje deja de ser una señal
+limpia de robo. Es una explicación consistente con esos números; no la probamos aparte. Leemos E5 como
+una cota optimista y E7 como el número más parecido a un pueblo real.
 
 ## 6. Caso de diagnóstico: el argmax de Q elige peor que el azar
 
@@ -310,8 +324,9 @@ esfuerzo entre más casas parecidas y se encuentran más infractores distintos (
   el clasificador top-k) caen por debajo del azar por extrapolar en una zona sin datos. La causa es el
   sesgo de selección del historial, no la red.
 - La recompensa tiene que medir lo que la acción controla: pagar por kWh cobrados mejora la caja; cargar la pérdida del pueblo la empeora.
-- Con robos más variados (recetas de TDD2022), la ventaja de IQL sobre el criterio crece de +11 a +18 puntos.
-- <<PENDIENTE: consumos reales.>>
+- Con consumos reales de hogares uruguayos, IQL sigue 10 puntos arriba del criterio (28,9 contra
+  18,7 %). La mejora extra que daban las recetas de robo con consumos sintéticos (hasta 37 %) desaparece:
+  el consumo real cae por sí solo mucho más seguido y una factura baja dice menos.
 - **Límites.** Todo es simulado; los parámetros sin dato (reincidencia, efecto vecinos, tarifa y costo)
   pueden cambiar el ranking económico. Un paso siguiente sería probarlo con el historial real de una
   cooperativa, comparando contra lo que ya encontraron con el mismo número de visitas.
