@@ -451,6 +451,58 @@ BC muestreada imita al criterio (19,0 vs 18,7) y IQL ya lo supera con 1.000 paso
 
 El plan y la revisión los hizo Claude Opus 5.5 y la implementación, Claude Sonnet 5.5, con Claude Code.
 
+### 2026-11-29 — Métricas económicas y de demora (#14)  (Martin)
+
+**Cuentas del episodio.** `cobro_kwh_total` suma el cobro retroactivo y `perdida_kwh_total` suma
+los balances de todos los meses cerrados y todos los transformadores. El balance mide la energía
+entregada y no facturada, con el ajuste por pérdida técnica y el ruido de medición. `energia_no_recuperada_kwh`
+es pérdida menos cobro. Es un saldo contable que puede incluso quedar negativo porque el cobro
+incluye meses previos al episodio y recupera solo una fracción del robo. El resultado de las
+inspecciones es `tarifa·cobro_kwh_total − costo_visita·visitas`. El resultado neto es la recompensa
+económica total e incluye además `−tarifa·perdida_kwh_total`.
+
+**Demora.** Un tramo son las semanas consecutivas en que una casa figura robando al abrir la semana.
+Tomamos el primer hallazgo de cada tramo y restamos la semana de comienzo a la del hallazgo. Para
+los tramos ya activos en la semana 1, la demora observada arranca ahí. Esos tramos están censurados
+a izquierda, así que también damos la media de los tramos nuevos encontrados. El porcentaje usa
+todos los tramos que existieron como denominador, incluidos los que quedaron sin encontrar.
+La verdad de `info` solo se usa en el evaluador para estas cuentas.
+
+**Resumen.** Para cada métrica nueva promediamos los pueblos con valor definido dentro de cada
+semilla del modelo y después promediamos las semillas con el mismo peso. `<m>_ic95` guarda el
+margen a sumar y restar a la media, `t(0,975; n−1)·s/√n`, con desvío muestral `s` (Bessel).
+Con menos de dos semillas válidas el margen queda en `NaN`. Las columnas de desvío conservan
+el desvío poblacional que ya usaban.
+
+**Referencias.** `python scripts/evaluar_referencias.py` en
+los 10 pueblos de test de `e005` (semillas 900000 a 900009). Corrida
+`runs/20261129T183321Z_referencias_e005`, commit `a662693`, árbol limpio ([resumen](../outputs/results/referencias_e005.csv)). El azar usa la semilla
+20261124 y el criterio la 7, combinadas con la de cada pueblo. El criterio reprodujo los aciertos
+del historial pueblo por pueblo. Se evaluaron dos años corridos y 312 visitas por pueblo. Los CSV
+guardan totales por episodio y la tabla divide por dos las magnitudes en ARS y kWh. Las referencias
+tienen una sola evaluación por pueblo y el IC entre semillas del modelo queda en `NaN`.
+
+| Métrica | Azar | Criterio | Oráculo |
+|---|---:|---:|---:|
+| Aciertos cada 100 visitas | 5,19 | 18,65 | 100,00 |
+| Resultado neto (ARS/año) | -21.356.994 | -19.647.887 | -12.995.952 |
+| Cobro (kWh/año) | 4.287 | 9.696 | 23.527 |
+| Pérdida (kWh/año) | 115.467 | 109.482 | 78.967 |
+| Energía no recuperada (kWh/año) | 111.180 | 99.786 | 55.440 |
+| Ingreso por cobro (ARS/año) | 642.995 | 1.454.385 | 3.529.099 |
+| Costo de visitas (ARS/año) | 4.680.000 | 4.680.000 | 4.680.000 |
+| Resultado de inspecciones (ARS/año) | -4.037.005 | -3.225.615 | -1.150.901 |
+| Semanas hasta encontrar | 47,62 | 21,72 | 6,93 |
+| Semanas hasta encontrar, tramos nuevos | 27,87 | 7,12 | 2,22 |
+| Tramos encontrados (%) | 14,26 | 37,29 | 83,08 |
+
+**Lectura.** En estas referencias, al subir los aciertos también subió el ingreso por cobro y cayó
+la pérdida medida del pueblo. El ingreso por cobro quedó por debajo del costo de visitas incluso
+para el oráculo. La demora se lee junto con la cobertura de tramos: el azar detectó el 14,26 % y
+su media de 47,62 semanas corresponde a ese grupo.
+
+Se implementó con asistencia de Codex (GPT-6.2 Sol) y la revisión la hizo Claude Code (Claude Opus 5.5).
+
 ### 2026-11-29 — Clasificador + top-k (#9)  (Martin)
 
 **Diseño.** Cada fila del dataset supervisado contiene las 9 features crudas de
