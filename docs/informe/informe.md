@@ -198,7 +198,8 @@ ahí IQL muestreada acierta 30,4 %). Totales de 2 años, con tarifa y costo de v
 | Azar | 5,2 % | 8.573 | −42,7 M ARS |
 
 En plata ganan los clasificadores que ordenan por probabilidad × energía esperada y no revisitan:
-aciertan menos, pero van a casas que roban más. IQL se entrenó para acertar; la sección 5.4 muestra qué
+aciertan menos, pero van a casas que roban más. La ventaja se acumula parejo los 2 años: semana a semana, la logística por valor
+le saca al criterio +7,2 M al final, IQL +2,0 M y el oráculo +13,3 M; no hay un despegue tardío. IQL se entrenó para acertar; la sección 5.4 muestra qué
 pasa si se lo entrena para cobrar.
 
 ### 5.2 E2: valor estimado contra retorno real
