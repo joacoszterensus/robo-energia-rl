@@ -1025,6 +1025,59 @@ def e3_tau_vecinos(
     return ruta, tabla
 
 
+def neto_por_semana(
+    corrida: str | None = None,
+    resultados: Path = RUTA_RESULTADOS,
+    figuras: Path = RUTA_FIGURAS,
+) -> tuple[Path, pd.DataFrame]:
+    """#16: resultado neto acumulado semana a semana, como diferencia contra el criterio actual."""
+    if corrida is not None:
+        ruta_csv = resultados / f"neto_semanal_{corrida}.csv"
+    else:
+        candidatos = sorted(resultados.glob("neto_semanal_*.csv"))
+        if not candidatos:
+            raise FileNotFoundError(f"No hay archivos neto_semanal_*.csv en {resultados}")
+        ruta_csv = candidatos[-1]
+    datos = _leer_csv(ruta_csv)
+    base = datos[datos["politica"] == "criterio"].set_index("semana")["neto_acumulado_ars_media"]
+    pols = ["oraculo", "clf_logistica_valor_sin_revisita", "iql_muestreada", "bc_muestreada", "azar"]
+    datos = datos[datos["politica"].isin(pols)].copy()
+    datos["dif_m_ars"] = (datos["neto_acumulado_ars_media"] - datos["semana"].map(base)) / 1e6
+
+    fig, ax = plt.subplots(figsize=(10.0, 4.6), layout="constrained")
+    ultima = int(datos["semana"].max())
+    for pol in pols:
+        g = datos[datos["politica"] == pol].sort_values("semana")
+        if g.empty:
+            continue
+        color = COLORES_FAMILIA[_familia(pol)]
+        ax.plot(g["semana"], g["dif_m_ars"], color=color, linewidth=2.0, label=_etiqueta(pol))
+        final = float(g["dif_m_ars"].iloc[-1])
+        ax.annotate(f"{_etiqueta(pol)}: {'+' if final > 0 else ''}{_fmt_es(final, 1)} M", (ultima, final),
+                    xytext=(6, 0), textcoords="offset points", va="center", fontsize=8.5, color=TEXTO_OSCURO)
+    finales = datos[datos["semana"] == ultima].set_index("politica")["dif_m_ars"]
+    titulo = "La ventaja en plata sobre el criterio se acumula parejo los 2 años"
+    if {"clf_logistica_valor_sin_revisita", "iql_muestreada"} <= set(finales.index):
+        titulo += (f": {_fmt_es(finales['clf_logistica_valor_sin_revisita'], 1)} M la logística por valor, "
+                   f"{_fmt_es(finales['iql_muestreada'], 1)} M IQL")
+    ax.axhline(0, color=COLORES_FAMILIA["criterio"], linewidth=1.4, linestyle="--")
+    ax.annotate("Criterio actual (referencia)", (ultima * 0.42, 0), xytext=(0, -12), textcoords="offset points",
+                fontsize=8.5, color=TEXTO_OSCURO, ha="center")
+    ax.set(
+        title=titulo,
+        xlabel="Semana del episodio",
+        ylabel="Resultado neto acumulado\nmenos el del criterio (M ARS)",
+        xlim=(0, ultima * 1.32),
+    )
+    ax.set_xticks([0, 26, 52, 78, ultima], ["0", "26", "52 (1 año)", "78", f"{ultima} (2 años)"])
+    ax.title.set_fontsize(10.5)
+    _estilo_eje(ax, "y")
+    ruta = _guardar(fig, figuras / "p3_neto_semanal.png")
+    tabla = datos.pivot_table(index="semana", columns="politica", values="dif_m_ars", sort=False)
+    semanas = [s for s in (13, 26, 52, 78, ultima) if s in tabla.index]
+    return ruta, tabla.loc[semanas, [p for p in pols if p in tabla.columns]].round(2)
+
+
 def resultado_economico(
     resultados: Path = RUTA_RESULTADOS, figuras: Path = RUTA_FIGURAS
 ) -> tuple[Path, pd.DataFrame]:
