@@ -204,6 +204,20 @@ def _cargar_e1_combinado(resultados: Path) -> pd.DataFrame:
     return todo.drop_duplicates("politica", keep="last").reset_index(drop=True)
 
 
+def _cargar_e1_economico(resultados: Path) -> pd.DataFrame:
+    """Como `_cargar_e1_combinado`, pero con la corrida completa de E1 que ya registra el cobro (#14).
+
+    `pueblo_e005_completo.csv` y `clasificador_e005_completo.csv` son los resúmenes de
+    runs/20261130T022529Z_pueblo_e005 y runs/20261130T030814Z_clasificador_e005.
+    """
+    pueblo = _leer_csv(resultados / "pueblo_e005_completo.csv")
+    clf = _leer_csv(resultados / "clasificador_e005_completo.csv")
+    ref = _leer_csv(resultados / "referencias_e005.csv")
+    reg = _leer_csv(resultados / "reglas_e005.csv")
+    todo = pd.concat([clf, pueblo, reg, ref], ignore_index=True)
+    return todo.drop_duplicates("politica", keep="last").reset_index(drop=True)
+
+
 # ---------------------------------------------------------------------------
 # Parte 1 · ¿Cómo es el pueblo que simulamos y qué ve la cooperativa?
 # ---------------------------------------------------------------------------
@@ -965,7 +979,7 @@ def resultado_economico(
     resultados: Path = RUTA_RESULTADOS, figuras: Path = RUTA_FIGURAS
 ) -> tuple[Path, pd.DataFrame]:
     """Resultado neto y kWh cobrados en los 2 años del episodio por política (supuestos provisorios 150 ARS/kWh y 30k/visita)."""
-    todo = _cargar_e1_combinado(resultados)
+    todo = _cargar_e1_economico(resultados)
     seleccion = [
         "oraculo",
         "clf_logistica_valor_sin_revisita",
@@ -1040,7 +1054,7 @@ def resultado_economico(
     )
 
     fig.suptitle(
-        "Priorizar por valor esperado mejora la caja frente a elegir por probabilidad\n"
+        "En plata ganan los clasificadores que ordenan por energía esperada y no revisitan; IQL gana en aciertos\n"
         "(supuestos provisorios: tarifa 150 ARS/kWh y visita 30.000 ARS)",
         fontsize=11.5, fontweight="bold", color=TEXTO_OSCURO,
     )
@@ -1419,7 +1433,7 @@ def comportamiento(
     resultados: Path = RUTA_RESULTADOS,
     figuras: Path = RUTA_FIGURAS,
 ) -> tuple[Path, pd.DataFrame]:
-    """Perfil de casas elegidas por política (#21, pendiente de correr completo)."""
+    """#21: qué casas elige cada política (casas limpias revisitadas, factura relativa y balance)."""
     if corrida is not None:
         ruta_csv = resultados / f"comportamiento_{corrida}.csv"
     else:
@@ -1427,59 +1441,43 @@ def comportamiento(
         if not candidatos:
             raise FileNotFoundError(f"No hay archivos comportamiento_*.csv en {resultados}")
         ruta_csv = candidatos[-1]
-
     datos = _leer_csv(ruta_csv)
-    y = np.arange(len(datos))
+    orden = ["criterio", "bc_muestreada", "iql_greedy", "iql_muestreada", "iql_argmax_q", "dqn_greedy",
+             "clf_gbm_prob", "clf_gbm_prob_sin_revisita"]
+    datos = datos[datos["politica"].isin(orden)].copy()
+    datos["orden"] = datos["politica"].map({p: k for k, p in enumerate(orden)})
+    datos = datos.sort_values("orden").reset_index(drop=True)
+    filas = [f"{_etiqueta(p)} · {_fmt_es(a)} %" for p, a in zip(datos["politica"], datos["aciertos_pct"])]
 
-    fig, (ax_pct, ax_fac) = plt.subplots(1, 2, figsize=(11.5, 0.55 * len(datos) + 2.4), sharey=True, layout="constrained")
-    h = 0.25
-    metricas = (
-        ("denuncia_pct", "Con denuncia (%)", -h, 0.92, None),
-        ("antecedente_pct", "Con antecedente (%)", 0.0, 0.55, "//"),
-        ("revisitas_pct", "Revisitas (%)", h, 0.30, ".."),
+    paneles = (
+        ("memoria_sin_antecedente_pct", "Visitas a casas ya revisadas\nsin hallazgo (%)", 0, None),
+        ("factura_relativa_zona_mediana", "Factura / promedio del\ntransformador (mediana)", 2, 1.0),
+        ("balance_media", "Balance del transformador\n(kWh, casas visitadas)", 0, None),
     )
-    for col, etiq, dy, alpha, trama in metricas:
-        if col not in datos.columns:
-            continue
-        for i, r in datos.iterrows():
-            base = COLORES_FAMILIA[_familia(r["politica"])]
-            ax_pct.barh(
-                i + dy, r[col], height=h, color=to_rgba(base, alpha), edgecolor=base,
-                hatch=trama,
-            )
-    from matplotlib.patches import Patch
-    handles = [
-        Patch(facecolor=to_rgba("#555555", alpha), edgecolor="#555555", hatch=trama, label=etiq)
-        for col, etiq, _, alpha, trama in metricas if col in datos.columns
-    ]
-    ax_pct.set_yticks(y, [_etiqueta(p) for p in datos["politica"]])
-    ax_pct.invert_yaxis()
-    ax_pct.set(title="Denuncia, antecedente y revisitas", xlabel="% de visitas", xlim=(0, 108))
-    _estilo_eje(ax_pct, "x")
-    if handles:
-        ax_pct.legend(handles=handles, frameon=False, loc="lower right", fontsize=8)
-
-    if "factura_relativa_zona_media" in datos.columns:
-        for i, r in datos.iterrows():
-            fc, ec, hatch = _estilo_politica(r["politica"])
-            ax_fac.barh(i, r["factura_relativa_zona_media"], height=0.52, color=fc, edgecolor=ec, hatch=hatch)
-        ax_fac.axvline(1.0, color="#888888", linestyle="--", linewidth=1.0, label="Promedio zona (1,0)")
-        ax_fac.set(
-            title="Factura relativa al promedio del transformador",
-            xlabel="Factura / promedio de la zona",
-            xlim=(0, max(1.25, float(datos["factura_relativa_zona_media"].max()) * 1.18)),
-        )
-        _anotar_barras_h(ax_fac, datos["factura_relativa_zona_media"].to_numpy(), decimales=2)
-        _estilo_eje(ax_fac, "x")
-        ax_fac.legend(frameon=False, loc="lower right", fontsize=8)
-
-    fig.suptitle("Perfil de las casas elegidas por cada política", fontsize=12.0, fontweight="bold", color=TEXTO_OSCURO)
+    paneles = tuple(pn for pn in paneles if pn[0] in datos.columns)
+    fig, ejes = plt.subplots(1, len(paneles), figsize=(12.2, 0.48 * len(datos) + 2.2), sharey=True,
+                             layout="constrained", squeeze=False)
+    ejes = ejes[0]
+    y = np.arange(len(datos))
+    for ax, (col, titulo, dec, referencia) in zip(ejes, paneles):
+        vals = datos[col].to_numpy(dtype=float)
+        for k, pol in enumerate(datos["politica"]):
+            fc, ec, hatch = _estilo_politica(pol)
+            ax.barh(k, vals[k], height=0.62, color=fc, edgecolor=ec, hatch=hatch)
+        _anotar_barras_h(ax, vals, decimales=dec)
+        if referencia is not None:
+            ax.axvline(referencia, color="#888888", linestyle="--", linewidth=1.0)
+        ax.set(title=titulo, xlim=(0, float(np.nanmax(vals)) * 1.25))
+        ax.title.set_fontsize(10)
+        _estilo_eje(ax, "x")
+    ejes[0].set_yticks(y, filas)
+    ejes[0].invert_yaxis()
+    fig.suptitle(
+        "IQL va a casas con factura baja en transformadores con faltante; los que fallan vuelven a casas limpias",
+        fontsize=11.5, fontweight="bold", color=TEXTO_OSCURO,
+    )
     ruta = _guardar(fig, figuras / "p4_comportamiento.png")
-
-    cols = [
-        c for c in (
-            "politica", "denuncia_pct", "antecedente_pct", "memoria_sin_antecedente_pct",
-            "factura_relativa_zona_media", "revisitas_pct", "aciertos_pct",
-        ) if c in datos.columns
-    ]
-    return ruta, datos[cols].copy()
+    cols = [c for c in ("politica", "aciertos_pct", "denuncia_pct", "antecedente_pct", "memoria_sin_antecedente_pct",
+                        "factura_relativa_zona_mediana", "balance_media", "revisitas_pct", "casas_distintas_media")
+            if c in datos.columns]
+    return ruta, datos[cols].round(2)

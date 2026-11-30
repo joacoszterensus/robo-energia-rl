@@ -105,7 +105,7 @@ Los cuatro notebooks recorren el proyecto en orden sin entrenar ni simular adent
 1. [`parte1_pueblo.ipynb`](parte1_pueblo.ipynb) — Consumos sintéticos vs ECD-UY, recetas de TDD2022, señales (denuncias y balance) y dinámica a 2 años.
 2. [`parte2_historial.ipynb`](parte2_historial.ipynb) — Composición de visitas del criterio actual (`e000`/`e005`/`e020`), tasas por tipo y el hueco en "memoria alta sin antecedente".
 3. [`parte3_resultados.ipynb`](parte3_resultados.ipynb) — Comparación E1 (`e005`), reglas a mano, efecto de ε (E4) y de τ/vecinos (E3), resultado económico, recompensa de entrenamiento (E6) y robustez con recetas de robo y consumos reales (E5, E7).
-4. [`parte4_que_aprendio.ipynb`](parte4_que_aprendio.ipynb) — Sobreestimación de Q (E2) y el bucle de revisitas del clasificador y de `argmax Q`.
+4. [`parte4_que_aprendio.ipynb`](parte4_que_aprendio.ipynb) — Qué casas elige cada política, sobreestimación de Q (E2) y el bucle de revisitas del clasificador y de `argmax Q`.
 
 Para regenerar los CSV auxiliares y re-ejecutar los cuatro notebooks desde la raíz (hace falta `python -m pip install jupyterlab` en el mismo entorno):
 

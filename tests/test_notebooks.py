@@ -71,6 +71,14 @@ def _armar_resultados_p3(res_dir: Path) -> None:
             extra={"cobro_kwh_total_media": [21000.0, 17000.0, 8500.0, 11500.0], "cobro_kwh_total_desvio_semillas": [100.0] * 4},
         ),
     )
+    _escribir(res_dir / "pueblo_e005_completo.csv", _resumen_minimo(
+        ["bc_muestreada", "dqn_greedy", "iql_greedy", "iql_muestreada", "iql_argmax_q"],
+        extra={"cobro_kwh_total_media": [20000.0, 1100.0, 20000.0, 28700.0, 1000.0], "cobro_kwh_total_desvio_semillas": [500.0] * 5},
+    ))
+    _escribir(res_dir / "clasificador_e005_completo.csv", _resumen_minimo(
+        ["clf_logistica_prob_sin_revisita", "clf_logistica_valor_sin_revisita", "clf_gbm_prob_sin_revisita", "clf_gbm_valor_sin_revisita"],
+        extra={"cobro_kwh_total_media": [24700.0, 42400.0, 29100.0, 38900.0], "cobro_kwh_total_desvio_semillas": [0.0] * 4},
+    ))
     for var in ("e000", "e005", "e005_sin_vecinos", "e020"):
         _escribir(
             res_dir / f"clasificador_{var}.csv",
@@ -303,17 +311,21 @@ def test_parte4_figuras_y_comportamiento(tmp_path):
     assert len(df) == 16
 
     _escribir(res / "comportamiento_20261130_demo.csv", pd.DataFrame({
-        "politica": ["criterio", "iql_muestreada"],
-        "denuncia_pct": [95.0, 42.0],
-        "antecedente_pct": [26.0, 47.0],
-        "memoria_sin_antecedente_pct": [0.2, 0.0],
-        "factura_relativa_zona_media": [0.97, 0.77],
-        "revisitas_pct": [35.0, 12.0],
-        "aciertos_pct": [18.7, 30.1],
+        "politica": ["iql_muestreada", "criterio", "azar"],
+        "denuncia_pct": [99.8, 95.0, 6.5],
+        "antecedente_pct": [47.0, 29.0, 0.5],
+        "memoria_sin_antecedente_pct": [0.0, 0.2, 1.4],
+        "factura_relativa_zona_media": [0.79, 0.98, 0.99],
+        "factura_relativa_zona_mediana": [0.70, 0.88, 0.89],
+        "balance_media": [165.0, 87.0, 96.0],
+        "revisitas_pct": [49.0, 33.0, 7.0],
+        "aciertos_pct": [30.45, 18.65, 5.19],
     }))
     ruta, df = notebooks.comportamiento(corrida="20261130_demo", resultados=res, figuras=fig)
     assert ruta.is_file()
-    assert {"politica", "denuncia_pct", "antecedente_pct", "factura_relativa_zona_media", "revisitas_pct"} <= set(df.columns)
+    # Ordena con el criterio primero y deja afuera las referencias que no son políticas a comparar.
+    assert list(df["politica"]) == ["criterio", "iql_muestreada"]
+    assert {"memoria_sin_antecedente_pct", "factura_relativa_zona_mediana", "balance_media"} <= set(df.columns)
 
 
 def test_falta_csv_lanza_file_not_found(tmp_path):

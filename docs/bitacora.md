@@ -1020,7 +1020,7 @@ Cada par es media de las casas visitadas / media de las casas disponibles. Prome
 | criterio | 95 / 6 | 29 / 1 | 0,2 / 1,1 | 0,88 | 87 / 90 | 33 | 209 | 58 | 18,7 |
 | BC muestreada | 96 / 6 | 27 / 1 | 0,1 / 1,1 | 0,89 | 90 / 89 | 32 | 214 | 57 | 18,3 |
 | IQL greedy | 100 / 6 | 41 / 1 | 0 / 0,8 | 0,61 | 187 / 93 | 48 | 161 | 75 | 24,0 |
-| **IQL muestreada** | 100 / 6 | **48** / 2 | **0** / 0,6 | **0,70** | **165** / 89 | 49 | 159 | **95** | **30,5** |
+| **IQL muestreada** | 100 / 6 | **48** / 2 | **0** / 0,6 | **0,70** | **165** / 89 | 49 | 159 | **95** | **30,4** |
 | argmax de Q (IQL) | 8 / 6 | 0 / 0,2 | **97** / 0,1 | 0,29 | 156 / 98 | 97 | 9 | 4 | 1,3 |
 | DQN | 7 / 6 | 0 / 0,1 | **97** / 0,1 | 0,34 | 365 / 97 | 97 | 9 | 3 | 1,1 |
 | GBM (prob) | 60 / 6 | 0 / 1 | 55 / 0,8 | 0,49 | 276 / 97 | 64 | 112 | 35 | 11,3 |
@@ -1056,7 +1056,7 @@ Cada par es media de las casas visitadas / media de las casas disponibles. Prome
 |---|---:|---:|---:|
 | Logística valor sin revisita | 24,3 | **42.421** | **−32,1** |
 | GBM valor sin revisita | 20,6 | 38.870 | −33,3 |
-| IQL muestreada (recompensa simple) | **30,5** | 28.745 | −37,3 |
+| IQL muestreada (recompensa simple) | **30,4** | 28.745 | −37,3 |
 | BC muestreada | 18,3 | 20.460 | −38,8 |
 | criterio | 18,7 | 19.392 | −39,3 |
 | IQL greedy | 24,0 | 20.086 | −40,2 |
@@ -1074,7 +1074,7 @@ Se implementó con asistencia de Codex (GPT-6.2 Sol); la corrida completa y su l
 Se reemplazaron `parte1_pueblo.ipynb` y `parte2_balance.ipynb` por cuatro notebooks livianos (`parte1_pueblo.ipynb`, `parte2_historial.ipynb`, `parte3_resultados.ipynb`, `parte4_que_aprendio.ipynb`) que solo leen CSV de `outputs/results/` mediante `src/robo_energia/notebooks.py`:
 - Parte 1: consumo sintético vs ECD-UY, recetas de TDD2022 a escala mensual, denuncias y balance por transformador, y dinámica a 2 años.
 - Parte 2: qué visita el criterio en `e000`/`e005`/`e020`, aciertos por tipo, casas nunca visitadas (~90 %) y el hueco de "memoria alta sin antecedente" (3 de 15.600 visitas en `e005`).
-- Parte 3: comparación E1, reglas a mano vs IQL, E4 (ε), E3 (τ y vecinos) y resultado económico; recompensa de entrenamiento (E6) y robustez con recetas y consumos reales (E5/E7).
-- Parte 4: sobreestimación de Q (E2), el bucle de revisitas en el clasificador y `comportamiento()` (lista y testeada para cuando corra #21 completo).
+- Parte 3: comparación E1, reglas a mano vs IQL, E4 (ε), E3 (τ y vecinos) y resultado económico; recompensa de entrenamiento (E6) y robustez con recetas y consumos reales (E5/E7). La figura de plata usa la corrida completa de la VM con las métricas de #14 (`outputs/results/pueblo_e005_completo.csv` y `clasificador_e005_completo.csv`, copias de los `resumen.csv` de `runs/20261130T022529Z_pueblo_e005` y `runs/20261130T030814Z_clasificador_e005`).
+- Parte 4: qué casas elige cada política (#21, corrida completa), sobreestimación de Q (E2) y el bucle de revisitas en el clasificador.
 
 Los insumos derivados de simulaciones e historiales se precalcularon con `scripts/preparar_notebooks.py` (`runs/20261130T001957Z_preparar_notebooks`). Se implementó con asistencia de Gemini 4 Hydrogen (agy).
