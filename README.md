@@ -186,6 +186,18 @@ python scripts/entrenar_pueblo.py --config configs/pueblo_e005.yaml
 python scripts/entrenar_pueblo.py --pasos 1000 --semillas 0 --sin-copia   # prueba corta
 ```
 
+### Qué casas elige cada política
+
+```bash
+python scripts/analizar_comportamiento.py --corrida runs/<corrida_torch> --clasificador runs/<corrida_clf>
+```
+
+Vuelve a evaluar en vivo los checkpoints de la corrida, en los mismos pueblos de test y con las mismas
+semillas, y registra las features de cada casa elegida junto con la media de las casas disponibles en ese
+paso. `--clasificador` agrega las dos variantes de probabilidad del GBM y `--pueblos-test 2` sirve de
+prueba corta. Deja el detalle en la corrida de Torch y una tabla y una figura con su nombre en
+`outputs/results/` y `outputs/figures/`.
+
 ### Clasificador supervisado con top-k (#9)
 
 ```bash

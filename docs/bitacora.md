@@ -990,6 +990,85 @@ Resultado neto en 2 años: criterio −41,9 M ARS, IQL muestreada
 
 Se implementó con asistencia de Codex (GPT-6.2 Sol); la corrida completa y su lectura, con Claude Code (Claude Opus 5.5).
 
+### 2026-11-30 — Qué casas elige cada política (#21)  (Martin)
+
+**Pregunta.** E1 dice cuánto acierta cada política, pero no a qué casas va. Queremos saber qué mira IQL
+que el criterio no mira, y si sus hallazgos extra vienen de elegir mejor las casas nuevas o de volver a
+las mismas.
+
+**Método.** `scripts/analizar_comportamiento.py` recrea los pueblos de test del manifiesto y evalúa en
+vivo desde los checkpoints, con los mismos modos y semillas de decisión que la evaluación habitual. Antes
+de cada visita registra las features crudas de la casa elegida y la media de las casas disponibles en ese
+paso. El hallazgo sale de `info["hallazgo"]`. Una revisita es cualquier vuelta a una casa dentro del
+episodio. La factura relativa es la factura de la casa dividida por el promedio de su transformador.
+
+**Corridas.** En la VM (L4), commit `576f71b`, árbol limpio:
+- `runs/20261130T022522Z_historial_e005`: historial regenerado.
+- `runs/20261130T022529Z_pueblo_e005`: E1 completo (BC, DQN, IQL; 3 semillas, 10.000 pasos), ya con las
+  métricas económicas de #14. Coincide con la corrida simple de E6: IQL muestreada 30,45 %.
+- `runs/20261130T030814Z_clasificador_e005`: clasificador, mismos aciertos que el 29/11 y ahora con cobro.
+- `runs/20261130T031712Z_comportamiento_20261130T022529Z_pueblo_e005`: el análisis, sobre los 10 pueblos
+  de test (71.760 visitas).
+
+[Tabla](../outputs/results/comportamiento_20261130T022529Z_pueblo_e005.csv) ·
+[Figura](../outputs/figures/comportamiento_20261130T022529Z_pueblo_e005.png).
+
+Cada par es media de las casas visitadas / media de las casas disponibles. Promedios por episodio.
+
+| Política | Denuncia (%) | Antecedente (%) | Memoria sin antecedente (%) | Factura relativa (mediana) | Balance (kWh) | Revisitas (%) | Casas distintas | Hallazgos | Aciertos (%) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| criterio | 95 / 6 | 29 / 1 | 0,2 / 1,1 | 0,88 | 87 / 90 | 33 | 209 | 58 | 18,7 |
+| BC muestreada | 96 / 6 | 27 / 1 | 0,1 / 1,1 | 0,89 | 90 / 89 | 32 | 214 | 57 | 18,3 |
+| IQL greedy | 100 / 6 | 41 / 1 | 0 / 0,8 | 0,61 | 187 / 93 | 48 | 161 | 75 | 24,0 |
+| **IQL muestreada** | 100 / 6 | **48** / 2 | **0** / 0,6 | **0,70** | **165** / 89 | 49 | 159 | **95** | **30,5** |
+| argmax de Q (IQL) | 8 / 6 | 0 / 0,2 | **97** / 0,1 | 0,29 | 156 / 98 | 97 | 9 | 4 | 1,3 |
+| DQN | 7 / 6 | 0 / 0,1 | **97** / 0,1 | 0,34 | 365 / 97 | 97 | 9 | 3 | 1,1 |
+| GBM (prob) | 60 / 6 | 0 / 1 | 55 / 0,8 | 0,49 | 276 / 97 | 64 | 112 | 35 | 11,3 |
+| GBM (prob) sin revisita | 90 / 6 | 0,1 / 2 | 0 / 1,4 | 0,52 | 229 / 95 | 11 | 278 | 76 | 24,4 |
+
+**De dónde salen los hallazgos extra de IQL muestreada** (por episodio, contra el criterio):
+
+| | Visitas | Hallazgos | Aciertos |
+|---|---:|---:|---:|
+| Primeras visitas, criterio | 209 | 34,6 | 16,6 % |
+| Primeras visitas, IQL muestreada | 159 | **58,8** | **36,9 %** |
+| Revisitas, criterio | 103 | 23,6 | 22,8 % |
+| Revisitas, IQL muestreada | 153 | **36,2** | 23,7 % |
+
+**Lectura.**
+1. **IQL mira lo que el criterio ignora.** Las dos van casi siempre a casas con denuncia. Entre ellas,
+   IQL elige las de factura más baja frente a su transformador (mediana 0,70 contra 0,88) y las de
+   transformadores con más balance (165 contra 87 kWh).
+2. **Dos tercios de la ventaja vienen de elegir mejor casas nuevas.** En primeras visitas IQL acierta
+   36,9 % contra 16,6 %: +24 hallazgos por episodio. El tercio restante sale de volver más a reincidentes:
+   el 97 % de sus revisitas son a casas con antecedente, y aciertan como las del criterio (24 contra 23 %).
+3. **IQL no vuelve a casas limpias** (memoria sin antecedente: 0 %). El argmax de Q, DQN y el GBM sin regla
+   sí: 97, 97 y 55 % de sus visitas, con 9 casas distintas por episodio en los dos primeros. Es el bucle
+   de la sección del 24/11 visto desde las casas elegidas.
+4. **La explicación que dábamos para greedy contra muestreada no se sostiene.** Decíamos que sortear
+   reparte el esfuerzo entre más casas. Las dos visitan casi las mismas casas distintas (161 y 159). La
+   diferencia está en las primeras visitas: greedy acierta 28,3 % y muestreada 36,9 %. No tenemos una
+   explicación probada.
+
+**Plata (E1 con las métricas de #14).** Totales de 2 años, supuestos provisorios de tarifa y costo:
+
+| Política | Aciertos (%) | kWh cobrados | Resultado neto (M ARS) |
+|---|---:|---:|---:|
+| Logística valor sin revisita | 24,3 | **42.421** | **−32,1** |
+| GBM valor sin revisita | 20,6 | 38.870 | −33,3 |
+| IQL muestreada (recompensa simple) | **30,5** | 28.745 | −37,3 |
+| BC muestreada | 18,3 | 20.460 | −38,8 |
+| criterio | 18,7 | 19.392 | −39,3 |
+| IQL greedy | 24,0 | 20.086 | −40,2 |
+| DQN | 1,1 | 1.102 | −44,5 |
+
+Con la recompensa de cobro (E6), IQL muestreada llega a −33,0 M: queda cerca de los clasificadores por
+valor, pero no los supera. IQL entrenado con aciertos maximiza aciertos; si el objetivo es la caja, hay
+que decírselo en la recompensa, y aun así un clasificador que ordena por energía esperada con la regla de
+no revisitar es tan bueno o mejor.
+
+Se implementó con asistencia de Codex (GPT-6.2 Sol); la corrida completa y su lectura, con Claude Code (Claude Opus 5.5).
+
 ### 2026-11-30 — Notebooks de recorrido (Martin)
 
 Se reemplazaron `parte1_pueblo.ipynb` y `parte2_balance.ipynb` por cuatro notebooks livianos (`parte1_pueblo.ipynb`, `parte2_historial.ipynb`, `parte3_resultados.ipynb`, `parte4_que_aprendio.ipynb`) que solo leen CSV de `outputs/results/` mediante `src/robo_energia/notebooks.py`:
