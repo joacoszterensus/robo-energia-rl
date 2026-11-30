@@ -24,9 +24,7 @@ metodos:
   bc: {tipo: bc}
   dqn: {tipo: dqn}
   iql: {tipo: iql, tau: 0.7, beta: 10.0}   # β = 10 como en el juguete (bitácora 20/11)
-  # Para #9: cada método declara su `tipo`; el clasificador con top-k todavía no existe
-  # (crear_metodo lanza NotImplementedError) y se engancha en metodos/fabrica.py y evaluacion.py.
-  # clasificador_topk: {tipo: clasificador}
+  # El clasificador con top-k se entrena con scripts/entrenar_clasificador.py.
 evaluacion:
   modos: [greedy, muestreada]
   pueblos_test: null   # null = los 10 del manifiesto

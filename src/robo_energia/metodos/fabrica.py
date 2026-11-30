@@ -11,12 +11,12 @@ from .bc import BC, ConfigBC
 from .dqn import ConfigDQN, DQNOffline
 from .iql import IQL, ConfigIQL
 
-TIPOS_METODO = ("bc", "dqn", "iql")  # "clasificador" reservado para #9
+TIPOS_METODO = ("bc", "dqn", "iql")  # métodos de torch
 _FORMATO = 1
 
 
 def crear_metodo(tipo: str, params: Mapping[str, Any], n_features: int, dispositivo: str = "cpu"):
-    """BC / DQNOffline / IQL con su Config(**params). 'clasificador' ⇒ NotImplementedError (#9)."""
+    """Crea BC / DQNOffline / IQL con su Config(**params)."""
     params = {k: v for k, v in params.items() if k != "tipo"}
     if tipo == "bc":
         return BC(n_features, ConfigBC(**params), dispositivo)
@@ -25,7 +25,7 @@ def crear_metodo(tipo: str, params: Mapping[str, Any], n_features: int, disposit
     if tipo == "iql":
         return IQL(n_features, ConfigIQL(**params), dispositivo)
     if tipo == "clasificador":
-        raise NotImplementedError("tipo 'clasificador' pendiente de #9")
+        raise NotImplementedError("Usá scripts/entrenar_clasificador.py para el clasificador con top-k.")
     raise ValueError(f"Tipo de método desconocido: {tipo}; opciones: {TIPOS_METODO}.")
 
 
