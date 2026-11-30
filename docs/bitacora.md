@@ -901,3 +901,91 @@ El resultado neto del criterio pasa de −39,3 M a −51,9 M ARS: con las receta
 3. BC sigue imitando al criterio en los dos casos.
 
 Se implementó con asistencia de Codex (GPT-6.2 Sol); la corrida completa y su lectura, con Claude Code (Claude Opus 5.5).
+
+### 2026-11-29 — Consumos reales de ECD-UY en el pueblo y E7 (#2)  (Martin)
+
+**Qué cambia en el simulador.** Con `fuente_consumos: ecd_uy`, el pueblo toma sus consumos de los
+dos parquets procesados el 29/11 (6.000 hogares de entrenamiento y 4.000 de test). Se cargan una vez
+por proceso. En cada `reset(seed)` el pueblo sortea 2.000 hogares sin reposición de su grupo, con una
+séptima semilla hija de `SeedSequence`. Las seis anteriores no cambian de lugar, así que infractores,
+denuncias, balance, dinámica y recetas salen iguales que con consumos sintéticos. El manifiesto del
+historial registra el grupo de cada split y la evaluación en vivo usa el de test, así que ningún hogar
+de test se ve en entrenamiento. Los manifiestos anteriores siguen admitiendo el valor común en
+`grupo_hogares`.
+
+**Supuesto de calendario.** El episodio arranca en enero de 2019 y recorre en orden los 22 meses
+completos, hasta octubre de 2020. Un episodio tiene 24 meses, así que los dos últimos repiten enero y
+febrero de 2019. Se conservan los meses en 0 kWh. El consumo típico, que usan h4 y el robo previo para
+el cobro, es la media de los 22 meses originales.
+
+**Control sintético.** Con `fuente_consumos` sin definir, los 10 arrays de un episodio de dos años
+(semilla 0 del pueblo, 7 del criterio) coinciden bit a bit antes y después del cambio:
+`runs/20261129T185701Z_huella_sintetica_antes_ecd` y `runs/20261129T190131Z_huella_sintetica_con_ecd`.
+La segunda corrida quedó con el árbol sucio en `ad4582a`.
+
+**Preguntas de E7.** Las anotamos al leer la corrida, no antes; por eso hablamos de preguntas y no de hipótesis.
+1. El criterio no mira el consumo, así que con consumos reales acierta lo mismo.
+2. IQL sigue superando al criterio con consumos reales, aunque el consumo real es más ruidoso
+   que el sintético.
+3. La mejora que dieron las recetas en E5 se mantiene con consumos reales.
+
+**Historiales.** ε = 0,05, semilla del criterio 7, los mismos 50 + 10 pueblos que `e005`. Corridas
+en la VM, commit `704580f`, árbol limpio:
+`runs/20261130T012235Z_historial_e005_ecd` y `runs/20261130T012238Z_historial_e005_ecd_recetas`.
+
+| Historial | Aciertos medios de entrenamiento | Aciertos medios de test | Pueblos en [13, 25] |
+|---|---:|---:|---:|
+| `e005` (sintético) | 19,06 % | 18,65 % | 100 % |
+| `e005_ecd` | 19,06 % | 18,65 % | 100 % |
+| `e005_ecd_recetas` | 19,06 % | 18,65 % | 100 % |
+
+Las acciones y los hallazgos coinciden con `e005`. Cambian las features de consumo: la factura media
+pasa de 275 a 298 kWh y su P90 de 455 a 577.
+
+**Corridas de E7.** BC e IQL, 3 semillas y 10.000 pasos, en la VM (L4, `cuda`), commit `704580f`:
+- `runs/20261130T012244Z_pueblo_e005_ecd`: consumos reales, robo de fracción fija.
+- `runs/20261130T015222Z_pueblo_e005_ecd_recetas`: consumos reales, recetas y feature de cambio de
+  consumo propio.
+
+La segunda quedó `dirty` solo por el CSV que la primera copió a `outputs/results/`. Media ± desvío
+entre semillas, en los 10 pueblos de test con hogares del grupo de test.
+[Consumos reales](../outputs/results/pueblo_e005_ecd.csv) ·
+[con recetas](../outputs/results/pueblo_e005_ecd_recetas.csv).
+
+| Aciertos cada 100 visitas | Sintético, robo fijo (E1) | Sintético, recetas (E5) | Real, robo fijo | Real, recetas |
+|---|---:|---:|---:|---:|
+| criterio | 18,7 | 18,7 | 18,7 | 18,7 |
+| BC muestreada | 18,9 ± 0,2 | 18,5 ± 0,6 | 19,4 ± 0,8 | 18,5 ± 0,6 |
+| IQL greedy | 24,6 ± 0,5 | 38,0 ± 2,3 | 25,9 ± 1,4 | 26,3 ± 1,0 |
+| IQL muestreada | 30,1 ± 0,4 | 37,1 ± 0,6 | **28,9 ± 0,5** | **29,6 ± 0,0** |
+| IQL argmax de Q | 1,3 ± 0,1 | 25,5 ± 6,6 | 6,7 ± 3,0 | 2,9 ± 1,6 |
+
+Con consumos reales y robo fijo, IQL muestreada encuentra 56,4 ladrones distintos contra 35,1 del criterio.
+Resultado neto en 2 años: criterio −41,9 M ARS, IQL muestreada
+−35,0 M e IQL greedy −33,2 M.
+
+**Cuánto varía el consumo real.** Calculamos sobre los 4.000 hogares de test, sin robo:
+
+| Indicador | ECD-UY | Sintético |
+|---|---:|---:|
+| Desvío del log del cambio mes a mes (mediana entre casas) | 0,20 | 0,22 |
+| Meses con factura < 0,65 × la media de la propia casa | **14,3 %** | 1,5 % |
+| Casas con algún mes en 0 kWh | 8,0 % | 0 % |
+
+**Lección.**
+1. **El criterio no cambia.** El criterio acierta 18,7 con los dos tipos de consumo.
+2. **IQL sigue ganando con consumos reales.** Con consumos reales IQL muestreada acierta 28,9 %, 1,2 puntos
+   menos que con sintéticos, y sigue 10 puntos arriba del criterio. Gana además en plata:
+   +6,9 M ARS en 2 años.
+3. **La mejora de las recetas no se mantiene.** Con consumos reales, las recetas suben IQL apenas a 29,6 %,
+   cuando en el sintético llegaban a 37,1 %. La ganancia de E5 dependía de que el consumo sintético
+   casi nunca cae por sí solo.
+   - Una caída de factura que en el sintético solo aparece por robo, en una casa real aparece en
+     1 de cada 7 meses (vacaciones, casa vacía, meses en 0).
+   - Es una explicación consistente con la tabla, no la probamos aparte.
+   - Para el informe: la mejora de E5 hay que leerla como cota optimista. El número que más se parece
+     a un pueblo real es el de E7: unos +10 puntos sobre el criterio.
+4. El argmax de Q vuelve a caer cerca del azar con consumo real: la feature de cambio de consumo deja
+   de sacarlo del bucle.
+
+Se implementó con asistencia de Codex (GPT-6.2 Sol); la corrida completa y su lectura, con Claude Code (Claude Opus 5.5).
