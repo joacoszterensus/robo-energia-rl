@@ -1078,3 +1078,21 @@ Se reemplazaron `parte1_pueblo.ipynb` y `parte2_balance.ipynb` por cuatro notebo
 - Parte 4: qué casas elige cada política (#21, corrida completa), sobreestimación de Q (E2) y el bucle de revisitas en el clasificador.
 
 Los insumos derivados de simulaciones e historiales se precalcularon con `scripts/preparar_notebooks.py` (`runs/20261130T001957Z_preparar_notebooks`). Se implementó con asistencia de Gemini 4 Hydrogen (agy).
+
+### 2026-11-30 — E4 en plata (#19)  (Martin)
+
+#19 pedía el resultado neto contra ε, y solo teníamos los aciertos. No hizo falta correr nada: el neto ya
+estaba en `outputs/results/resultados_pueblo.csv` (corridas de E1–E4 del 25/11) y en
+`clasificador_e0{00,05,20}.csv`. Figura `outputs/figures/p3_e4_neto.png`, también en el notebook 3.
+
+| Resultado neto en 2 años (M ARS) | ε = 0 | ε = 5 % | ε = 20 % |
+|---|---:|---:|---:|
+| Criterio del historial | −38,5 | −39,3 | −40,0 |
+| BC muestreada | −38,8 | −39,0 | −39,1 |
+| IQL muestreada | −39,1 ± 0,7 | −37,6 ± 1,0 | −38,1 ± 0,4 |
+| Logística por valor, sin revisita | −37,9 | **−32,1** | −32,8 |
+
+**Lectura.** La ventaja de IQL en aciertos (+10 puntos con cualquier ε) casi no se traduce en plata:
+encuentra más casos, pero no de los que más roban. La logística por valor sí gana en plata, pero depende
+de que el historial explore, igual que en aciertos. Con ε = 0, IQL queda 0,6 M debajo del criterio, dentro
+de su desvío entre semillas, así que no lo leemos como una diferencia.

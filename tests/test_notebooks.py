@@ -218,6 +218,11 @@ def test_parte3_figuras_y_pendientes(tmp_path):
     assert ruta.is_file()
     assert {"historial", "epsilon_pct", "politica", "aciertos_pct_media"} <= set(df.columns)
 
+    ruta, df = notebooks.e4_neto(resultados=res, figuras=fig)
+    assert ruta.is_file()
+    assert list(df.columns) == ["e000", "e005", "e020"]
+    assert set(df.index) == {"criterio", "bc_muestreada", "iql_muestreada", "clf_logistica_valor_sin_revisita"}
+
     ruta, df = notebooks.e3_tau_vecinos(resultados=res, figuras=fig)
     assert ruta.is_file()
     assert list(df.columns) == ["tau", "vecinos", "aciertos_pct", "desvio_semillas", "infractores_distintos"]
