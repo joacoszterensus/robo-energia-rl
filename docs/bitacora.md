@@ -782,4 +782,122 @@ Con estos supuestos de tarifa y costo, ninguna política cubre las visitas, ni e
 comparación relativa vale; el signo del resultado depende de dos números que todavía son
 provisorios.
 
+### 2026-11-29 — Recetas de robo de TDD2022 a escala mensual (#3, #8)  (Martin)
+
+La factura baja siempre en la misma proporción con la receta fija. Probamos si IQL sigue
+superando al criterio con recetas que pueden variar entre casas y meses, y le damos a la
+política una comparación con el consumo anterior de la misma casa.
+
+**Fuentes consultadas el 29/11/2026.** TDD2022 (Mendeley Data, v3, CC BY 4.0) aplica las recetas
+a lecturas horarias de 16 tipos de edificios comerciales del DOE. El artículo de Zidi et al.
+(2023, *J. King Saud Univ. – Comput. Inf. Sci.*) cita a Jokar, Arianpoo y Leung
+(2016, *IEEE Trans. Smart Grid* 7(1)), de donde tomamos la notación h1–h6. Sea
+`x_t` el consumo real y `y_t` el reportado en la hora t.
+[TDD2022](https://data.mendeley.com/datasets/c3c7329tjj/3), [Zidi et al.](https://doi.org/10.1016/j.jksuci.2022.05.007),
+[Jokar et al.](https://doi.org/10.1109/TSG.2015.2425222).
+
+| Receta | En las lecturas horarias | Filas en `df.csv` |
+|---|---|---:|
+| h1 | `y_t = α·x_t`, con un único `α ~ U(0,1; 0,8)` | 51.083 |
+| h2 | `y_t = 0` durante un corte aleatorio y `y_t = x_t` fuera del corte. Los cortes observados duran de 8 a 72 h. | 22.973 |
+| h3 | `y_t = γ_t·x_t`, con `γ_t ~ U(0,1; 0,8)` independiente por hora | 44.349 |
+| h4 | `y_t = γ_t·media(x)`, con `γ_t ~ U(0,1; 0,8)` independiente por hora | 41.460 |
+| h5 | `y_t = media(x)` | 33.553 |
+| h6 | Invierte el orden de las lecturas del día. | 35.413 |
+
+Con una lectura mensual excluimos h5 y h6. Reemplazar las lecturas por su media o
+reordenarlas dentro del día conserva el total mensual, así que ninguna reduce lo que cobra
+la cooperativa. Para h1–h4, la factura de la receta se compara con el consumo base del mes.
+
+**De dónde sale cada número.**
+
+| Parámetro | Valor | Origen |
+|---|---|---|
+| h1, factor por tramo de robo | `α ~ U(0,1; 0,8)` | Dato de TDD2022. El factor se conserva en todos los meses del tramo. |
+| h2, probabilidad y duración del corte | `p_corte = 0,5`, `d ~ U(0,1; 0,6)` | Supuestos. Mezclamos meses con y sin corte y cubrimos cortes parciales de distinta intensidad. Suponemos `(1 − d)·x` en un mes con corte, es decir, la misma proporción de tiempo y de energía omitida. Con `d = 1` la receta reportaría cero antes del reparto con carga fuera del medidor. |
+| h3, factor variable | `γ_m ~ U(0,1; 0,8)` | Intervalo de TDD2022. Sortear por mes es un supuesto para conservar variación. Con sorteos por hora la suma del mes se concentraría cerca de `0,45·x`. |
+| h4, factor sobre el consumo típico | `γ_m ~ U(0,1; 0,8)`, factura `min(x, γ_m·típico)` | Intervalo de TDD2022. Usamos el consumo típico de la casa como referencia constante y sorteamos por mes. Eso quita la estacionalidad de la referencia. El tope evita sobrefacturar en meses de consumo bajo. |
+| Pesos de h1 a h4 | 31,95 %, 14,37 %, 27,74 %, 25,93 % | Frecuencias observadas en `df.csv` divididas por 159.865 (las filas de esas cuatro clases). |
+| Factura esperada para el cobro previo | h1: `α`, h2: 0,825, h3 y h4: 0,45 | Fracciones derivadas para un mes de consumo típico. En h2, `1 − 0,5·0,35`. En h4 el tope queda inactivo en ese mes de referencia. |
+
+**Simulador.** `recetas_robo: tdd2022` sortea un tramo al inicio, en cada reposición y
+al volver de un freno, con la sexta semilla hija de `SeedSequence`. La foto se fija al
+abrir cada mes. La diferencia entre el consumo base y la factura de la receta da los
+kWh robados. Con balance, se mantiene el reparto entre adulteración y carga fuera del
+medidor. El cobro usa el robo de los meses cerrados y, para la antigüedad inicial, el
+consumo típico por la fracción de robo esperada. Con `recetas_robo: fija`, las huellas
+de features, recompensas y balances coincidieron bit a bit con `main` en v0 y en el
+pueblo dinámico de dos años, con las semillas 0, 1 y 2.
+
+**Cambio de consumo propio.** Con `usar_cambio_consumo: true`, la última columna
+divide la factura del último mes cerrado visible por la media de las facturas anteriores
+de esa casa en el episodio. Vale 1 cuando falta una factura anterior o su media es cero.
+La factura del mes que abre queda fuera del cociente. Usamos `log_z` en
+`configs/e5_recetas.yaml`: `log1p` admite ceros y comprime los rebotes tras facturas
+bajas, y las estadísticas salen de las fotos de entrenamiento.
+
+**Figura.** Un año sintético, con consumo típico de 250 kWh/mes y la amplitud
+estacional (0,18) y dispersión lognormal mensual (σ = 0,15) del simulador. La
+semilla ilustrativa es 29. [Consumo real y cuatro recetas](../outputs/figures/recetas_robo.png).
+Corrida `runs/20261129T184424Z_recetas_robo_figura`.
+
+**Historial.** `e005_recetas` usa ε = 0,05, semilla del criterio 7 y los mismos
+50 pueblos de entrenamiento y 10 de test que `e005`, con 312 visitas por pueblo. Las acciones, propensiones,
+hallazgos y recompensas simples de los 60 pueblos coinciden con `e005`: el criterio
+puntúa denuncia, antecedente, zona y memoria.
+
+| Split | Pueblos | Aciertos cada 100 visitas | Pueblos en [13, 25] |
+|---|---:|---:|---:|
+| Entrenamiento | 50 | 19,06 | 100 % |
+| Test | 10 | 18,65 | 100 % |
+
+Las medias cumplen el rango del 24/11 y todos los pueblos pasan el umbral individual.
+Se conservó la calibración. Datos en `data/processed/historial/e005_recetas`.
+Corridas `runs/20261129T184137Z_historial_e005_recetas` y
+`runs/20261129T184132Z_historial_e005` (control). El registro marca el commit
+`52b41aa` y árbol sucio, igual que en la figura.
+
+**Prueba corta.** Una semilla y 1.000 pasos, con recetas y feature juntas
+(`runs/20261129T184208Z_pueblo_e005_recetas`, árbol sucio). IQL muestreada acertó 34,8 % e
+IQL greedy 37,1 %. Quedaba separar cuánto aporta cada cambio.
+
+**Corrida completa.** BC e IQL, 3 semillas y 10.000 pasos, en la VM de GCP (L4, `cuda`), commit
+`1033490`:
+- `runs/20261130T001949Z_pueblo_e005_recetas`: recetas y feature de cambio de consumo.
+- `runs/20261130T005216Z_pueblo_e005_recetas_sin_cambio`: solo las recetas.
+
+La segunda quedó marcada `dirty` solo porque la primera ya había copiado su CSV a
+`outputs/results/`; el código es el del commit. Los 10 pueblos de test son los de e005, con las
+recetas activadas. Media ± desvío entre semillas.
+[Con feature](../outputs/results/pueblo_e005_recetas.csv) ·
+[sin feature](../outputs/results/pueblo_e005_recetas_sin_cambio.csv).
+
+| Política | Robo fijo, E1 (aciertos) | Recetas sin feature (aciertos) | Recetas con feature (aciertos) | Recetas con feature (ladrones distintos) |
+|---|---:|---:|---:|---:|
+| azar | 5,2 | 5,2 | 5,2 | 15,6 |
+| criterio | 18,7 | 18,7 | 18,7 | 35,1 |
+| BC muestreada | 18,9 ± 0,2 | 18,9 ± 0,1 | 18,5 ± 0,6 | 35,0 |
+| IQL greedy | 24,6 ± 0,5 | 34,8 ± 0,1 | 38,0 ± 2,3 | 73,0 |
+| IQL muestreada | 30,1 ± 0,4 | 36,0 ± 0,8 | 37,1 ± 0,6 | 71,8 |
+| IQL argmax de Q | 1,3 ± 0,1 | 5,5 ± 0,2 | 25,5 ± 6,6 | 77,1 |
+| oráculo | 100 | 100 | 100 | 193,0 |
+
+El resultado neto del criterio pasa de −39,3 M a −51,9 M ARS: con las recetas se roba más energía
+(la factura esperada va de 0,45 a 0,825 del consumo, contra 0,65 fija).
+
+**Lección.**
+1. **La ventaja de IQL no es un artefacto del robo de fracción fija; con robos más variados crece.**
+   El criterio no mira el consumo, así que acierta lo mismo (18,7). IQL muestreada pasa de 30,1 a
+   36–37 % y encuentra el doble de ladrones distintos (72 contra 35).
+   Hipótesis, sin probar: con las recetas, la factura de un ladrón cae más y de formas más
+   variables (α hasta 0,1, meses de corte, factura plana), y eso es más fácil de ver frente a la
+   del transformador.
+2. **La feature de cambio de consumo propio suma poco a la política y mucho al argmax de Q.**
+   - A la política: +1,1 puntos en la muestreada y +3,2 en la greedy, esta última con más
+     variación entre semillas.
+   - Al argmax de Q: pasa de 5,5 a 25,5 %, con mucha variación entre semillas.
+   - Es consistente con que Q extrapole menos cuando tiene una señal directa de la propia casa,
+     pero no lo probamos aparte.
+3. BC sigue imitando al criterio en los dos casos.
+
 Se implementó con asistencia de Codex (GPT-6.2 Sol); la corrida completa y su lectura, con Claude Code (Claude Opus 5.5).
