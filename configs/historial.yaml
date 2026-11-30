@@ -1,9 +1,9 @@
-# Historial offline de #7: pueblos sintéticos recorridos por el criterio actual.
+# Historial offline de #7: pueblos recorridos por el criterio actual.
 pueblo_base: configs/pueblo_dinamica.yaml
 pueblo_overrides:
   anios: 2
 fuente_consumos: sintetica
-grupo_hogares: null  # gancho para los grupos de hogares de ECD-UY (#2)
+grupo_hogares: null  # ECD-UY usa un grupo de hogares por split
 semillas:
   criterio: 7
   entrenamiento: {inicio: 1000, n: 50}
@@ -19,6 +19,13 @@ variantes:
   e005: {epsilon: 0.05}
   e020: {epsilon: 0.20}
   e005_sin_vecinos: {epsilon: 0.05, pueblo: {efecto_vecinos: false}}
+  e005_recetas: {epsilon: 0.05, pueblo: {recetas_robo: tdd2022, usar_cambio_consumo: true}}
+  e005_recetas_sin_cambio: {epsilon: 0.05, pueblo: {recetas_robo: tdd2022}}  # separa recetas de la feature nueva
+  e005_ecd: {epsilon: 0.05, fuente_consumos: ecd_uy}
+  e005_ecd_recetas:
+    epsilon: 0.05
+    fuente_consumos: ecd_uy
+    pueblo: {recetas_robo: tdd2022, usar_cambio_consumo: true}
 calibracion:
   # Regla fijada antes de mirar los resultados: en ambas variantes de vecinos la media de
   # aciertos está en `rango` y al menos `minimo_pct_en_rango` % de los pueblos también.

@@ -16,8 +16,8 @@ contra otras políticas en un simulador propio.
 |---|---|
 | Pueblo | 2.000 casas, 20 transformadores de 100 casas, 3 inspecciones por semana (7,8 % del pueblo por año) |
 | Paso / año | Un paso = una visita; un año = 156 pasos |
-| Consumos | [ECD-UY](https://www.nature.com/articles/s41597-022-01122-x): sampleamos ~5.000 hogares y agregamos a diario y mensual |
-| Robos con medidor | Las 6 recetas de [TDD2022](https://data.mendeley.com/datasets/c3c7329tjj/3) |
+| Consumos | Sintéticos por defecto (lognormal con estacionalidad). Con `fuente_consumos: ecd_uy`, series mensuales reales de [ECD-UY](https://www.nature.com/articles/s41597-022-01122-x): 10.000 hogares con datos completos (6.000 de entrenamiento, 4.000 de test), de enero de 2019 a octubre de 2020 |
+| Robos con medidor | Por defecto, fracción fija de 0,65 del consumo base (si se activa el balance, solo la parte adulterada del robo reduce la factura). Con `recetas_robo: tdd2022`, cada tramo sortea una de las cuatro recetas de [TDD2022](https://data.mendeley.com/datasets/c3c7329tjj/3) que pueden reducir el total mensual. |
 | Robos sin medidor | Con `usar_balance`, el 30 % de los kWh robados por cada infractor se consume fuera del medidor. El transformador mide el balance al cierre de cada mes, con 7 % de pérdidas técnicas sobre la entrada y ruido configurable. |
 | Dinámica | 5 % roba al inicio. Al encontrado lo frenamos 26 semanas y vuelve con prob. 0,5. Por cada 3 robos encontrados, 1 vecino del transformador deja de robar 8 semanas (Rincke y Traxler, 2011). Se reponen ladrones para que la cantidad quede estable. Cobro hacia atrás: hasta 12 meses, se cobra la mitad |
 | Historial | 2 años de visitas con el criterio actual (zona + reincidencia + denuncias con ruido) + fracción ε al azar. 50 pueblos de entrenamiento, 10 de test (hogares distintos) |
@@ -33,8 +33,9 @@ contra otras políticas en un simulador propio.
 
 **Experimentos:** E1 todos los métodos con ε = 5 %. E2 valor estimado vs real (DQN vs IQL).
 E3 τ = 0,5/0,7/0,9 × con/sin efecto vecinos. E4 ε = 0/5/20 % para IQL e imitación.
-Métricas: resultado neto por año, robos cada 100 visitas, semanas hasta encontrar, energía no
-recuperada. 3 semillas.
+Medimos el resultado neto y el saldo de las inspecciones por año, los robos cada 100 visitas,
+la demora y el porcentaje de tramos encontrados, y la energía no recuperada por año.
+Para los modelos reportamos media e IC del 95 % entre 3 semillas.
 
 ## Fechas
 
@@ -50,8 +51,10 @@ recuperada. 3 semillas.
 ## Estructura
 
 ```
-parte1_pueblo.ipynb  primer notebook, compara azar, regla fija y oráculo
-parte2_balance.ipynb segundo notebook, mide el faltante mensual por transformador
+parte1_pueblo.ipynb       1 · ¿Cómo es el pueblo que simulamos y qué ve la cooperativa?
+parte2_historial.ipynb    2 · ¿Qué datos deja la forma actual de inspeccionar?
+parte3_resultados.ipynb   3 · ¿Cuánto mejora cada método?
+parte4_que_aprendio.ipynb 4 · ¿Qué aprendió IQL y por qué fallan DQN y el clasificador?
 configs/          configuraciones YAML de pueblos, métodos y experimentos
 data/             datos crudos y procesados (no se versionan)
 docs/bitacora.md  bitácora para el caso de diagnóstico del informe
@@ -97,25 +100,55 @@ python -m pytest -q
 
 ### Notebooks
 
-Desde la raíz, instalá JupyterLab en el mismo entorno y abrí la parte 1.
+Los cuatro notebooks recorren el proyecto en orden sin entrenar ni simular adentro (todo el código de gráficos vive en [`src/robo_energia/notebooks.py`](src/robo_energia/notebooks.py) y lee los CSV de `outputs/results/`):
+
+1. [`parte1_pueblo.ipynb`](parte1_pueblo.ipynb) — Consumos sintéticos vs ECD-UY, recetas de TDD2022, señales (denuncias y balance) y dinámica a 2 años.
+2. [`parte2_historial.ipynb`](parte2_historial.ipynb) — Composición de visitas del criterio actual (`e000`/`e005`/`e020`), tasas por tipo y el hueco en "memoria alta sin antecedente".
+3. [`parte3_resultados.ipynb`](parte3_resultados.ipynb) — Comparación E1 (`e005`), reglas a mano, efecto de ε (E4) y de τ/vecinos (E3), resultado económico, recompensa de entrenamiento (E6) y robustez con recetas de robo y consumos reales (E5, E7).
+4. [`parte4_que_aprendio.ipynb`](parte4_que_aprendio.ipynb) — Qué casas elige cada política, sobreestimación de Q (E2) y el bucle de revisitas del clasificador y de `argmax Q`.
+
+Para regenerar los CSV auxiliares y re-ejecutar los cuatro notebooks desde la raíz (hace falta `python -m pip install jupyterlab` en el mismo entorno):
 
 ```bash
-python -m pip install jupyterlab
-python -m jupyterlab parte1_pueblo.ipynb
+PYTHONPATH=src python scripts/preparar_notebooks.py
+for nb in parte1_pueblo.ipynb parte2_historial.ipynb parte3_resultados.ipynb parte4_que_aprendio.ipynb; do
+  PYTHONPATH=src python -m nbconvert --to notebook --execute --inplace --ExecutePreprocessor.kernel_name=python3 "$nb"
+done
 ```
 
-[Parte 1 — El pueblo sintético](parte1_pueblo.ipynb) compara tres formas de
-elegir a quién visitar. El azar elige una casa disponible al azar. La regla fija
-prioriza denuncias, antecedentes de inspección y aciertos previos en la zona.
-El oráculo conoce de antemano qué casas roban. Cada política dispone de 156
-visitas por pueblo. La tabla muestra el porcentaje de visitas con hallazgo y
-cuántos domicilios distintos se descubrieron. [Resultados por semilla](outputs/results/pueblo_v0.csv).
+## Datos reales: ECD-UY
 
-[Parte 2 — Balance mensual](parte2_balance.ipynb) activa el robo sin medidor
-y compara zonas con y sin infractores. Podés correrla directamente desde la
-raíz con la misma instalación. Regenera las cifras y el gráfico a partir de
-[su configuración](configs/balance_transformador.yaml).
-[Distribución del balance por zona](outputs/figures/balance_transformador.png).
+Desde la raíz, con el entorno del proyecto activado, corré la descarga y después
+la consolidación:
+
+```bash
+PYTHONPATH=src python scripts/descargar_ecd_uy.py
+PYTHONPATH=src python scripts/descargar_ecd_uy.py --consolidar
+```
+
+`--listar` muestra tamaño y MD5 por mes. `--meses 201901 201902` limita la
+descarga a esos archivos y también obtiene `customers.csv` si falta. Podés
+retomar la descarga con el mismo comando: los agregados existentes se saltean.
+Reservá unos 2 GB de disco para el crudo más grande (1,38 GB) y los parquet. Se
+transfieren unos 24,1 GB en total. A 100 Mbps son unos 32 minutos de transferencia
+ideal, más el procesamiento. Calculá de una a varias horas según la conexión y
+el equipo. El CSV se lee dentro del tar y el tar se borra al terminar bien.
+Si el repo está en una carpeta sincronizada (Google Drive, Dropbox), mandá los
+crudos afuera con `ECD_UY_CRUDOS=/ruta/local` para no subir gigas a la nube.
+
+En `data/processed/ecd_uy/` quedan los `mensual_AAAAMM.parquet` de cada tar de
+origen. Cada fila usa el mes de Montevideo, por lo que un mes local puede
+aparecer en dos archivos. `--consolidar` reúne esos fragmentos sin usar la red y
+genera `consumo_mensual.parquet`, `hogares.parquet` y `estadisticas.csv` para los
+22 meses completos (enero de 2019 a octubre de 2020). Cada hogar de la muestra
+tiene al menos el 95 % de las lecturas válidas esperadas en cada mes y consumo
+medio positivo. La suma mensual excluye lecturas de más de 10 kWh por cuarto de
+hora y valores negativos, vacíos o no finitos. El registro de `runs/` guarda la
+configuración y los MD5 de los insumos.
+
+Los datos tienen licencia CC BY 4.0.
+[Chavat et al. (2022)](https://doi.org/10.1038/s41597-022-01122-x),
+[colección de Figshare](https://figshare.com/collections/_/5428608).
 
 ## Métodos offline y pueblo de juguete
 
@@ -152,6 +185,53 @@ En el pueblo grande (historial `e005`, #15):
 python scripts/entrenar_pueblo.py --config configs/pueblo_e005.yaml
 python scripts/entrenar_pueblo.py --pasos 1000 --semillas 0 --sin-copia   # prueba corta
 ```
+
+### Qué casas elige cada política
+
+```bash
+python scripts/analizar_comportamiento.py --corrida runs/<corrida_torch> --clasificador runs/<corrida_clf>
+```
+
+Vuelve a evaluar en vivo los checkpoints de la corrida, en los mismos pueblos de test y con las mismas
+semillas, y registra las features de cada casa elegida junto con la media de las casas disponibles en ese
+paso. `--clasificador` agrega las dos variantes de probabilidad del GBM y `--pueblos-test 2` sirve de
+prueba corta. Deja el detalle en la corrida de Torch y una tabla y una figura con su nombre en
+`outputs/results/` y `outputs/figures/`.
+
+### Clasificador supervisado con top-k (#9)
+
+```bash
+python scripts/generar_historial.py --config configs/historial.yaml
+python scripts/entrenar_clasificador.py --config configs/clasificador_e005.yaml
+```
+
+Si ya tenés un historial sin `cobro_kwh`, regeneralo con `--sobrescribir`. La
+logística y el gradient boosting aprenden de las visitas registradas. Cada uno
+ordena las casas por probabilidad de hallazgo (`prob`) o por kWh esperados de
+cobro (`valor`). El resumen de los pueblos de test queda en
+[`outputs/results/clasificador_e005.csv`](outputs/results/clasificador_e005.csv).
+La corrida guarda también `clasificacion.csv` con AUC y log-loss sobre las visitas
+del historial y la precisión semanal top-3 en el simulador, para validación y test.
+Usá `--historial data/processed/historial/e020` para cambiar de variante, o
+`--semillas 0 --pueblos-test 1 --sin-copia` para una prueba corta. Cada modelo
+se evalúa también `_sin_revisita`, que no vuelve a casas inspeccionadas sin
+hallazgo en las últimas 26 semanas. En e005, la logística acierta 1,2 % sola y
+27,2 % con esa regla (criterio 18,7, IQL muestreada 30,1).
+
+## Reglas escritas a mano
+
+¿Alcanza con una regla que mire lo mismo que IQL? `scripts/evaluar_reglas.py` evalúa el criterio
+actual sin exploración y tres reglas de puntaje con pesos fijados antes de correr (más peso a
+reincidentes, factura baja frente al transformador, balance del transformador) en los 10 pueblos
+de test del historial:
+
+```bash
+PYTHONPATH=src python scripts/generar_historial.py --config configs/historial.yaml --variantes e000 e005 e020
+PYTHONPATH=src python scripts/evaluar_reglas.py --historial data/processed/historial/e005
+```
+
+Copia el resumen a `outputs/results/reglas_<variante>.csv`. Ninguna regla supera al criterio sin
+exploración (20,2 %); IQL muestreada acierta 30,1 %.
 
 ## Contrato y registro de corridas
 

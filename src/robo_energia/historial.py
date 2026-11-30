@@ -25,19 +25,22 @@ import yaml
 from numpy.typing import NDArray
 
 from .datos import Lote
+from .ecd_uy import cargar_consumos
 from .interfaces import Observacion, Transicion
 from .registro import cargar_config
-from .pueblo import NOMBRES_FEATURES, Pueblo
+from .pueblo import NOMBRES_FEATURES, ConfiguracionPueblo, Pueblo
 
+RUTA_ECD_UY = Path(__file__).resolve().parents[2] / "data" / "processed" / "ecd_uy"
 _NOMBRE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
 _ESCALA_TASA_ZONA = 0.05  # tasa de hallazgos de la zona que equivale a un punto de puntaje
 _VISITADA = NOMBRES_FEATURES.index("visitada_esta_semana")
 # Claves del .npz: nada de la verdad del pueblo (quién roba) se guarda.
 _COLUMNAS_RESUMEN = ("n_pueblos", "media_aciertos", "desvio", "minimo", "maximo", "pct_en_rango")
-CLAVES_PUEBLO = (
+_CLAVES_PUEBLO_ORIGINALES = (
     "fotos", "paso", "accion", "r_simple", "r_economica", "gamma", "done", "prob_accion",
     "hallazgo", "semilla_pueblo",
 )
+CLAVES_PUEBLO = (*_CLAVES_PUEBLO_ORIGINALES, "cobro_kwh")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -87,13 +90,9 @@ class CriterioActual:
         self._memoria = nombres.index(_NOMBRE_MEMORIA) if _NOMBRE_MEMORIA in nombres else None
         self.ultima_prob = float("nan")
 
-    def _softmax(self, obs: Observacion) -> NDArray[np.float64]:
-        """Distribución de la parte softmax, con 0 en las casas no disponibles."""
+    def _puntaje(self, features: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Puntaje de cada casa disponible."""
         config = self.config
-        disponibles = obs.disponibles
-        if not disponibles.any():
-            raise ValueError("No hay casas disponibles.")
-        features = obs.features[disponibles].astype(np.float64)
         puntaje = (
             config.peso_denuncia * features[:, self._denuncia]
             + config.peso_antecedente * features[:, self._antecedente]
@@ -101,7 +100,16 @@ class CriterioActual:
         )
         if self._memoria is not None:
             puntaje -= config.peso_memoria * features[:, self._memoria]
-        pesos = np.exp((puntaje - puntaje.max()) / config.temperatura)
+        return puntaje
+
+    def _softmax(self, obs: Observacion) -> NDArray[np.float64]:
+        """Distribución de la parte softmax, con 0 en las casas no disponibles."""
+        disponibles = obs.disponibles
+        if not disponibles.any():
+            raise ValueError("No hay casas disponibles.")
+        features = obs.features[disponibles].astype(np.float64)
+        puntaje = self._puntaje(features)
+        pesos = np.exp((puntaje - puntaje.max()) / self.config.temperatura)
         distribucion = np.zeros(disponibles.size)
         distribucion[disponibles] = pesos / pesos.sum()
         return distribucion
@@ -145,15 +153,22 @@ def crear_pueblo(
     grupo_hogares: str | None = None,
     fuente_consumos: str = "sintetica",
 ) -> Pueblo:
-    """Crea el pueblo del historial.
-
-    Es el punto de enganche para los consumos reales de ECD-UY (#2). Hoy solo
-    existe la fuente sintética y `grupo_hogares` se ignora: queda en el
-    manifiesto para cuando haya grupos de hogares.
-    """
-    if fuente_consumos != "sintetica":
+    """Crea un pueblo sintético o uno que sortea hogares del grupo de ECD-UY."""
+    if fuente_consumos == "sintetica":
+        return Pueblo(**parametros)
+    if fuente_consumos != "ecd_uy":
         raise ValueError(f"fuente_consumos desconocida: {fuente_consumos}")
-    return Pueblo(**parametros)
+    if grupo_hogares is None:
+        raise ValueError("Indicá grupo_hogares para usar la fuente ecd_uy.")
+    grupos = cargar_consumos(RUTA_ECD_UY)
+    if grupo_hogares not in grupos:
+        raise ValueError(f"No hay un grupo '{grupo_hogares}' en hogares.parquet de ECD-UY.")
+    return Pueblo(consumos_hogares=grupos[grupo_hogares], **parametros)
+
+
+def grupo_hogares_de_split(grupos: Mapping[str, str] | str | None, split: str) -> str | None:
+    """Lee el grupo del split o el valor común de un manifiesto anterior."""
+    return grupos[split] if isinstance(grupos, Mapping) else grupos
 
 
 def _reconstruir(
@@ -212,6 +227,7 @@ def generar_pueblo(
     accion = np.zeros(pasos, dtype=dtype_accion)
     r_simple = np.zeros(pasos, dtype=np.float32)
     r_economica = np.full(pasos, np.nan)
+    cobro_kwh = np.full(pasos, np.nan)
     gamma = np.zeros(pasos, dtype=np.float32)
     done = np.zeros(pasos, dtype=bool)
     prob_accion = np.zeros(pasos)
@@ -234,6 +250,7 @@ def generar_pueblo(
         accion[t] = casa
         r_simple[t] = info["r_simple"]
         r_economica[t] = info.get("r_economica", np.nan)
+        cobro_kwh[t] = info.get("cobro_kwh", np.nan)
         gamma[t] = descuento
         done[t] = fin
         prob_accion[t] = criterio.ultima_prob
@@ -263,6 +280,7 @@ def generar_pueblo(
         "accion": accion,
         "r_simple": r_simple,
         "r_economica": r_economica,
+        "cobro_kwh": cobro_kwh,
         "gamma": gamma,
         "done": done,
         "prob_accion": prob_accion,
@@ -282,11 +300,15 @@ def guardar_pueblo(ruta: str | Path, arrays: Mapping[str, NDArray]) -> None:
 
 
 def cargar_pueblo(ruta: str | Path) -> dict[str, NDArray]:
-    """Carga un `.npz` de `guardar_pueblo`; falla si las claves no son exactamente la lista blanca."""
+    """Carga un pueblo; completa con NaN el cobro ausente en historiales viejos."""
     with np.load(ruta, allow_pickle=False) as archivo:
-        if set(archivo.files) != set(CLAVES_PUEBLO):
-            raise ValueError(f"{ruta} no tiene exactamente las claves {CLAVES_PUEBLO}.")
-        return {clave: archivo[clave] for clave in CLAVES_PUEBLO}
+        claves = set(archivo.files)
+        if claves not in (set(CLAVES_PUEBLO), set(_CLAVES_PUEBLO_ORIGINALES)):
+            raise ValueError(f"{ruta} no tiene las claves del historial (cobro_kwh es opcional).")
+        pueblo = {clave: archivo[clave] for clave in archivo.files}
+    if "cobro_kwh" not in pueblo:
+        pueblo["cobro_kwh"] = np.full(pueblo["accion"].shape, np.nan)
+    return pueblo
 
 
 def crear_manifiesto(
@@ -298,7 +320,12 @@ def crear_manifiesto(
     fuente_consumos: str = "sintetica",
 ) -> dict[str, Any]:
     """Describe una variante del historial: formato, features, calendario, criterio y semillas."""
-    pueblo = crear_pueblo(parametros, grupo_hogares, fuente_consumos)
+    grupos = grupo_hogares
+    if fuente_consumos == "ecd_uy":
+        grupos = {"entrenamiento": "entrenamiento", "test": "test"}
+        # Validar el tamaño de test antes de generar cualquier historial.
+        crear_pueblo(parametros, grupos["test"], fuente_consumos)
+    pueblo = crear_pueblo(parametros, grupo_hogares_de_split(grupos, "entrenamiento"), fuente_consumos)
     config = pueblo.configuracion
     return {
         "formato": 1,
@@ -310,7 +337,7 @@ def crear_manifiesto(
         "parametros": dict(parametros),
         "semilla_criterio": int(semilla_criterio),
         "splits": {nombre: [int(semilla) for semilla in valores] for nombre, valores in splits.items()},
-        "grupo_hogares": grupo_hogares,
+        "grupo_hogares": grupos,
         "fuente_consumos": fuente_consumos,
     }
 
@@ -334,6 +361,8 @@ class DatasetHistorial:
     marcando como visitadas las acciones previas de la semana; la siguiente
     observación abre la foto de la semana siguiente (sin marcas) en el último
     paso de la semana, y usa la foto final con todo ocupado al terminar.
+    La escala multiplica la recompensa de los lotes. Con `escala_recompensa=None`,
+    se calcula en entrenamiento para igualar el desvío de la recompensa simple.
     """
 
     def __init__(
@@ -342,9 +371,13 @@ class DatasetHistorial:
         split: str = "entrenamiento",
         recompensa: str = "simple",
         semillas: Sequence[int] | None = None,
+        *,
+        escala_recompensa: float | None = 1.0,
     ) -> None:
-        if recompensa not in ("simple", "economica"):
-            raise ValueError("recompensa debe ser 'simple' o 'economica'.")
+        if recompensa not in ("simple", "cobro", "economica"):
+            raise ValueError("recompensa debe ser 'simple', 'cobro' o 'economica'.")
+        if escala_recompensa is None and split != "entrenamiento":
+            raise ValueError("La escala de la recompensa solo se calcula con el split de entrenamiento.")
         carpeta = Path(carpeta)
         manifiesto = yaml.safe_load((carpeta / "manifiesto.yaml").read_text(encoding="utf-8"))
         rutas = sorted((carpeta / split).glob("pueblo_*.npz"))
@@ -376,7 +409,27 @@ class DatasetHistorial:
         self._prob_accion = np.stack([pueblo["prob_accion"] for pueblo in pueblos])
         if recompensa == "economica" and np.isnan(self._r_economica).any():
             raise ValueError("Hay transiciones sin recompensa económica.")
-        self._recompensa = self._r_simple if recompensa == "simple" else self._r_economica
+        if recompensa == "cobro":
+            cobros = np.stack([pueblo["cobro_kwh"] for pueblo in pueblos])
+            if not np.isfinite(cobros).all():
+                raise ValueError("La recompensa 'cobro' requiere cobro_kwh válido en todas las transiciones.")
+            config = ConfiguracionPueblo(**manifiesto["parametros"])
+            recompensas = config.tarifa_kwh * cobros - config.costo_visita
+        else:
+            recompensas = self._r_simple if recompensa == "simple" else self._r_economica
+
+        if escala_recompensa is None:
+            escala_recompensa = 1.0
+            if recompensa != "simple":
+                desvio_simple = self._r_simple.std(dtype=np.float64)
+                desvio = recompensas.std(dtype=np.float64)
+                if not np.isfinite([desvio_simple, desvio]).all() or min(desvio_simple, desvio) <= 0:
+                    raise ValueError("Para calcular la escala, ambas recompensas necesitan desvío finito y positivo.")
+                escala_recompensa = desvio_simple / desvio
+        self.escala_recompensa = float(escala_recompensa)
+        if not np.isfinite(self.escala_recompensa) or self.escala_recompensa <= 0:
+            raise ValueError("La escala de la recompensa debe ser finita y positiva.")
+        self._recompensa = recompensas if self.escala_recompensa == 1 else recompensas * self.escala_recompensa
 
     def __len__(self) -> int:
         return self._accion.size

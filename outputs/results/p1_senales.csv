@@ -1,0 +1,5 @@
+grupo,tasa_denuncia_pct,fraccion_denuncias_pct,casas_denunciadas_por_semana,tasa_acierto_visita_pct
+ladrones,30.047574723342642,22.638936508431257,27.935576923076923,nan
+honestas,5.005722756402176,77.36106349156874,95.46057692307693,nan
+visita_con_denuncia,nan,nan,nan,19.347240915208612
+visita_con_antecedente,nan,nan,nan,25.524861878453038
