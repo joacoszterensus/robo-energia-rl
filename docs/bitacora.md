@@ -502,3 +502,78 @@ para el oráculo. La demora se lee junto con la cobertura de tramos: el azar det
 su media de 47,62 semanas corresponde a ese grupo.
 
 Se implementó con asistencia de Codex (GPT-6.2 Sol) y la revisión la hizo Claude Code (Claude Opus 5.5).
+
+### 2026-11-29 — Diseño de la recompensa: aciertos, cobro y pérdida del pueblo (#20)  (Martin)
+
+**Síntoma.** Como quedó anotado el 20/11, la recompensa económica le imputa a la visita que
+cierra el mes la pérdida de todo el pueblo. Ese cargo explica casi toda la varianza de la
+recompensa y la observación no identifica la semana del mes. A Q le cuesta distinguir cuánto
+del resultado se debe a la casa elegida.
+
+**Hipótesis.**
+
+1. La pérdida imputada al cierre de mes funciona como ruido para Q. Entrenar con `economica`
+   no mejora el resultado neto frente a `simple` y `cobro`.
+2. Entrenar con `cobro` cambia qué casas elige IQL frente a `simple`. Recupera más energía
+   por hallazgo a cambio de acertar menos visitas.
+3. Entrenar con `simple` ya captura casi todo el valor económico porque el cobro y el acierto
+   están muy correlacionados.
+
+**Experimento.** Entrenar IQL con `simple`, `cobro` (tarifa por kWh cobrado menos costo de
+visita) y `economica` (la que guarda el simulador). Usar el mismo historial e005, las mismas
+semillas, hiperparámetros y cantidad de pasos. Multiplicar cada recompensa por un factor
+positivo para igualar su desvío al de `simple` en las transiciones de entrenamiento. Evaluar
+`iql_muestreada` en los mismos pueblos de test y reportar las medias y los IC entre semillas,
+junto con azar, criterio y oráculo. Comparar los aciertos, el cobro, el resultado de las
+inspecciones, el resultado neto y la cobertura de tramos.
+
+Las tres corridas usan configs gemelas (`configs/e6_recompensa_{simple,cobro,economica}.yaml`),
+que solo cambian la recompensa y su escala, en la misma máquina. Las comparó
+`scripts/comparar_recompensas.py`.
+
+Para la tercera hipótesis no fijamos de antemano un margen de "casi todo el valor", así que esa
+parte queda descriptiva. Los hallazgos también cambian la pérdida futura del pueblo, así que la
+comparación de políticas no separa cuánto del efecto viene del ruido de los cierres.
+
+**Evidencia.** Corridas en la VM de GCP (L4, `cuda`), commit `76c95ff`, árbol limpio:
+`runs/20261129T232534Z_e6_recompensa_simple`, `runs/20261129T234336Z_e6_recompensa_cobro` y
+`runs/20261130T000141Z_e6_recompensa_economica`. Escalas calculadas en entrenamiento: 1 para
+simple, 1,51 × 10⁻⁵ para cobro y 1,17 × 10⁻⁶ para económica. Historial e005 regenerado en la VM:
+coincide con el de la Mac en acciones, fotos, hallazgos y recompensa simple, y difiere solo en
+redondeos de float64 (≤ 1e-9 ARS en la económica).
+
+La corrida simple reproduce E1, entrenado por Joaquín en otra máquina: IQL muestreada da
+30,45 ± 0,42 contra 30,1 ± 0,4, e IQL greedy 24,0 contra 24,6.
+
+Totales de 2 años, media ± desvío entre las 3 semillas.
+[Tabla completa](../outputs/results/e6_recompensa.csv).
+
+| IQL muestreada entrenado con… | Aciertos cada 100 visitas | Ladrones distintos | Cobro (kWh) | kWh por hallazgo | Pérdida del pueblo (kWh) | Resultado neto (M ARS) | Tramos encontrados (%) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `simple` | **30,45 ± 0,42** | **59,2** | 28.745 | 303 | 215.114 | −37,32 ± 0,98 | **48,8** |
+| `cobro` | 27,00 ± 0,72 | 53,4 | **34.738** | **412** | **192.234** | **−32,98 ± 0,49** | 46,0 |
+| `economica` | 19,34 ± 0,38 | 37,2 | 21.328 | 353 | 216.224 | −38,59 ± 0,09 | 38,2 |
+| criterio (referencia) | 18,65 | 35,1 | 19.392 | 333 | 218.964 | −39,30 | 37,3 |
+| oráculo (referencia) | 100,00 | 193,0 | 47.055 | 151 | 157.934 | −25,99 | 83,1 |
+
+En las transiciones de entrenamiento, la recompensa simple y la de cobro tienen correlación 0,71.
+La económica tiene 0,06 con cualquiera de las dos: lo que pasó en la visita no explica casi nada
+de su varianza.
+
+**Lección.**
+1. **Hipótesis 1, se sostiene.** Entrenado con la recompensa económica, IQL queda peor que con
+   la simple en todo, incluso en plata (−38,6 contra −37,3 M), y casi empata con el criterio.
+   La pérdida del pueblo cargada al cierre de mes es, para Q, ruido que la casa elegida no
+   explica (correlación 0,06).
+2. **Hipótesis 2, se sostiene.** Pagarle por kWh cobrados cambia qué casas elige:
+   - Acierta 3,5 puntos menos, pero recupera 36 % más kWh por hallazgo y 21 % más energía en total.
+   - Es la mejor de las tres en resultado neto (+4,3 M frente a simple).
+   - Baja la pérdida del pueblo en 23.000 kWh: encontrar a los que más roban también corta más robo.
+3. **Hipótesis 3, no se sostiene en plata.** La simple no captura todo el valor. Si el objetivo es
+   la caja, conviene la recompensa de cobro; si es encontrar ladrones distintos o tramos, la simple.
+
+Con estos supuestos de tarifa y costo, ninguna política cubre las visitas, ni el oráculo. La
+comparación relativa vale; el signo del resultado depende de dos números que todavía son
+provisorios.
+
+Se implementó con asistencia de Codex (GPT-6.2 Sol); la corrida completa y su lectura, con Claude Code (Claude Opus 5.5).
