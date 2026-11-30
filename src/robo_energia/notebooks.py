@@ -1058,102 +1058,91 @@ def resultado_economico(
 def recompensas(
     resultados: Path = RUTA_RESULTADOS, figuras: Path = RUTA_FIGURAS
 ) -> tuple[Path, pd.DataFrame]:
-    """E6: compara funciones de recompensa de entrenamiento (pendiente de #20)."""
+    """E6: IQL muestreada entrenado con tres recompensas, contra criterio y azar (totales de 2 años)."""
     datos = _leer_csv(resultados / "e6_recompensa.csv").copy()
-    datos["neto_m_ars"] = datos["recompensa_economica_total_media"] / 1e6
-    recomps = list(dict.fromkeys(datos["recompensa"]))
-    pols = list(dict.fromkeys(datos["politica"]))
-
-    fig, (ax_ac, ax_neto) = plt.subplots(1, 2, figsize=(11.2, 4.4), layout="constrained")
-    x = np.arange(len(recomps))
-    w = min(0.75 / max(len(pols), 1), 0.25)
-
-    for idx, pol in enumerate(pols):
-        g = datos[datos["politica"] == pol].set_index("recompensa").reindex(recomps)
-        fc, ec, hatch = _estilo_politica(pol)
-        pos = x + (idx - (len(pols) - 1) / 2) * w
-        err_ac = _limpiar_desvio(g, "aciertos_pct_desvio_semillas")
-        err_n = _limpiar_desvio(g, "recompensa_economica_total_desvio_semillas") / 1e6
-        b1 = ax_ac.bar(
-            pos, g["aciertos_pct_media"], yerr=err_ac if err_ac.any() else None,
-            width=w, color=fc, edgecolor=ec, hatch=hatch, label=_etiqueta(pol), capsize=2.5,
-        )
-        _anotar_barras_v(ax_ac, b1, errores=err_ac, decimales=1)
-        b2 = ax_neto.bar(
-            pos, g["neto_m_ars"], yerr=err_n if err_n.any() else None,
-            width=w, color=fc, edgecolor=ec, hatch=hatch, capsize=2.5,
-        )
-        _anotar_barras_v(ax_neto, b2, errores=err_n, decimales=1)
-
-    ax_ac.set_xticks(x, recomps)
-    ax_ac.set(title="Aciertos cada 100 visitas", ylabel="Aciertos cada 100 visitas", ylim=(0, float(datos["aciertos_pct_media"].max()) * 1.25))
-    _estilo_eje(ax_ac, "y")
-    ax_ac.legend(frameon=False, loc="upper right", fontsize=8.5)
-
-    ax_neto.set_xticks(x, recomps)
-    ax_neto.set(title="Resultado neto en 2 años", ylabel="Millones ARS", ylim=(float(datos["neto_m_ars"].min()) * 1.25, 0.5))
-    _estilo_eje(ax_neto, "y")
-
-    fig.suptitle("E6: efecto de la recompensa de entrenamiento", fontsize=12.5, fontweight="bold", color=TEXTO_OSCURO)
-    ruta = _guardar(fig, figuras / "p3_e6_recompensas.png")
-
-    cols = [
-        "recompensa", "politica", "aciertos_pct_media", "cobro_kwh_total_media",
-        "resultado_inspecciones_ars_media", "recompensa_economica_total_media", "pct_tramos_encontrados_media",
+    nombres = {"simple": "IQL · recompensa simple", "cobro": "IQL · cobro de la visita", "economica": "IQL · económica"}
+    datos["fila"] = [
+        nombres.get(r, _etiqueta(p)) if isinstance(r, str) else _etiqueta(p)
+        for r, p in zip(datos["recompensa"], datos["politica"])
     ]
-    return ruta, datos[[c for c in cols if c in datos.columns]].copy()
+    orden = list(nombres.values()) + [_etiqueta("criterio"), _etiqueta("azar")]
+    datos = datos.set_index("fila").reindex(orden).reset_index()
+    datos["neto_m_ars"] = datos["recompensa_economica_total_media"] / 1e6
+
+    paneles = (
+        ("aciertos_pct_media", "Aciertos cada 100 visitas", 1, ""),
+        ("cobro_kwh_total_media", "kWh cobrados en 2 años", 0, ""),
+        ("neto_m_ars", "Resultado neto en 2 años (M ARS)", 1, " M"),
+    )
+    fig, ejes = plt.subplots(1, 3, figsize=(12.6, 3.6), sharey=True, layout="constrained")
+    y = np.arange(len(datos))
+    for ax, (col, titulo, dec, suf) in zip(ejes, paneles):
+        vals = datos[col].to_numpy(dtype=float)
+        for k, pol in enumerate(datos["politica"]):
+            fc, ec, hatch = _estilo_politica(pol)
+            ax.barh(k, vals[k], height=0.62, color=fc, edgecolor=ec, hatch=hatch)
+        _anotar_barras_h(ax, vals, decimales=dec, sufijo=suf)
+        extremo = float(np.nanmax(np.abs(vals)))
+        ax.set(title=titulo, xlim=(-extremo * 1.3, 0) if (vals < 0).all() else (0, extremo * 1.3))
+        _estilo_eje(ax, "x")
+    ejes[0].set_yticks(y, datos["fila"])
+    ejes[0].invert_yaxis()
+    fig.suptitle(
+        "Pagarle a IQL por kWh cobrados acierta menos pero deja más plata; la recompensa económica empeora todo",
+        fontsize=11.5, fontweight="bold", color=TEXTO_OSCURO,
+    )
+    ruta = _guardar(fig, figuras / "p3_e6_recompensas.png")
+    tabla = datos[["fila", "aciertos_pct_media", "cobro_kwh_total_media", "neto_m_ars"]].copy()
+    return ruta, tabla.round({"aciertos_pct_media": 1, "cobro_kwh_total_media": 0, "neto_m_ars": 1})
 
 
 def robustez(
     resultados: Path = RUTA_RESULTADOS, figuras: Path = RUTA_FIGURAS
 ) -> tuple[Path, pd.DataFrame]:
-    """E5/E7: compara criterio, BC muestreada e IQL en recetas TDD2022 y consumos ECD-UY vs e005."""
+    """E5/E7: aciertos de criterio, BC e IQL con consumos sintéticos o reales, robo fijo o recetas."""
     base = _leer_csv(resultados / "resultados_pueblo.csv")
     if "historial" in base.columns:
         base = base[base["historial"] == "e005"].copy()
-
     escenarios = (
-        ("e005 (sintético fijo)", base),
-        ("e005 recetas", _leer_csv(resultados / "pueblo_e005_recetas.csv")),
-        ("e005 recetas s/cambio", _leer_csv(resultados / "pueblo_e005_recetas_sin_cambio.csv")),
-        ("e005 ECD-UY", _leer_csv(resultados / "pueblo_e005_ecd.csv")),
-        ("e005 ECD-UY + recetas", _leer_csv(resultados / "pueblo_e005_ecd_recetas.csv")),
+        ("Sintético\nrobo fijo (E1)", base),
+        ("Sintético\nrecetas (E5)", _leer_csv(resultados / "pueblo_e005_recetas.csv")),
+        ("Real (ECD-UY)\nrobo fijo (E7)", _leer_csv(resultados / "pueblo_e005_ecd.csv")),
+        ("Real (ECD-UY)\nrecetas (E7)", _leer_csv(resultados / "pueblo_e005_ecd_recetas.csv")),
     )
-    pols = ("criterio", "bc_muestreada", "iql_greedy", "iql_muestreada")
+    pols = ("criterio", "bc_muestreada", "iql_muestreada")
     partes = []
-    for nombre_esc, df_esc in escenarios:
-        sub = df_esc[df_esc["politica"].isin(pols)].copy()
-        sub["escenario"] = nombre_esc
+    for nombre, df in escenarios:
+        sub = df[df["politica"].isin(pols)].copy()
+        sub["escenario"] = nombre
         partes.append(sub)
     todo = pd.concat(partes, ignore_index=True)
 
     fig, ax = plt.subplots(figsize=(10.2, 4.4), layout="constrained")
-    nombres_esc = [n for n, _ in escenarios]
-    x = np.arange(len(nombres_esc))
-    w = 0.19
-    for idx, pol in enumerate(pols):
-        g = todo[todo["politica"] == pol].set_index("escenario").reindex(nombres_esc)
+    nombres = [n for n, _ in escenarios]
+    x = np.arange(len(nombres))
+    w = 0.26
+    for k, pol in enumerate(pols):
+        g = todo[todo["politica"] == pol].set_index("escenario").reindex(nombres)
         fc, ec, hatch = _estilo_politica(pol)
-        pos = x + (idx - (len(pols) - 1) / 2) * w
         err = _limpiar_desvio(g, "aciertos_pct_desvio_semillas")
         barras = ax.bar(
-            pos, g["aciertos_pct_media"], yerr=err if err.any() else None,
+            x + (k - 1) * w, g["aciertos_pct_media"], yerr=err if err.any() else None,
             width=w, color=fc, edgecolor=ec, hatch=hatch, capsize=2.5, label=_etiqueta(pol),
         )
         _anotar_barras_v(ax, barras, errores=err, decimales=1)
-
-    ax.set_xticks(x, nombres_esc, rotation=12)
+    ax.axvline(1.5, color=GRILLA, linewidth=1.2)
+    ax.set_xticks(x, nombres)
     ax.set(
-        title="E5/E7: robustez frente a recetas de robo TDD2022 y consumos reales ECD-UY",
+        title="Con consumos reales IQL sigue 10 puntos arriba del criterio; la suba por las recetas era del consumo sintético",
         ylabel="Aciertos cada 100 visitas",
-        ylim=(0, float(todo["aciertos_pct_media"].max()) * 1.25),
+        ylim=(0, float(todo["aciertos_pct_media"].max()) * 1.2),
     )
+    ax.title.set_fontsize(11)
     _estilo_eje(ax, "y")
-    ax.legend(frameon=False, ncols=2, loc="upper right", fontsize=8.5)
+    ax.legend(frameon=False, ncols=3, loc="upper left", fontsize=8.5)
     ruta = _guardar(fig, figuras / "p3_robustez.png")
-
-    tabla = todo[["escenario", "politica", "aciertos_pct_media", "aciertos_pct_desvio_semillas"]].copy()
-    return ruta, tabla
+    tabla = todo.pivot_table(index="escenario", columns="politica", values="aciertos_pct_media", sort=False)
+    return ruta, tabla[list(pols)].round(1)
 
 
 # ---------------------------------------------------------------------------

@@ -995,7 +995,7 @@ Se implementó con asistencia de Codex (GPT-6.2 Sol); la corrida completa y su l
 Se reemplazaron `parte1_pueblo.ipynb` y `parte2_balance.ipynb` por cuatro notebooks livianos (`parte1_pueblo.ipynb`, `parte2_historial.ipynb`, `parte3_resultados.ipynb`, `parte4_que_aprendio.ipynb`) que solo leen CSV de `outputs/results/` mediante `src/robo_energia/notebooks.py`:
 - Parte 1: consumo sintético vs ECD-UY, recetas de TDD2022 a escala mensual, denuncias y balance por transformador, y dinámica a 2 años.
 - Parte 2: qué visita el criterio en `e000`/`e005`/`e020`, aciertos por tipo, casas nunca visitadas (~90 %) y el hueco de "memoria alta sin antecedente" (3 de 15.600 visitas en `e005`).
-- Parte 3: comparación E1, reglas a mano vs IQL, E4 (ε), E3 (τ y vecinos) y resultado económico; además quedan listas y testeadas `recompensas()` (E6) y `robustez()` (E5/E7).
+- Parte 3: comparación E1, reglas a mano vs IQL, E4 (ε), E3 (τ y vecinos) y resultado económico; recompensa de entrenamiento (E6) y robustez con recetas y consumos reales (E5/E7).
 - Parte 4: sobreestimación de Q (E2), el bucle de revisitas en el clasificador y `comportamiento()` (lista y testeada para cuando corra #21 completo).
 
 Los insumos derivados de simulaciones e historiales se precalcularon con `scripts/preparar_notebooks.py` (`runs/20261130T001957Z_preparar_notebooks`). Se implementó con asistencia de Gemini 4 Hydrogen (agy).

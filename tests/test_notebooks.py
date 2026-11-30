@@ -219,28 +219,33 @@ def test_parte3_figuras_y_pendientes(tmp_path):
     assert ruta.is_file()
     assert list(df.columns) == ["politica", "etiqueta", "neto_m_ars", "cobro_kwh"]
 
-    _escribir(res / "e6_recompensa.csv", pd.DataFrame([
-        {
-            "recompensa": rec, "politica": pol,
-            "aciertos_pct_media": 29.0 if rec == "simple" else 28.0,
-            "cobro_kwh_total_media": 25000.0,
-            "resultado_inspecciones_ars_media": -5_000_000.0,
-            "recompensa_economica_total_media": -36_000_000.0,
-            "pct_tramos_encontrados_media": 45.0,
-        }
-        for rec in ("simple", "economica")
-        for pol in ("iql_muestreada", "bc_muestreada")
-    ]))
+    # Mismo formato que escribe scripts/comparar_recompensas.py: las referencias van sin recompensa.
+    filas_e6 = [
+        {"recompensa": rec, "politica": "iql_muestreada", "aciertos_pct_media": a,
+         "cobro_kwh_total_media": c, "recompensa_economica_total_media": n}
+        for rec, a, c, n in (("simple", 30.4, 28745.0, -37.3e6), ("cobro", 27.0, 34738.0, -33.0e6),
+                             ("economica", 19.3, 21328.0, -38.6e6))
+    ] + [
+        {"recompensa": None, "politica": pol, "aciertos_pct_media": a,
+         "cobro_kwh_total_media": c, "recompensa_economica_total_media": n}
+        for pol, a, c, n in (("azar", 5.2, 8573.0, -42.7e6), ("criterio", 18.7, 19392.0, -39.3e6),
+                             ("oraculo", 100.0, 47055.0, -26.0e6))
+    ]
+    _escribir(res / "e6_recompensa.csv", pd.DataFrame(filas_e6))
     ruta, df = notebooks.recompensas(resultados=res, figuras=fig)
     assert ruta.is_file()
-    assert {"recompensa", "politica", "aciertos_pct_media", "recompensa_economica_total_media"} <= set(df.columns)
+    assert list(df["fila"]) == [
+        "IQL · recompensa simple", "IQL · cobro de la visita", "IQL · económica",
+        notebooks._etiqueta("criterio"), notebooks._etiqueta("azar"),
+    ]
+    assert df.loc[df["fila"] == "IQL · cobro de la visita", "neto_m_ars"].item() == -33.0
 
-    for nombre in ("pueblo_e005_recetas.csv", "pueblo_e005_recetas_sin_cambio.csv", "pueblo_e005_ecd.csv", "pueblo_e005_ecd_recetas.csv"):
+    for nombre in ("pueblo_e005_recetas.csv", "pueblo_e005_ecd.csv", "pueblo_e005_ecd_recetas.csv"):
         _escribir(res / nombre, _resumen_minimo(["criterio", "bc_muestreada", "iql_greedy", "iql_muestreada"]))
     ruta, df = notebooks.robustez(resultados=res, figuras=fig)
     assert ruta.is_file()
-    assert list(df.columns) == ["escenario", "politica", "aciertos_pct_media", "aciertos_pct_desvio_semillas"]
-    assert len(df) == 20
+    assert list(df.columns) == ["criterio", "bc_muestreada", "iql_muestreada"]
+    assert df.shape == (4, 3)
 
 
 def test_parte4_figuras_y_comportamiento(tmp_path):
