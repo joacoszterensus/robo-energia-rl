@@ -1,0 +1,21 @@
+# Supervisado + top-k (#9). Hiperparámetros fijos para todos los historiales.
+historial: data/processed/historial/e005
+semillas: [0, 1, 2]
+hilos: 1
+pueblos_validacion: 10  # últimos pueblos del split de entrenamiento, separados del ajuste
+normalizacion:         # como en pueblo_e005; estadísticas de las visitas del ajuste
+  consumo_facturado_kwh: log_z
+  consumo_facturado_promedio_transformador_kwh: log_z
+  visitada_esta_semana: identidad
+  denuncia_semana: identidad
+  antecedente_positivo: identidad
+  tasa_hallazgos_zona: z
+  balance_transformador_kwh: z
+  balance_disponible: identidad
+  inspeccion_sin_hallazgo_reciente: identidad
+clasificadores:
+  logistica: {C: 1.0, max_iter: 500}
+  gbm: {learning_rate: 0.1, max_iter: 100, max_leaf_nodes: 15, min_samples_leaf: 20, early_stopping: false}
+regresor: {learning_rate: 0.1, max_iter: 100, max_leaf_nodes: 15, min_samples_leaf: 20, early_stopping: false}
+evaluacion:
+  pueblos_test: null  # null = todos los pueblos de test del manifiesto

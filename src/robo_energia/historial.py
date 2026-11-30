@@ -34,10 +34,11 @@ _ESCALA_TASA_ZONA = 0.05  # tasa de hallazgos de la zona que equivale a un punto
 _VISITADA = NOMBRES_FEATURES.index("visitada_esta_semana")
 # Claves del .npz: nada de la verdad del pueblo (quién roba) se guarda.
 _COLUMNAS_RESUMEN = ("n_pueblos", "media_aciertos", "desvio", "minimo", "maximo", "pct_en_rango")
-CLAVES_PUEBLO = (
+_CLAVES_PUEBLO_ORIGINALES = (
     "fotos", "paso", "accion", "r_simple", "r_economica", "gamma", "done", "prob_accion",
     "hallazgo", "semilla_pueblo",
 )
+CLAVES_PUEBLO = (*_CLAVES_PUEBLO_ORIGINALES, "cobro_kwh")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -217,6 +218,7 @@ def generar_pueblo(
     accion = np.zeros(pasos, dtype=dtype_accion)
     r_simple = np.zeros(pasos, dtype=np.float32)
     r_economica = np.full(pasos, np.nan)
+    cobro_kwh = np.full(pasos, np.nan)
     gamma = np.zeros(pasos, dtype=np.float32)
     done = np.zeros(pasos, dtype=bool)
     prob_accion = np.zeros(pasos)
@@ -239,6 +241,7 @@ def generar_pueblo(
         accion[t] = casa
         r_simple[t] = info["r_simple"]
         r_economica[t] = info.get("r_economica", np.nan)
+        cobro_kwh[t] = info.get("cobro_kwh", np.nan)
         gamma[t] = descuento
         done[t] = fin
         prob_accion[t] = criterio.ultima_prob
@@ -268,6 +271,7 @@ def generar_pueblo(
         "accion": accion,
         "r_simple": r_simple,
         "r_economica": r_economica,
+        "cobro_kwh": cobro_kwh,
         "gamma": gamma,
         "done": done,
         "prob_accion": prob_accion,
@@ -287,11 +291,15 @@ def guardar_pueblo(ruta: str | Path, arrays: Mapping[str, NDArray]) -> None:
 
 
 def cargar_pueblo(ruta: str | Path) -> dict[str, NDArray]:
-    """Carga un `.npz` de `guardar_pueblo`; falla si las claves no son exactamente la lista blanca."""
+    """Carga un pueblo; completa con NaN el cobro ausente en historiales viejos."""
     with np.load(ruta, allow_pickle=False) as archivo:
-        if set(archivo.files) != set(CLAVES_PUEBLO):
-            raise ValueError(f"{ruta} no tiene exactamente las claves {CLAVES_PUEBLO}.")
-        return {clave: archivo[clave] for clave in CLAVES_PUEBLO}
+        claves = set(archivo.files)
+        if claves not in (set(CLAVES_PUEBLO), set(_CLAVES_PUEBLO_ORIGINALES)):
+            raise ValueError(f"{ruta} no tiene las claves del historial (cobro_kwh es opcional).")
+        pueblo = {clave: archivo[clave] for clave in archivo.files}
+    if "cobro_kwh" not in pueblo:
+        pueblo["cobro_kwh"] = np.full(pueblo["accion"].shape, np.nan)
+    return pueblo
 
 
 def crear_manifiesto(
