@@ -153,14 +153,14 @@ Para las políticas de π reportamos dos modos: **greedy** (la casa de mayor pro
 |---|---|---|
 | Azar | 5,2 | 15,6 |
 | Criterio actual | 18,7 | 35,1 |
-| Criterio actual sin visitas al azar | 20,2 ± 1,8 | 39,2 |
-| Mejor regla escrita a mano (criterio + reincidentes + factura + balance) | 19,4 ± 0,8 | 35,9 |
+| Criterio actual sin visitas al azar | 20,2 ± 0,6 | 39,2 |
+| Mejor regla escrita a mano (criterio + reincidentes + factura + balance) | 19,4 ± 0,3 | 35,9 |
 | BC muestreada | 18,9 ± 0,2 | 36,0 |
 | DQN offline | 1,0 ± 0,1 | 3,2 |
 | IQL greedy | 24,6 ± 0,5 | 47,0 |
 | **IQL muestreada** | **30,1 ± 0,4** | **58,6** |
 | Clasificador top-k (GBM / logística) | 11,3 / 1,2 | 35,3 / 3,6 |
-| Clasificador top-k sin revisita (GBM / logística) | 24,4 / 27,2 | 75,8 / 61,8 |
+| Clasificador top-k sin revisita (GBM / logística) | 24,4 / 27,1 | 75,8 / 61,8 |
 | Oráculo | 100 | 193 |
 
 IQL encuentra un 67 % más de infractores distintos que el criterio actual con las mismas visitas. BC
@@ -173,14 +173,14 @@ dan lo mismo.
 el clasificador cae a 10,5–11,3 % (el criterio da 19,4 %), mientras IQL muestreada se mantiene en 29 %.
 Sin exploración, todas las visitas etiquetadas tienen denuncia y el clasificador no aprende a ordenar
 casas que el criterio nunca eligió. Con más visitas al azar (ε = 20 %) o sin efecto vecinos, la logística
-sin revisita acierta 27,2–27,6 %; la versión sin regla de la logística cae en el bucle con todos los
+sin revisita acierta 27,1–27,6 %; la versión sin regla de la logística cae en el bucle con todos los
 historiales (91–98 % de sus visitas), y el boosting solo con e005. Que caiga o no depende de detalles del
 historial que el AUC no muestra.
 
 **¿No alcanzaba con una regla?** Probamos tres reglas escritas a mano con lo que IQL elige más:
 reincidentes, factura baja frente al transformador y balance del transformador. Los pesos se fijaron
 antes de correr. Ninguna supera al criterio sin visitas al azar (20,2 %); la mejor da 19,4 %. Con las
-mismas features, pesos aprendidos del historial (logística sin revisita) llegan a 27,2 % e IQL a 30,1 %.
+mismas features, pesos aprendidos del historial (logística sin revisita) llegan a 27,1 % e IQL a 30,1 %.
 La comparación justa de IQL contra el criterio es entonces +9,9 puntos (+49 %): el criterio del
 historial pierde 1,5 puntos por sus visitas al azar. Límite: son tres reglas; un experto podría escribir
 una mejor.
@@ -251,7 +251,7 @@ aprendió: AUC 0,65 (DQN) y 0,75 (IQL) sobre las acciones del historial.
 razón (sesgo de selección: solo hay etiquetas donde el criterio fue). La regresión logística le da
 coeficiente +5,3 a la memoria y pasa el 98 % de sus visitas en casas con memoria alta y sin
 antecedente: acierta 1,2 %, menos que el azar, aunque su AUC en las visitas del historial es 0,77.
-Con la regla "no volver a una casa inspeccionada sin hallazgo en 26 semanas" vuelve a 27,2 %.
+Con la regla "no volver a una casa inspeccionada sin hallazgo en 26 semanas" vuelve a 27,1 %.
 
 **Lección.** Un buen AUC en el historial no dice nada de lo que pasa cuando la política elige casas
 que el historial no cubre. IQL evita el bucle porque su política solo pondera acciones del historial;
