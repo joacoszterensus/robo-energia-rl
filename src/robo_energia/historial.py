@@ -27,7 +27,7 @@ from numpy.typing import NDArray
 from .datos import Lote
 from .interfaces import Observacion, Transicion
 from .registro import cargar_config
-from .pueblo import NOMBRES_FEATURES, Pueblo
+from .pueblo import NOMBRES_FEATURES, ConfiguracionPueblo, Pueblo
 
 _NOMBRE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
 _ESCALA_TASA_ZONA = 0.05  # tasa de hallazgos de la zona que equivale a un punto de puntaje
@@ -347,6 +347,8 @@ class DatasetHistorial:
     marcando como visitadas las acciones previas de la semana; la siguiente
     observación abre la foto de la semana siguiente (sin marcas) en el último
     paso de la semana, y usa la foto final con todo ocupado al terminar.
+    La escala multiplica la recompensa de los lotes. Con `escala_recompensa=None`,
+    se calcula en entrenamiento para igualar el desvío de la recompensa simple.
     """
 
     def __init__(
@@ -355,9 +357,13 @@ class DatasetHistorial:
         split: str = "entrenamiento",
         recompensa: str = "simple",
         semillas: Sequence[int] | None = None,
+        *,
+        escala_recompensa: float | None = 1.0,
     ) -> None:
-        if recompensa not in ("simple", "economica"):
-            raise ValueError("recompensa debe ser 'simple' o 'economica'.")
+        if recompensa not in ("simple", "cobro", "economica"):
+            raise ValueError("recompensa debe ser 'simple', 'cobro' o 'economica'.")
+        if escala_recompensa is None and split != "entrenamiento":
+            raise ValueError("La escala de la recompensa solo se calcula con el split de entrenamiento.")
         carpeta = Path(carpeta)
         manifiesto = yaml.safe_load((carpeta / "manifiesto.yaml").read_text(encoding="utf-8"))
         rutas = sorted((carpeta / split).glob("pueblo_*.npz"))
@@ -389,7 +395,27 @@ class DatasetHistorial:
         self._prob_accion = np.stack([pueblo["prob_accion"] for pueblo in pueblos])
         if recompensa == "economica" and np.isnan(self._r_economica).any():
             raise ValueError("Hay transiciones sin recompensa económica.")
-        self._recompensa = self._r_simple if recompensa == "simple" else self._r_economica
+        if recompensa == "cobro":
+            cobros = np.stack([pueblo["cobro_kwh"] for pueblo in pueblos])
+            if not np.isfinite(cobros).all():
+                raise ValueError("La recompensa 'cobro' requiere cobro_kwh válido en todas las transiciones.")
+            config = ConfiguracionPueblo(**manifiesto["parametros"])
+            recompensas = config.tarifa_kwh * cobros - config.costo_visita
+        else:
+            recompensas = self._r_simple if recompensa == "simple" else self._r_economica
+
+        if escala_recompensa is None:
+            escala_recompensa = 1.0
+            if recompensa != "simple":
+                desvio_simple = self._r_simple.std(dtype=np.float64)
+                desvio = recompensas.std(dtype=np.float64)
+                if not np.isfinite([desvio_simple, desvio]).all() or min(desvio_simple, desvio) <= 0:
+                    raise ValueError("Para calcular la escala, ambas recompensas necesitan desvío finito y positivo.")
+                escala_recompensa = desvio_simple / desvio
+        self.escala_recompensa = float(escala_recompensa)
+        if not np.isfinite(self.escala_recompensa) or self.escala_recompensa <= 0:
+            raise ValueError("La escala de la recompensa debe ser finita y positiva.")
+        self._recompensa = recompensas if self.escala_recompensa == 1 else recompensas * self.escala_recompensa
 
     def __len__(self) -> int:
         return self._accion.size

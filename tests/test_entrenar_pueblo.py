@@ -4,6 +4,8 @@ from pathlib import Path
 
 import yaml
 
+from robo_energia.historial import DatasetHistorial
+
 RAIZ = Path(__file__).resolve().parent.parent
 _ESPEC = importlib.util.spec_from_file_location("entrenar_pueblo", RAIZ / "scripts" / "entrenar_pueblo.py")
 modulo = importlib.util.module_from_spec(_ESPEC)
@@ -49,3 +51,22 @@ def test_script_entrena_evalua_y_reevalua(tmp_path, escribir_historial):
     modulo.main(["--reevaluar", str(corrida), "--sin-copia"])
     despues = [{k: v for k, v in f.items() if k != "segundos"} for f in _leer(corrida / "metricas.csv")]
     assert antes == despues
+
+
+def test_corrida_registra_la_escala_y_copia_con_el_nombre_configurado(tmp_path, escribir_historial, monkeypatch):
+    historial = tmp_path / "hist"
+    escribir_historial(historial)
+    ruta_config = tmp_path / "config.yaml"
+    config = yaml.safe_load((RAIZ / "configs" / "e6_recompensa_cobro.yaml").read_text(encoding="utf-8"))
+    config.update(historial="hist", semillas=[0], hilos=1)
+    ruta_config.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+    monkeypatch.setattr(modulo, "RAIZ", tmp_path)
+
+    corrida = modulo.main(["--config", str(ruta_config), "--pasos", "2", "--dispositivo", "cpu"])
+
+    assert corrida.name.endswith("_e6_recompensa_cobro")
+    registrada = yaml.safe_load((corrida / "config.yaml").read_text(encoding="utf-8"))
+    dataset = DatasetHistorial(historial, recompensa="cobro", escala_recompensa=None)
+    assert registrada["escala_recompensa"] == dataset.escala_recompensa
+    copia = tmp_path / "outputs" / "results" / "e6_recompensa_cobro.csv"
+    assert copia.read_bytes() == (corrida / "resumen.csv").read_bytes()
