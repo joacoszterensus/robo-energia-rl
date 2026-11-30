@@ -1,0 +1,28 @@
+# E6 (#20): IQL con la recompensa simple (+1 hallazgo, −0,1 visita vacía), misma máquina y código que cobro y economica.
+nombre: e6_recompensa_simple
+historial: data/processed/historial/e005
+recompensa: simple
+escala_recompensa: 1.0
+semillas: [0, 1, 2]
+dispositivo: auto      # auto = cuda si hay, si no cpu; mps solo explícito (--dispositivo mps)
+hilos: 8
+trabajos: 1            # procesos en paralelo (método × semilla); en GCP, 3
+entrenamiento:
+  pasos: 10000
+  tam_lote: 64
+  cada: 500
+normalizacion:         # tipo por feature; estadísticas solo con los pueblos de entrenamiento
+  consumo_facturado_kwh: log_z
+  consumo_facturado_promedio_transformador_kwh: log_z
+  visitada_esta_semana: identidad
+  denuncia_semana: identidad
+  antecedente_positivo: identidad
+  tasa_hallazgos_zona: z
+  balance_transformador_kwh: z
+  balance_disponible: identidad
+  inspeccion_sin_hallazgo_reciente: identidad
+metodos:
+  iql: {tipo: iql, tau: 0.7, beta: 10.0}   # β = 10 como en el juguete (bitácora 20/11)
+evaluacion:
+  modos: [greedy, muestreada]
+  pueblos_test: null   # null = los 10 del manifiesto

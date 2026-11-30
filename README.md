@@ -17,7 +17,7 @@ contra otras políticas en un simulador propio.
 | Pueblo | 2.000 casas, 20 transformadores de 100 casas, 3 inspecciones por semana (7,8 % del pueblo por año) |
 | Paso / año | Un paso = una visita; un año = 156 pasos |
 | Consumos | [ECD-UY](https://www.nature.com/articles/s41597-022-01122-x): 10.000 hogares con datos completos (6.000 de entrenamiento, 4.000 de test), consumo mensual de enero de 2019 a octubre de 2020 |
-| Robos con medidor | Las 6 recetas de [TDD2022](https://data.mendeley.com/datasets/c3c7329tjj/3) |
+| Robos con medidor | Por defecto, fracción fija de 0,65 del consumo base (si se activa el balance, solo la parte adulterada del robo reduce la factura). Con `recetas_robo: tdd2022`, cada tramo sortea una de las cuatro recetas de [TDD2022](https://data.mendeley.com/datasets/c3c7329tjj/3) que pueden reducir el total mensual. |
 | Robos sin medidor | Con `usar_balance`, el 30 % de los kWh robados por cada infractor se consume fuera del medidor. El transformador mide el balance al cierre de cada mes, con 7 % de pérdidas técnicas sobre la entrada y ruido configurable. |
 | Dinámica | 5 % roba al inicio. Al encontrado lo frenamos 26 semanas y vuelve con prob. 0,5. Por cada 3 robos encontrados, 1 vecino del transformador deja de robar 8 semanas (Rincke y Traxler, 2011). Se reponen ladrones para que la cantidad quede estable. Cobro hacia atrás: hasta 12 meses, se cobra la mitad |
 | Historial | 2 años de visitas con el criterio actual (zona + reincidencia + denuncias con ruido) + fracción ε al azar. 50 pueblos de entrenamiento, 10 de test (hogares distintos) |
@@ -33,8 +33,9 @@ contra otras políticas en un simulador propio.
 
 **Experimentos:** E1 todos los métodos con ε = 5 %. E2 valor estimado vs real (DQN vs IQL).
 E3 τ = 0,5/0,7/0,9 × con/sin efecto vecinos. E4 ε = 0/5/20 % para IQL e imitación.
-Métricas: resultado neto por año, robos cada 100 visitas, semanas hasta encontrar, energía no
-recuperada. 3 semillas.
+Medimos el resultado neto y el saldo de las inspecciones por año, los robos cada 100 visitas,
+la demora y el porcentaje de tramos encontrados, y la energía no recuperada por año.
+Para los modelos reportamos media e IC del 95 % entre 3 semillas.
 
 ## Fechas
 
@@ -186,6 +187,41 @@ En el pueblo grande (historial `e005`, #15):
 python scripts/entrenar_pueblo.py --config configs/pueblo_e005.yaml
 python scripts/entrenar_pueblo.py --pasos 1000 --semillas 0 --sin-copia   # prueba corta
 ```
+
+### Clasificador supervisado con top-k (#9)
+
+```bash
+python scripts/generar_historial.py --config configs/historial.yaml
+python scripts/entrenar_clasificador.py --config configs/clasificador_e005.yaml
+```
+
+Si ya tenés un historial sin `cobro_kwh`, regeneralo con `--sobrescribir`. La
+logística y el gradient boosting aprenden de las visitas registradas. Cada uno
+ordena las casas por probabilidad de hallazgo (`prob`) o por kWh esperados de
+cobro (`valor`). El resumen de los pueblos de test queda en
+[`outputs/results/clasificador_e005.csv`](outputs/results/clasificador_e005.csv).
+La corrida guarda también `clasificacion.csv` con AUC y log-loss sobre las visitas
+del historial y la precisión semanal top-3 en el simulador, para validación y test.
+Usá `--historial data/processed/historial/e020` para cambiar de variante, o
+`--semillas 0 --pueblos-test 1 --sin-copia` para una prueba corta. Cada modelo
+se evalúa también `_sin_revisita`, que no vuelve a casas inspeccionadas sin
+hallazgo en las últimas 26 semanas. En e005, la logística acierta 1,2 % sola y
+27,2 % con esa regla (criterio 18,7, IQL muestreada 30,1).
+
+## Reglas escritas a mano
+
+¿Alcanza con una regla que mire lo mismo que IQL? `scripts/evaluar_reglas.py` evalúa el criterio
+actual sin exploración y tres reglas de puntaje con pesos fijados antes de correr (más peso a
+reincidentes, factura baja frente al transformador, balance del transformador) en los 10 pueblos
+de test del historial:
+
+```bash
+PYTHONPATH=src python scripts/generar_historial.py --config configs/historial.yaml --variantes e000 e005 e020
+PYTHONPATH=src python scripts/evaluar_reglas.py --historial data/processed/historial/e005
+```
+
+Copia el resumen a `outputs/results/reglas_<variante>.csv`. Ninguna regla supera al criterio sin
+exploración (20,2 %); IQL muestreada acierta 30,1 %.
 
 ## Contrato y registro de corridas
 
