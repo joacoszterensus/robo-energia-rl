@@ -17,7 +17,7 @@ from threadpoolctl import threadpool_limits
 RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ / "src"))
 
-from robo_energia.comportamiento import evaluar_comportamiento  # noqa: E402
+from robo_energia.comportamiento import evaluar_comportamiento, neto_semanal  # noqa: E402
 from robo_energia.evaluacion import (  # noqa: E402
     SEMILLA_AZAR, SEMILLA_MUESTREO, politicas_de_modelo, pueblos_de_test, referencias,
 )
@@ -26,6 +26,8 @@ from robo_energia.normalizacion import Normalizador  # noqa: E402
 from robo_energia.registro import cargar_config, crear_corrida  # noqa: E402
 
 _VARIANTES_GBM = ("prob", "prob_sin_revisita")
+# La logística por valor sin revisita es la mejor en plata en E1: entra para el neto semanal (#16).
+_VARIANTES_LOGISTICA = ("valor_sin_revisita",)
 _INDICADORES = ("denuncia", "antecedente", "memoria_sin_antecedente")
 
 
@@ -138,7 +140,7 @@ def _copiar(origen: Path, destino: Path) -> None:
 
 
 def _semilla_gbm(ruta: Path) -> int:
-    return int(ruta.stem.removeprefix("gbm_s"))
+    return int(ruta.stem.rsplit("_s", 1)[1])
 
 
 def _evaluar_torch(crear, semillas, checkpoints, nombres, modos) -> list[dict]:
@@ -154,11 +156,12 @@ def _evaluar_torch(crear, semillas, checkpoints, nombres, modos) -> list[dict]:
     return visitas
 
 
-def _evaluar_gbm(crear, semillas, ruta: Path) -> list[dict]:
+def _evaluar_clasificador(crear, semillas, ruta: Path, variantes) -> list[dict]:
     politicas = joblib.load(ruta)
+    modelo = ruta.stem.rsplit("_s", 1)[0]
     fabricas = {
-        f"clf_gbm_{variante}": (lambda pueblo, semilla, p=politicas[variante]: p)
-        for variante in _VARIANTES_GBM
+        f"clf_{modelo}_{variante}": (lambda pueblo, semilla, p=politicas[variante]: p)
+        for variante in variantes
     }
     with threadpool_limits(limits=1):
         visitas = evaluar_comportamiento(crear, semillas, fabricas, _semilla_gbm(ruta))
@@ -177,6 +180,7 @@ def _guardar_informes(corrida: Path, corrida_torch: Path, visitas: list[dict]) -
     )
     datos.to_csv(corrida / "comportamiento.csv", index=False)
     resumen.to_csv(corrida / "resumen.csv", index=False)
+    neto_semanal(datos).to_csv(corrida / "neto_semanal.csv", index=False)
     (corrida / "resumen.md").write_text(f"# Qué casas elige cada política\n\n{nota}\n{tabla}", encoding="utf-8")
     graficar(resumen, corrida / "comportamiento.png")
 
@@ -185,13 +189,14 @@ def _guardar_informes(corrida: Path, corrida_torch: Path, visitas: list[dict]) -
     _copiar(corrida / "resumen.csv", RAIZ / "outputs" / "results" / f"{nombre}.csv")
     _copiar(corrida / "resumen.md", RAIZ / "outputs" / "results" / f"{nombre}.md")
     _copiar(corrida / "comportamiento.png", RAIZ / "outputs" / "figures" / f"{nombre}.png")
+    _copiar(corrida / "neto_semanal.csv", RAIZ / "outputs" / "results" / f"neto_semanal_{corrida_torch.name}.csv")
     print(f"\n{nota}\n{tabla}", end="")
 
 
 def main(argv: list[str] | None = None) -> Path:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--corrida", type=Path, required=True, help="corrida con modelos de Torch")
-    parser.add_argument("--clasificador", type=Path, help="corrida con las variantes del GBM")
+    parser.add_argument("--clasificador", type=Path, help="corrida con los modelos del clasificador (GBM y logística)")
     parser.add_argument("--pueblos-test", type=int, help="solo los primeros K pueblos de test")
     args = parser.parse_args(argv)
 
@@ -212,11 +217,12 @@ def main(argv: list[str] | None = None) -> Path:
     if not checkpoints:
         parser.error(f"No encontré checkpoints de Torch en {args.corrida / 'modelos'}.")
 
-    gbm = None
+    gbm = logistica = None
     if args.clasificador is not None:
         gbm = min((args.clasificador / "modelos").glob("gbm_s*.joblib"), key=_semilla_gbm, default=None)
         if gbm is None:
             parser.error(f"No encontré checkpoints del GBM en {args.clasificador / 'modelos'}.")
+        logistica = min((args.clasificador / "modelos").glob("logistica_s*.joblib"), key=_semilla_gbm, default=None)
         if Normalizador.cargar(args.clasificador / "normalizador.json").nombres != nombres:
             parser.error("Las features del clasificador no coinciden con las del pueblo de test.")
 
@@ -233,6 +239,8 @@ def main(argv: list[str] | None = None) -> Path:
             "checkpoints_torch": [str(ruta) for ruta in checkpoints],
             "checkpoint_gbm": str(gbm) if gbm is not None else None,
             "variantes_gbm": list(_VARIANTES_GBM) if gbm is not None else [],
+            "checkpoint_logistica": str(logistica) if logistica is not None else None,
+            "variantes_logistica": list(_VARIANTES_LOGISTICA) if logistica is not None else [],
         },
         semilla=config["semilla"], raiz=RAIZ / "runs",
     )
@@ -241,7 +249,9 @@ def main(argv: list[str] | None = None) -> Path:
     visitas = evaluar_comportamiento(crear, semillas, referencias(manifiesto))
     visitas.extend(_evaluar_torch(crear, semillas, checkpoints, nombres, modos))
     if gbm is not None:
-        visitas.extend(_evaluar_gbm(crear, semillas, gbm))
+        visitas.extend(_evaluar_clasificador(crear, semillas, gbm, _VARIANTES_GBM))
+    if logistica is not None:
+        visitas.extend(_evaluar_clasificador(crear, semillas, logistica, _VARIANTES_LOGISTICA))
     _guardar_informes(corrida, args.corrida, visitas)
     return corrida
 
