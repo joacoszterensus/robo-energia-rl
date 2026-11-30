@@ -213,8 +213,27 @@ con más visitas al azar hay más soporte en la zona donde extrapolaba.
 
 ### 5.4 Diseño de la recompensa
 
-<<PENDIENTE: IQL entrenado con recompensa simple, cobro por visita y económica con la pérdida del
-pueblo. Métricas: aciertos, kWh cobrados, resultado de inspecciones, resultado neto, robos encontrados.>>
+Entrenamos IQL con tres recompensas, cada una escalada para que tenga el mismo desvío que la simple:
+- la simple (+1 por hallazgo, −0,1 por visita vacía);
+- el cobro de la visita (tarifa × kWh cobrados − costo de la visita);
+- la económica, que además resta la pérdida del pueblo al cierre de cada mes.
+
+| IQL muestreada entrenado con… | Aciertos | kWh cobrados | Pérdida del pueblo (kWh) | Resultado neto (2 años) |
+|---|---:|---:|---:|---:|
+| Recompensa simple | **30,5 %** | 28.745 | 215.114 | −37,3 M ARS |
+| Cobro de la visita | 27,0 % | **34.738** | **192.234** | **−33,0 M ARS** |
+| Económica | 19,3 % | 21.328 | 216.224 | −38,6 M ARS |
+| Criterio actual | 18,7 % | 19.392 | 218.964 | −39,3 M ARS |
+
+Pagarle por kWh cobrados hace que IQL priorice a los que más roban. Acierta 3,5 puntos menos, pero
+recupera 21 % más energía (412 kWh por hallazgo contra 303), baja la pérdida del pueblo y es la mejor
+en resultado neto.
+
+La recompensa económica, que parecía la "correcta", empeora todo. En el historial tiene correlación
+0,06 con lo que pasa en la visita: la pérdida del pueblo cargada al cierre del mes depende de todas las
+casas, no de la elegida, y para Q es ruido. **La lección es de diseño: la recompensa tiene que medir lo
+que la acción controla.** Con la tarifa y el costo provisorios, ninguna política cubre las visitas; la
+comparación entre ellas vale, el signo no.
 
 ### 5.5 Robustez: recetas de robo de TDD2022 y consumos reales
 
@@ -274,7 +293,8 @@ esfuerzo entre más casas parecidas y se encuentran más infractores distintos (
 - Los métodos que eligen por el máximo de una estimación aprendida del historial (DQN, el argmax de Q y
   el clasificador top-k) caen por debajo del azar por extrapolar en una zona sin datos. La causa es el
   sesgo de selección del historial, no la red.
-- <<PENDIENTE: recompensa, recetas y consumos reales.>>
+- La recompensa tiene que medir lo que la acción controla: pagar por kWh cobrados mejora la caja; cargar la pérdida del pueblo la empeora.
+- <<PENDIENTE: recetas y consumos reales.>>
 - **Límites.** Todo es simulado; los parámetros sin dato (reincidencia, efecto vecinos, tarifa y costo)
   pueden cambiar el ranking económico. Un paso siguiente sería probarlo con el historial real de una
   cooperativa, comparando contra lo que ya encontraron con el mismo número de visitas.
