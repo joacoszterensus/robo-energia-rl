@@ -16,8 +16,8 @@ contra otras políticas en un simulador propio.
 |---|---|
 | Pueblo | 2.000 casas, 20 transformadores de 100 casas, 3 inspecciones por semana (7,8 % del pueblo por año) |
 | Paso / año | Un paso = una visita; un año = 156 pasos |
-| Consumos | [ECD-UY](https://www.nature.com/articles/s41597-022-01122-x): sampleamos ~5.000 hogares y agregamos a diario y mensual |
-| Robos con medidor | Las 6 recetas de [TDD2022](https://data.mendeley.com/datasets/c3c7329tjj/3) |
+| Consumos | Sintéticos por defecto (lognormal con estacionalidad). Con `fuente_consumos: ecd_uy`, series mensuales reales de [ECD-UY](https://www.nature.com/articles/s41597-022-01122-x): 10.000 hogares con datos completos (6.000 de entrenamiento, 4.000 de test), de enero de 2019 a octubre de 2020 |
+| Robos con medidor | Por defecto, fracción fija de 0,65 del consumo base (si se activa el balance, solo la parte adulterada del robo reduce la factura). Con `recetas_robo: tdd2022`, cada tramo sortea una de las cuatro recetas de [TDD2022](https://data.mendeley.com/datasets/c3c7329tjj/3) que pueden reducir el total mensual. |
 | Robos sin medidor | Con `usar_balance`, el 30 % de los kWh robados por cada infractor se consume fuera del medidor. El transformador mide el balance al cierre de cada mes, con 7 % de pérdidas técnicas sobre la entrada y ruido configurable. |
 | Dinámica | 5 % roba al inicio. Al encontrado lo frenamos 26 semanas y vuelve con prob. 0,5. Por cada 3 robos encontrados, 1 vecino del transformador deja de robar 8 semanas (Rincke y Traxler, 2011). Se reponen ladrones para que la cantidad quede estable. Cobro hacia atrás: hasta 12 meses, se cobra la mitad |
 | Historial | 2 años de visitas con el criterio actual (zona + reincidencia + denuncias con ruido) + fracción ε al azar. 50 pueblos de entrenamiento, 10 de test (hogares distintos) |
@@ -118,6 +118,40 @@ raíz con la misma instalación. Regenera las cifras y el gráfico a partir de
 [su configuración](configs/balance_transformador.yaml).
 [Distribución del balance por zona](outputs/figures/balance_transformador.png).
 
+## Datos reales: ECD-UY
+
+Desde la raíz, con el entorno del proyecto activado, corré la descarga y después
+la consolidación:
+
+```bash
+PYTHONPATH=src python scripts/descargar_ecd_uy.py
+PYTHONPATH=src python scripts/descargar_ecd_uy.py --consolidar
+```
+
+`--listar` muestra tamaño y MD5 por mes. `--meses 201901 201902` limita la
+descarga a esos archivos y también obtiene `customers.csv` si falta. Podés
+retomar la descarga con el mismo comando: los agregados existentes se saltean.
+Reservá unos 2 GB de disco para el crudo más grande (1,38 GB) y los parquet. Se
+transfieren unos 24,1 GB en total. A 100 Mbps son unos 32 minutos de transferencia
+ideal, más el procesamiento. Calculá de una a varias horas según la conexión y
+el equipo. El CSV se lee dentro del tar y el tar se borra al terminar bien.
+Si el repo está en una carpeta sincronizada (Google Drive, Dropbox), mandá los
+crudos afuera con `ECD_UY_CRUDOS=/ruta/local` para no subir gigas a la nube.
+
+En `data/processed/ecd_uy/` quedan los `mensual_AAAAMM.parquet` de cada tar de
+origen. Cada fila usa el mes de Montevideo, por lo que un mes local puede
+aparecer en dos archivos. `--consolidar` reúne esos fragmentos sin usar la red y
+genera `consumo_mensual.parquet`, `hogares.parquet` y `estadisticas.csv` para los
+22 meses completos (enero de 2019 a octubre de 2020). Cada hogar de la muestra
+tiene al menos el 95 % de las lecturas válidas esperadas en cada mes y consumo
+medio positivo. La suma mensual excluye lecturas de más de 10 kWh por cuarto de
+hora y valores negativos, vacíos o no finitos. El registro de `runs/` guarda la
+configuración y los MD5 de los insumos.
+
+Los datos tienen licencia CC BY 4.0.
+[Chavat et al. (2022)](https://doi.org/10.1038/s41597-022-01122-x),
+[colección de Figshare](https://figshare.com/collections/_/5428608).
+
 ## Métodos offline y pueblo de juguete
 
 [`juguete.py`](src/robo_energia/juguete.py) es un pueblo de 50 casas con la
@@ -153,6 +187,41 @@ En el pueblo grande (historial `e005`, #15):
 python scripts/entrenar_pueblo.py --config configs/pueblo_e005.yaml
 python scripts/entrenar_pueblo.py --pasos 1000 --semillas 0 --sin-copia   # prueba corta
 ```
+
+### Clasificador supervisado con top-k (#9)
+
+```bash
+python scripts/generar_historial.py --config configs/historial.yaml
+python scripts/entrenar_clasificador.py --config configs/clasificador_e005.yaml
+```
+
+Si ya tenés un historial sin `cobro_kwh`, regeneralo con `--sobrescribir`. La
+logística y el gradient boosting aprenden de las visitas registradas. Cada uno
+ordena las casas por probabilidad de hallazgo (`prob`) o por kWh esperados de
+cobro (`valor`). El resumen de los pueblos de test queda en
+[`outputs/results/clasificador_e005.csv`](outputs/results/clasificador_e005.csv).
+La corrida guarda también `clasificacion.csv` con AUC y log-loss sobre las visitas
+del historial y la precisión semanal top-3 en el simulador, para validación y test.
+Usá `--historial data/processed/historial/e020` para cambiar de variante, o
+`--semillas 0 --pueblos-test 1 --sin-copia` para una prueba corta. Cada modelo
+se evalúa también `_sin_revisita`, que no vuelve a casas inspeccionadas sin
+hallazgo en las últimas 26 semanas. En e005, la logística acierta 1,2 % sola y
+27,2 % con esa regla (criterio 18,7, IQL muestreada 30,1).
+
+## Reglas escritas a mano
+
+¿Alcanza con una regla que mire lo mismo que IQL? `scripts/evaluar_reglas.py` evalúa el criterio
+actual sin exploración y tres reglas de puntaje con pesos fijados antes de correr (más peso a
+reincidentes, factura baja frente al transformador, balance del transformador) en los 10 pueblos
+de test del historial:
+
+```bash
+PYTHONPATH=src python scripts/generar_historial.py --config configs/historial.yaml --variantes e000 e005 e020
+PYTHONPATH=src python scripts/evaluar_reglas.py --historial data/processed/historial/e005
+```
+
+Copia el resumen a `outputs/results/reglas_<variante>.csv`. Ninguna regla supera al criterio sin
+exploración (20,2 %); IQL muestreada acierta 30,1 %.
 
 ## Contrato y registro de corridas
 

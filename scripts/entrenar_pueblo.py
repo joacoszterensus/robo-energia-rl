@@ -13,7 +13,8 @@ las políticas aprendidas (greedy y muestreada de π; DQN solo greedy).
 
 Deja `runs/<fecha>_pueblo_<variante>/` con config, normalizador.json, modelos/*.pt, entrenamiento.csv
 (curvas y seg_por_paso), metricas.csv, valores.csv (E2: V y Q por paso contra el retorno real) y
-resumen.csv, y copia el resumen a `outputs/results/pueblo_<variante>.csv`.
+resumen.csv, y copia el resumen a `outputs/results/pueblo_<variante>.csv`. La config puede indicar
+un `nombre` para ambos destinos y usar `escala_recompensa: null` para calcular la escala al entrenar.
 """
 
 import argparse
@@ -71,7 +72,10 @@ def entrenar_uno(tarea: dict) -> dict:
     torch.set_num_threads(tarea["hilos"])
     nombre, semilla, dispositivo = tarea["nombre"], tarea["semilla"], tarea["dispositivo"]
     corrida = Path(tarea["corrida"])
-    dataset = DatasetHistorial(tarea["historial"], "entrenamiento", tarea["recompensa"])
+    dataset = DatasetHistorial(
+        tarea["historial"], "entrenamiento", tarea["recompensa"],
+        escala_recompensa=tarea["escala_recompensa"],
+    )
     normalizador = Normalizador.cargar(corrida / "normalizador.json")
     fijar_semilla(semilla)
     params = {k: v for k, v in tarea["params"].items() if k != "tipo"}
@@ -168,15 +172,21 @@ def main(argv: list[str] | None = None) -> Path:
         config["metodos"] = {n: config["metodos"][n] for n in args.metodos}
     dispositivo = resolver_dispositivo(config.get("dispositivo", "auto"))
     historial = _ruta_historial(config)
-    manifiesto = yaml.safe_load((historial / "manifiesto.yaml").read_text(encoding="utf-8"))
+    dataset = DatasetHistorial(
+        historial, "entrenamiento", config["recompensa"],
+        escala_recompensa=config.get("escala_recompensa", 1.0),
+    )
+    manifiesto = dataset.manifiesto
+    config["escala_recompensa"] = dataset.escala_recompensa
+    nombre_corrida = config.get("nombre", f"pueblo_{historial.name}")
 
     corrida = crear_corrida(
-        f"pueblo_{historial.name}", {**config, "dispositivo_efectivo": dispositivo, "torch": str(torch.__version__)},
+        nombre_corrida, {**config, "dispositivo_efectivo": dispositivo, "torch": str(torch.__version__)},
         semilla=config["semillas"][0], raiz=args.raiz_runs,
     )
     print(f"Corrida: {corrida}  dispositivo: {dispositivo}", flush=True)
+    print(f"Recompensa: {config['recompensa']}  escala: {dataset.escala_recompensa:.10g}", flush=True)
 
-    dataset = DatasetHistorial(historial, "entrenamiento", config["recompensa"])
     normalizador = Normalizador.ajustar(dataset.matriz_features(), dataset.nombres_features, config["normalizacion"])
     normalizador.guardar(corrida / "normalizador.json")
     del dataset
@@ -185,6 +195,7 @@ def main(argv: list[str] | None = None) -> Path:
         {
             "nombre": nombre, "tipo": params["tipo"], "params": params, "semilla": int(semilla),
             "historial": str(historial), "recompensa": config["recompensa"], "corrida": str(corrida),
+            "escala_recompensa": config["escala_recompensa"],
             "pasos": ent["pasos"], "tam_lote": ent["tam_lote"], "cada": ent["cada"],
             "dispositivo": dispositivo, "hilos": config["hilos"],
         }
@@ -199,9 +210,9 @@ def main(argv: list[str] | None = None) -> Path:
             resultados = list(pool.map(entrenar_uno, tareas))
     _escribir_csv(corrida / "entrenamiento.csv", [fila for r in resultados for fila in r["curvas"]])
 
-    resumen = evaluar_corrida(corrida, config, manifiesto, args.pueblos_test)
+    evaluar_corrida(corrida, config, manifiesto, args.pueblos_test)
     if not args.sin_copia:
-        destino = RAIZ / "outputs" / "results" / f"pueblo_{historial.name}.csv"
+        destino = RAIZ / "outputs" / "results" / f"{nombre_corrida}.csv"
         destino.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(corrida / "resumen.csv", destino)
         print(f"Resumen copiado a {destino.relative_to(RAIZ)}")
