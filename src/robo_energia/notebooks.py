@@ -862,21 +862,7 @@ def e4_exploracion(
     resultados: Path = RUTA_RESULTADOS, figuras: Path = RUTA_FIGURAS
 ) -> tuple[Path, pd.DataFrame]:
     """E4: aciertos vs ε del historial para criterio, BC muestreada, IQL muestreada y logística sin revisita."""
-    pueblo = _leer_csv(resultados / "resultados_pueblo.csv")
-    con_vec = pueblo[pueblo["vecinos"].astype(bool) & pueblo["epsilon"].notna()].copy()
-    sub = con_vec[con_vec["politica"].isin(["criterio", "bc_muestreada", "iql_muestreada"])].copy()
-
-    filas_clf = []
-    for var, eps in (("e000", 0.0), ("e005", 0.05), ("e020", 0.20)):
-        df_c = _leer_csv(resultados / f"clasificador_{var}.csv")
-        fila = df_c[df_c["politica"] == "clf_logistica_prob_sin_revisita"]
-        if len(fila):
-            f = fila.iloc[0].to_dict()
-            f["historial"] = var
-            f["epsilon"] = eps
-            filas_clf.append(f)
-    if filas_clf:
-        sub = pd.concat([sub, pd.DataFrame(filas_clf)], ignore_index=True)
+    sub = _cargar_e4(resultados, "clf_logistica_prob_sin_revisita")
 
     fig, ax = plt.subplots(figsize=(8.4, 4.4), layout="constrained")
     series = (
@@ -919,6 +905,70 @@ def e4_exploracion(
     tabla["aciertos_pct_media"] = tabla["aciertos_pct_media"].round(2)
     tabla["aciertos_pct_desvio_semillas"] = tabla["aciertos_pct_desvio_semillas"].round(2)
     return ruta, tabla[["historial", "epsilon_pct", "politica", "aciertos_pct_media", "aciertos_pct_desvio_semillas"]].reset_index(drop=True)
+
+
+def _cargar_e4(resultados: Path, politica_clf: str) -> pd.DataFrame:
+    """Criterio, BC e IQL muestreada de E4 (con vecinos) más una variante del clasificador por historial."""
+    pueblo = _leer_csv(resultados / "resultados_pueblo.csv")
+    con_vec = pueblo[pueblo["vecinos"].astype(bool) & pueblo["epsilon"].notna()].copy()
+    sub = con_vec[con_vec["politica"].isin(["criterio", "bc_muestreada", "iql_muestreada"])].copy()
+    filas_clf = []
+    for var, eps in (("e000", 0.0), ("e005", 0.05), ("e020", 0.20)):
+        df_c = _leer_csv(resultados / f"clasificador_{var}.csv")
+        fila = df_c[df_c["politica"] == politica_clf]
+        if len(fila):
+            f = fila.iloc[0].to_dict()
+            f["historial"] = var
+            f["epsilon"] = eps
+            filas_clf.append(f)
+    if filas_clf:
+        sub = pd.concat([sub, pd.DataFrame(filas_clf)], ignore_index=True)
+    return sub
+
+
+def e4_neto(
+    resultados: Path = RUTA_RESULTADOS, figuras: Path = RUTA_FIGURAS
+) -> tuple[Path, pd.DataFrame]:
+    """E4 en plata: resultado neto de 2 años vs ε del historial (supuestos provisorios de tarifa y costo)."""
+    sub = _cargar_e4(resultados, "clf_logistica_valor_sin_revisita")
+    sub["neto_m_ars"] = sub["recompensa_economica_total_media"] / 1e6
+    fig, ax = plt.subplots(figsize=(10.0, 4.4), layout="constrained")
+    # Etiquetas solo en las dos series que se comparan; criterio y BC quedan en la leyenda.
+    series = (
+        ("clf_logistica_valor_sin_revisita", "Logística por valor, sin revisita", "s", "-", (0, 8), "center"),
+        ("iql_muestreada", "IQL muestreada", "o", "-", (9, 5), "left"),
+        ("bc_muestreada", "BC muestreada", "^", "--", None, None),
+        ("criterio", "Criterio del historial", "D", ":", None, None),
+    )
+    for pol, nombre, marcador, ls, desp, ha in series:
+        g = sub[sub["politica"] == pol].sort_values("epsilon")
+        if g.empty:
+            continue
+        eps_pct = 100 * g["epsilon"].to_numpy(dtype=float)
+        vals = g["neto_m_ars"].to_numpy(dtype=float)
+        err = _limpiar_desvio(g, "recompensa_economica_total_desvio_semillas") / 1e6
+        color = COLORES_FAMILIA[_familia(pol)]
+        ax.errorbar(eps_pct, vals, yerr=err if err.any() else None, color=color, marker=marcador,
+                    linestyle=ls, linewidth=2.2, capsize=3, label=nombre)
+        if desp is not None:
+            for x_v, y_v in zip(eps_pct, vals):
+                # En ε = 0 las cuatro series se juntan: la etiqueta de IQL va a la izquierda del punto.
+                d, h = ((-9, -3), "right") if (pol == "iql_muestreada" and x_v == 0) else (desp, ha)
+                ax.annotate(_fmt_es(y_v, 1), (x_v, y_v), xytext=d, textcoords="offset points",
+                            ha=h, fontsize=8.5, color=TEXTO_OSCURO)
+    ax.set_xticks([0, 5, 20], ["0 % (e000)", "5 % (e005)", "20 % (e020)"])
+    ax.set(
+        title="E4 en plata: el clasificador por valor gana solo si el historial explora; IQL apenas mejora al criterio",
+        xlabel="Exploración ε en el historial de entrenamiento",
+        ylabel="Resultado neto en 2 años (M ARS)",
+        xlim=(-3.5, 24),
+    )
+    ax.title.set_fontsize(10.5)
+    _estilo_eje(ax, "y")
+    ax.legend(frameon=False, loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8.5)
+    ruta = _guardar(fig, figuras / "p3_e4_neto.png")
+    tabla = sub.pivot_table(index="politica", columns="historial", values="neto_m_ars", sort=False)
+    return ruta, tabla.round(2)
 
 
 def e3_tau_vecinos(

@@ -222,6 +222,9 @@ promedio ronda 7 (hipótesis; se podría probar agregando las semanas restantes 
 **E4 (ε).** Con ε = 0, 5 y 20 %, IQL muestreada queda en 29,0, 30,1 y 30,1 %. El criterio y BC bajan
 con más azar (19,4 → 16,7 y 19,6 → 17,3). El argmax de Q de IQL mejora mucho con ε = 20 % (1,3 → 10,8 %):
 con más visitas al azar hay más soporte en la zona donde extrapolaba.
+En plata el cuadro cambia: IQL muestreada queda entre −37,6 y −39,1 M ARS con cualquier ε, cerca del
+criterio (−38,5 a −40,0 M). La logística que ordena por valor llega a −32,1 M, pero solo si el historial
+tiene visitas al azar: con ε = 0 cae a −37,9 M.
 
 ![E4: aciertos según ε](../../outputs/figures/e4_epsilon.png)
 
