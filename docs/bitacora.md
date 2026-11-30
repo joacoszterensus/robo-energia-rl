@@ -649,3 +649,63 @@ políticas aprendidas siguen funcionando con consumos que no salen del modelo qu
 generó el historial sintético.
 
 Se implementó con asistencia de Codex (GPT-6.2 Sol)
+
+### 2026-11-30 — ¿Alcanza con una regla?  (Martin)
+
+**Pregunta.** IQL acierta 30,1 % y el criterio actual 18,7 %. ¿Se consigue lo mismo con una regla
+escrita a mano que mire lo que mira IQL? En la prueba corta del análisis de comportamiento (#21),
+IQL eligió más casas con antecedente (47 % de sus visitas contra 26 % del criterio), con factura
+más baja que el promedio de su transformador (0,77 contra 0,97) y en transformadores con más
+balance.
+
+**Reglas, fijadas antes de correr.** Todas son el puntaje del criterio
+(`2·denuncia + peso_antecedente·antecedente + 0,1·tasa_zona/0,05 − 2·memoria`), softmax con
+temperatura 0,05 y **ε = 0**:
+
+- `criterio_e0`: el criterio actual tal cual, sin exploración.
+- `regla_reincidentes`: `peso_antecedente = 2` (en vez de 1).
+- `regla_factura`: la anterior + `2 · clip(1 − factura / promedio_del_transformador, 0, 1)`.
+- `regla_balance`: la anterior + `1 · balance_disponible · clip(balance_transformador / B, 0, 1)`,
+  con B = percentil 90 del balance en las fotos de entrenamiento (≈ 252 kWh).
+
+No se probaron otras reglas ni otros pesos. `CriterioActual` solo cambió de forma (el puntaje pasó a
+un método propio): el historial e005 regenerado coincide byte a byte con el anterior.
+
+**Evidencia.** Corridas `runs/20261129T235050Z_reglas_e000`, `runs/20261129T235057Z_reglas_e005` y
+`runs/20261129T235104Z_reglas_e020` (commit `efcb17b`, árbol limpio). 10 pueblos de test, 2 años,
+semillas de sorteo 7, 8 y 9; media ± IC 95 % entre semillas. Las reglas no dependen del historial
+(salvo B), así que dan casi lo mismo en los tres; acá va e005.
+[e000](../outputs/results/reglas_e000.csv) · [e005](../outputs/results/reglas_e005.csv) ·
+[e020](../outputs/results/reglas_e020.csv).
+
+| Política (e005) | Aciertos cada 100 visitas | Infractores distintos | Resultado neto (M ARS) | Tramos encontrados (%) |
+|---|---:|---:|---:|---:|
+| criterio del historial (ε = 5 %) | 18,65 | 35,1 | −39,30 | 37,3 |
+| `criterio_e0` | **20,20 ± 1,82** | 39,2 | −38,68 | 39,1 |
+| `regla_reincidentes` | 17,23 ± 1,66 | 31,5 | −39,66 | 35,3 |
+| `regla_factura` | 16,58 ± 0,30 | 29,3 | −44,22 | 34,2 |
+| `regla_balance` | 19,38 ± 0,80 | 35,9 | −43,49 | 36,9 |
+| Logística sin revisita (#9) | 27,15 | 61,8 | −40,31 | — |
+| IQL muestreada (E1) | 30,1 ± 0,4 | 58,6 | — | — |
+
+**Lección.** Con estas reglas no alcanza. Ninguna supera al criterio sin exploración:
+- Más peso a los reincidentes baja a 17,2 %.
+- Sumar factura baja frente al transformador baja a 16,6 %.
+- El balance lo recupera a 19,4 %.
+
+Con las mismas features, la logística con pesos aprendidos del historial y la regla sin revisita
+llega a 27,2 %, e IQL a 30,1 %. Lo que aprendió IQL no es "factura baja" sola, sino una combinación
+que no sale sumando términos con pesos razonables.
+
+Hipótesis, sin probar: la factura baja frente al transformador la tienen sobre todo los hogares que
+consumen poco. El consumo típico es lognormal con σ = 0,45, más ancho que la parte robada, así que
+con peso 2 el término compite con la denuncia y desplaza visitas a casas que no roban.
+
+**Comparación justa con el criterio.** Sin las visitas al azar, el criterio sube de 18,65 a 20,20.
+La comparación justa contra IQL es entonces 30,1 contra 20,2: +9,9 puntos, +49 %, en vez de +61 %.
+
+**Límite.** Probamos solo tres reglas. Buscar pesos mirando test sería sobreajustar, y ajustarlos
+con entrenamiento es, en los hechos, entrenar un modelo como la logística de #9.
+
+Se implementó con asistencia de Codex (GPT-6.2 Sol)
+
