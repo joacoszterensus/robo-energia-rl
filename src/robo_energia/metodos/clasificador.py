@@ -1,7 +1,7 @@
 """Clasificación supervisada de visitas y políticas top-k para el pueblo (#9)."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +14,7 @@ from ..historial import cargar_pueblo
 from ..interfaces import Observacion
 from ..normalizacion import Normalizador
 from ..registro import cargar_config
+from .comun import PoliticaSinRevisita
 
 _CLASIFICADORES = {"logistica": LogisticRegression, "gbm": HistGradientBoostingClassifier}
 VARIANTES = ("prob", "valor")
@@ -86,9 +87,8 @@ class PoliticaTopK:
 
     El ambiente enmascara las elegidas, así que tres llamadas completan el top-3
     con el presupuesto semanal del pueblo. `valor` puntúa en kWh esperados.
-    Con `indice_memoria`, saltea las casas inspeccionadas sin hallazgo hace menos
-    de `memoria_inspeccion_semanas` (memoria > 0), salvo que no quede ninguna otra:
-    es la regla de "no volver a una casa limpia" que usaría una cooperativa.
+    Con `indice_memoria`, aplica `PoliticaSinRevisita`: saltea las casas inspeccionadas
+    sin hallazgo hace poco (memoria > 0), salvo que no quede ninguna otra.
     """
 
     clasificador: LogisticRegression | HistGradientBoostingClassifier
@@ -110,13 +110,11 @@ class PoliticaTopK:
         return self.clasificador.predict_proba(features)[:, 1]
 
     def elegir(self, obs: Observacion) -> int:
+        if self.indice_memoria is not None:
+            return PoliticaSinRevisita(replace(self, indice_memoria=None), self.indice_memoria).elegir(obs)
         disponibles = np.flatnonzero(obs.disponibles)
         if not disponibles.size:
             raise ValueError("No hay casas disponibles.")
-        if self.indice_memoria is not None:
-            limpias = obs.features[disponibles, self.indice_memoria] > 0
-            if not limpias.all():
-                disponibles = disponibles[~limpias]
         features = obs.features[disponibles]
         puntajes = self.probabilidades(features)
         if self.variante == "valor":

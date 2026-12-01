@@ -139,3 +139,22 @@ def test_dqn_doble_ignora_siguiente_estado_terminal():
     entrenar(dqn, ds, 300, 8, torch.Generator().manual_seed(0))
     q = dqn.q(ds.datos.casas[:1], ds.datos.visitas[:1])[0, 0].item()
     assert q == pytest.approx(1.0, abs=0.1)
+
+
+def test_sin_revisita_nunca_elige_casa_con_memoria_si_hay_otra():
+    from robo_energia.metodos.comun import PoliticaGreedy, PoliticaSinRevisita
+
+    # La casa 0 tiene el mayor puntaje pero memoria > 0; la 2 es la mejor sin memoria.
+    features = np.array([[9.0, 1.0], [5.0, 0.0], [7.0, 0.0], [8.0, 0.5]], np.float32)
+    obs = Observacion(features, np.array([True, True, True, True]), 1)
+    base = PoliticaGreedy(lambda casas, visitas: casas[..., 0])
+    assert base.elegir(obs) == 0
+    politica = PoliticaSinRevisita(base, indice_memoria=1)
+    assert politica.elegir(obs) == 2
+    # Si la única sin memoria no está disponible, queda otra sin memoria o, si no, elige entre todas.
+    obs_sin_limpias = Observacion(features, np.array([True, False, False, True]), 1)
+    assert politica.elegir(obs_sin_limpias) == 0
+    obs_una = Observacion(features, np.array([True, True, False, True]), 1)
+    assert politica.elegir(obs_una) == 1
+    # No modifica la observación original.
+    assert obs.disponibles.all()

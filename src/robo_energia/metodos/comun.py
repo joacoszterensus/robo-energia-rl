@@ -61,6 +61,31 @@ class PoliticaMuestreada:
         return int(self._rng.choice(probabilidades.size, p=probabilidades))
 
 
+class PoliticaSinRevisita:
+    """Quita de las disponibles las casas inspeccionadas sin hallazgo hace poco (memoria > 0).
+
+    Es la regla de "no volver a una casa limpia" que usaría una cooperativa, aplicable a
+    cualquier política: si todas las disponibles tienen memoria, no filtra. Va por fuera de
+    `PoliticaNormalizada`, así mira la feature cruda (la memoria se normaliza con identidad,
+    de todos modos).
+    """
+
+    def __init__(self, politica: Politica, indice_memoria: int) -> None:
+        self._politica = politica
+        self._indice_memoria = indice_memoria
+
+    def elegir(self, obs: Observacion) -> int:
+        disponibles = np.flatnonzero(obs.disponibles)
+        if not disponibles.size:
+            raise ValueError("No hay casas disponibles.")
+        limpias = obs.features[disponibles, self._indice_memoria] > 0
+        if limpias.all():
+            return self._politica.elegir(obs)
+        permitidas = np.zeros_like(obs.disponibles)
+        permitidas[disponibles[~limpias]] = True
+        return self._politica.elegir(Observacion(obs.features, permitidas, obs.visitas_restantes))
+
+
 def actualizar_suave(objetivo: nn.Module, red: nn.Module, tasa: float) -> None:
     """objetivo ← (1 − tasa)·objetivo + tasa·red."""
     with torch.no_grad():

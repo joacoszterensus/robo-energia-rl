@@ -28,3 +28,4 @@ metodos:
 evaluacion:
   modos: [greedy, muestreada]
   pueblos_test: null   # null = los 10 del manifiesto
+  sin_revisita: false  # true (o --sin-revisita) suma las variantes *_sin_revisita

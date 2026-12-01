@@ -17,6 +17,7 @@ from scipy.stats import t
 
 from .historial import ConfigCriterio, CriterioActual, crear_pueblo, grupo_hogares_de_split
 from .interfaces import Observacion, Politica
+from .metodos.comun import PoliticaSinRevisita
 from .normalizacion import Normalizador, PoliticaNormalizada
 from .pueblo import PoliticaAzar, PoliticaOraculo, Pueblo
 
@@ -29,7 +30,9 @@ METRICAS_RESUMEN = _METRICAS_ANTERIORES + (
     "cobro_kwh_total", "perdida_kwh_total", "energia_no_recuperada_kwh",
     "ingreso_cobro_ars", "costo_visitas_ars", "resultado_inspecciones_ars",
     "semanas_hasta_encontrar", "semanas_hasta_encontrar_nuevos", "pct_tramos_encontrados",
+    "semanas_hasta_encontrar_censurada",
 )
+SEMANAS_CENSURA = 104  # demora que se le asigna a un tramo que nunca se encontró (dos años)
 
 
 def es_visita_de_memoria_sin_antecedente(
@@ -87,12 +90,15 @@ def _estimador(metodo, normalizador: Normalizador) -> Estimador | None:
 
 
 def politicas_de_modelo(
-    nombre: str, tipo: str, metodo, normalizador: Normalizador, semilla_modelo: int, modos: Sequence[str]
+    nombre: str, tipo: str, metodo, normalizador: Normalizador, semilla_modelo: int, modos: Sequence[str],
+    indice_memoria: int | None = None,
 ) -> dict[str, tuple[FabricaPolitica, Estimador | None]]:
     """Políticas a evaluar de un método entrenado, ya envueltas en PoliticaNormalizada.
 
     bc: `<nombre>_greedy`, `<nombre>_muestreada`; iql: además `<nombre>_argmax_q` (diagnóstico);
     dqn: `<nombre>_greedy`. Las de IQL y DQN llevan estimador de valor (E2).
+    Con `indice_memoria` (columna de la memoria de inspección), agrega de cada una la versión
+    `<nombre>_<modo>_sin_revisita`, envuelta en `PoliticaSinRevisita` (sin reentrenar).
     El clasificador arma sus políticas en su propio script y llama a `evaluar_politicas`.
     """
     estimador = _estimador(metodo, normalizador)
@@ -114,6 +120,12 @@ def politicas_de_modelo(
         )
     if tipo == "iql":
         politicas[f"{nombre}_argmax_q"] = (lambda pueblo, semilla: envolver(metodo.politica_q()), estimador)
+    if indice_memoria is not None:
+        # La regla mira la feature cruda: el envoltorio va por fuera de PoliticaNormalizada.
+        for clave, (fabrica, est) in list(politicas.items()):
+            politicas[f"{clave}_sin_revisita"] = (
+                lambda pueblo, semilla, f=fabrica: PoliticaSinRevisita(f(pueblo, semilla), indice_memoria), est,
+            )
     return politicas
 
 
@@ -160,6 +172,11 @@ class _TramosRobo:
             ),
             "pct_tramos_encontrados": (
                 100 * len(self._demoras) / self._total if self._completo and self._total else np.nan
+            ),
+            # Todos los tramos cuentan: el no encontrado vale SEMANAS_CENSURA, así que encontrar más no castiga.
+            "semanas_hasta_encontrar_censurada": (
+                (sum(self._demoras) + SEMANAS_CENSURA * (self._total - len(self._demoras))) / self._total
+                if self._completo and self._total else np.nan
             ),
         }
 
