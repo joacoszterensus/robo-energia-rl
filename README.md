@@ -58,16 +58,53 @@ parte4_que_aprendio.ipynb 4 · ¿Qué aprendió IQL y por qué fallan DQN y el c
 configs/          configuraciones YAML de pueblos, métodos y experimentos
 data/             datos crudos y procesados (no se versionan)
 docs/bitacora.md  bitácora para el caso de diagnóstico del informe
-outputs/results/  tablas consolidadas que se muestran en los notebooks
-outputs/figures/  figuras de los experimentos
+outputs/results/  tablas (CSV) de cada paso; los notebooks las leen
+outputs/figures/  figuras que citan el informe y la bitácora
 runs/             configuración y métricas por corrida (no se versionan)
-scripts/          un script por paso del pipeline (historial, entrenamiento, evaluación, análisis)
-src/robo_energia/ código del proyecto
+scripts/          un script por paso del pipeline (más abajo)
+src/robo_energia/ código del proyecto (más abajo)
 tests/            tests con pytest
 ```
 
 Como en TP2, los notebooks se leen desde la raíz. El código que simula, entrena
 y evalúa va en `src/robo_energia/`. [Plantilla de organización de TP2](docs/formato-tp2.md).
+
+### `src/robo_energia/`
+
+| Archivo | Qué tiene |
+|---|---|
+| [`pueblo.py`](src/robo_energia/pueblo.py) | El simulador: observaciones, recetas de robo, el pueblo y las políticas de referencia (azar, oráculo, regla fija) |
+| [`historial.py`](src/robo_energia/historial.py) | Historial offline: el criterio actual, su generación y su lectura como dataset |
+| [`ecd_uy.py`](src/robo_energia/ecd_uy.py) | Carga de los consumos mensuales de ECD-UY ya procesados |
+| [`datos.py`](src/robo_energia/datos.py) | Transiciones a tensores, lotes y normalización de las features |
+| [`redes.py`](src/robo_energia/redes.py) | Redes Deep Sets de las políticas y los valores |
+| [`metodos/iql.py`](src/robo_energia/metodos/iql.py) | IQL desde cero: V por expectil, dos Q y política por AWR |
+| [`metodos/bc.py`](src/robo_energia/metodos/bc.py) | Behavioral cloning |
+| [`metodos/dqn.py`](src/robo_energia/metodos/dqn.py) | DQN offline sin correcciones |
+| [`metodos/clasificador.py`](src/robo_energia/metodos/clasificador.py) | Clasificador supervisado (logística y gradient boosting) con política top-k |
+| [`metodos/comun.py`](src/robo_energia/metodos/comun.py) | Loop de entrenamiento y evaluación por episodios compartidos por los métodos |
+| [`metodos/__init__.py`](src/robo_energia/metodos/__init__.py) | Creación de los métodos y sus checkpoints |
+| [`evaluacion.py`](src/robo_energia/evaluacion.py) | Evaluación en vivo en los pueblos de test: referencias, episodios, resúmenes y registro de las casas elegidas |
+| [`analisis.py`](src/robo_energia/analisis.py) | Lectura de corridas: tablas de resultados, diferencias pareadas, sobreestimación de Q (E2), recompensas y neto semanal |
+| [`registro.py`](src/robo_energia/registro.py) | Configuración, semillas y registro de cada corrida en `runs/` |
+| [`juguete.py`](src/robo_energia/juguete.py) | Pueblo de juguete de 50 casas para validar los métodos |
+
+### Pipeline de `scripts/`
+
+Los scripts se corren desde la raíz con `PYTHONPATH=src`, en este orden (los detalles de cada uno
+están más abajo; entrenar y evaluar se corre en la VM, no en una laptop):
+
+| Paso | Script | Qué hace | Deja |
+|---|---|---|---|
+| 0 | [`descargar_ecd_uy.py`](scripts/descargar_ecd_uy.py) | Baja y consolida los consumos reales (solo si se usa ECD-UY) | `data/processed/ecd_uy/` |
+| 1 | [`generar_historial.py`](scripts/generar_historial.py) | Genera el historial con el criterio actual (`e000`, `e005`, `e020`, ...) o lo calibra | `data/processed/historial/` |
+| 2 | [`entrenar_pueblo.py`](scripts/entrenar_pueblo.py) | Entrena y evalúa BC, DQN e IQL | `runs/<corrida>/` |
+| 3 | [`entrenar_clasificador.py`](scripts/entrenar_clasificador.py) | Entrena y evalúa el clasificador con top-k | `outputs/results/clasificador_*.csv` |
+| 4 | [`evaluar_reglas.py`](scripts/evaluar_reglas.py) | Evalúa azar, criterio, oráculo y las reglas a mano | `outputs/results/reglas_*.csv` y `referencias_*.csv` |
+| 5 | [`analizar_resultados.py`](scripts/analizar_resultados.py) y [`analizar_comportamiento.py`](scripts/analizar_comportamiento.py) | Consolidan las corridas: tablas, figuras, diferencias pareadas y qué casas elige cada política | `outputs/results/`, `outputs/figures/` |
+| 6 | [`preparar_notebooks.py`](scripts/preparar_notebooks.py) | Calcula los CSV que piden simulación o historiales (`p1_*`, `p2_*`, `p4_*`) | `outputs/results/p*.csv` |
+
+Aparte, [`validar_juguete.py`](scripts/validar_juguete.py) prueba los tres métodos en el pueblo de juguete.
 
 ## Reparto
 
@@ -99,20 +136,33 @@ python -m pytest -q
 
 ### Notebooks
 
-Los cuatro notebooks recorren el proyecto en orden sin entrenar ni simular adentro (todo el código de gráficos vive en [`src/robo_energia/notebooks.py`](src/robo_energia/notebooks.py) y lee los CSV de `outputs/results/`):
+Los cuatro notebooks recorren el proyecto en orden sin entrenar ni simular adentro. Cada celda lee los CSV
+de `outputs/results/`, arma la tabla con pandas y la figura con matplotlib, y un texto antes de cada figura
+dice qué mirar:
 
 1. [`parte1_pueblo.ipynb`](parte1_pueblo.ipynb) — Consumos sintéticos vs ECD-UY, recetas de TDD2022, señales (denuncias y balance) y dinámica a 2 años.
 2. [`parte2_historial.ipynb`](parte2_historial.ipynb) — Composición de visitas del criterio actual (`e000`/`e005`/`e020`), tasas por tipo y el hueco en "memoria alta sin antecedente".
 3. [`parte3_resultados.ipynb`](parte3_resultados.ipynb) — Comparación E1 (`e005`), reglas a mano, efecto de ε (E4) y de τ/vecinos (E3), resultado económico, recompensa de entrenamiento (E6) y robustez con recetas de robo y consumos reales (E5, E7).
 4. [`parte4_que_aprendio.ipynb`](parte4_que_aprendio.ipynb) — Qué casas elige cada política, sobreestimación de Q (E2) y el bucle de revisitas del clasificador y de `argmax Q`.
 
-Para regenerar los CSV auxiliares y re-ejecutar los cuatro notebooks desde la raíz (hace falta `python -m pip install jupyterlab` en el mismo entorno):
+Las figuras se ven en el notebook. Solo dos se guardan en `outputs/figures/` porque las cita el informe:
+`recetas_robo.png` (notebook 1) y `p4_comportamiento.png` (notebook 4).
+
+Para ejecutarlos desde la raíz y dejar guardadas sus salidas (hace falta `python -m pip install jupyterlab`
+en el mismo entorno):
+
+```bash
+for nb in parte1_pueblo.ipynb parte2_historial.ipynb parte3_resultados.ipynb parte4_que_aprendio.ipynb; do
+  python -m nbconvert --to notebook --execute --inplace --ExecutePreprocessor.kernel_name=python3 "$nb"
+done
+```
+
+Los CSV `p1_*`, `p2_*` y `p4_bucle_memoria.csv` salen de simular pueblos y recorrer historiales, y los arma
+`scripts/preparar_notebooks.py` (paso 6 del pipeline). Solo hace falta volver a correrlo si cambian el
+simulador o los historiales:
 
 ```bash
 PYTHONPATH=src python scripts/preparar_notebooks.py
-for nb in parte1_pueblo.ipynb parte2_historial.ipynb parte3_resultados.ipynb parte4_que_aprendio.ipynb; do
-  PYTHONPATH=src python -m nbconvert --to notebook --execute --inplace --ExecutePreprocessor.kernel_name=python3 "$nb"
-done
 ```
 
 ## Datos reales: ECD-UY
