@@ -158,6 +158,24 @@ def test_neto_semanal_acumula_la_recompensa_economica_del_episodio(tmp_path, esc
     assert ultimo == pytest.approx(np.mean(totales))
 
 
+def test_resumir_visitas_y_tabla_del_comportamiento(tmp_path, escribir_historial):
+    manifiesto = escribir_historial(tmp_path, test=(99, 100))
+    crear, semillas = pueblos_de_test(manifiesto)
+    fabricas = referencias(manifiesto)
+    filas = pd.DataFrame(evaluar_comportamiento(crear, semillas, {"azar": fabricas["azar"], "criterio": fabricas["criterio"]}))
+    filas["semilla_modelo"] = filas["semilla_modelo"].astype("Int64")
+
+    resumen = analisis.resumir_visitas(filas)
+    tabla = analisis.comportamiento_a_markdown(resumen)
+
+    assert list(resumen["politica"]) == ["azar", "criterio"]
+    assert resumen["visitas"].tolist() == [len(filas) // 2] * 2
+    lineas = tabla.splitlines()
+    assert lineas[0].startswith("| Política | Denuncia (%) |")
+    assert len(lineas) == 2 + len(resumen)
+    assert lineas[2].startswith("| azar |")
+
+
 # --- Diferencias pareadas contra el criterio ---------------------------------------------------------
 
 

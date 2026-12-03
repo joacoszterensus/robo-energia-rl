@@ -15,6 +15,7 @@ from .registro import cargar_config
 REFERENCIAS = ("azar", "criterio", "oraculo")
 MODOS = ("greedy", "muestreada", "argmax_q")
 TAU_POR_DEFECTO = 0.7
+INDICADORES_COMPORTAMIENTO = ("denuncia", "antecedente", "memoria_sin_antecedente")
 METRICAS_PAREADAS = {
     "aciertos_pct": ("Aciertos (%)", "puntos"),
     "infractores_distintos": ("Infractores distintos", "casas"),
@@ -348,3 +349,78 @@ def recompensas_a_markdown(filas: list[dict]) -> str:
             celdas.append(_celda_recompensa(fila, metrica))
         lineas.append("| " + " | ".join(celdas) + " |")
     return "\n".join(lineas)
+
+
+# --- Qué casas elige cada política ---------------------------------------------------------------------
+
+
+def resumir_visitas(visitas: pd.DataFrame) -> pd.DataFrame:
+    """Promedia visitas por política y cuenta casas y hallazgos por episodio."""
+    filas = []
+    for politica, grupo in visitas.groupby("politica", sort=False):
+        episodios = grupo.groupby(["semilla_modelo", "semilla_pueblo"], dropna=False)
+        fila = {
+            "politica": politica,
+            "n_pueblos": grupo["semilla_pueblo"].nunique(),
+            "n_semillas_modelo": grupo["semilla_modelo"].nunique(),
+            "visitas": len(grupo),
+        }
+        for indicador in INDICADORES_COMPORTAMIENTO:
+            for prefijo in ("", "poblacion_"):
+                columna = f"{prefijo}{indicador}"
+                fila[f"{columna}_pct"] = 100 * grupo[columna].mean() if columna in grupo else None
+        for feature in ("factura_relativa_zona", "balance", "cambio_consumo_propio"):
+            if feature == "cambio_consumo_propio" and feature not in grupo:
+                continue
+            for columna in (feature, f"poblacion_{feature}"):
+                fila[f"{columna}_media"] = grupo[columna].mean() if columna in grupo else None
+        factura = grupo.get("factura_relativa_zona")
+        fila["factura_relativa_zona_mediana"] = factura.median() if factura is not None else None
+        fila["revisitas_pct"] = 100 * grupo["revisita"].mean()
+        fila["casas_distintas_media"] = episodios["casa"].nunique().mean()
+        fila["hallazgos_media"] = episodios["hallazgo"].sum().mean()
+        fila["aciertos_pct"] = 100 * grupo["hallazgo"].mean()
+        filas.append(fila)
+    return pd.DataFrame(filas)
+
+
+def _formatear_valor(valor) -> str:
+    if pd.isna(valor):
+        return "—"
+    return valor if isinstance(valor, str) else f"{valor:.2f}".replace(".", ",")
+
+
+def comportamiento_a_markdown(resumen: pd.DataFrame) -> str:
+    """Arma la tabla con los pares visita y población en una sola columna."""
+    columnas = [
+        ("Política", ("politica",)),
+        ("Denuncia (%)", ("denuncia_pct", "poblacion_denuncia_pct")),
+        ("Antecedente (%)", ("antecedente_pct", "poblacion_antecedente_pct")),
+        ("Memoria sin antecedente (%)", ("memoria_sin_antecedente_pct", "poblacion_memoria_sin_antecedente_pct")),
+        ("Factura relativa (media)", ("factura_relativa_zona_media", "poblacion_factura_relativa_zona_media")),
+        ("Factura relativa (mediana)", ("factura_relativa_zona_mediana",)),
+        ("Balance (kWh)", ("balance_media", "poblacion_balance_media")),
+        ("Revisitas (%)", ("revisitas_pct",)),
+        ("Casas distintas", ("casas_distintas_media",)),
+        ("Hallazgos", ("hallazgos_media",)),
+        ("Aciertos (%)", ("aciertos_pct",)),
+    ]
+    if "cambio_consumo_propio_media" in resumen:
+        columnas.insert(7, ("Cambio consumo propio", ("cambio_consumo_propio_media", "poblacion_cambio_consumo_propio_media")))
+
+    titulos = []
+    for titulo, _ in columnas:
+        titulos.append(titulo)
+    lineas = [
+        "| " + " | ".join(titulos) + " |",
+        "| " + " | ".join(["---"] + ["---:"] * (len(columnas) - 1)) + " |",
+    ]
+    for fila in resumen.to_dict("records"):
+        celdas = []
+        for _, claves in columnas:
+            valores = []
+            for clave in claves:
+                valores.append(_formatear_valor(fila[clave]))
+            celdas.append(" / ".join(valores))
+        lineas.append("| " + " | ".join(celdas) + " |")
+    return "\n".join(lineas) + "\n"
