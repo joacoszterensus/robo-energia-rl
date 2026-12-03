@@ -36,6 +36,8 @@ _SENAL, _DENUNCIA, _VISITADA, _ENCONTRADA, _LIMPIA = range(len(NOMBRES_FEATURES_
 
 @dataclass(frozen=True, kw_only=True)
 class ConfiguracionJuguete:
+    """Tamaño del pueblo de juguete y probabilidades de señal y denuncia."""
+
     n_casas: int = 50
     n_ladrones: int = 5
     visitas_por_semana: int = 3
@@ -55,6 +57,7 @@ class ConfiguracionJuguete:
 
     @property
     def pasos(self) -> int:
+        """Visitas (pasos) que dura un episodio."""
         return self.visitas_por_semana * self.semanas
 
 
@@ -68,6 +71,7 @@ class PuebloJuguete:
         self._paso: int | None = None
 
     def reset(self, seed: int) -> Observacion:
+        """Empieza un episodio: sortea ladrones, señales y denuncias."""
         c = self.configuracion
         self._rng = np.random.default_rng(seed)
         self._ladron = np.zeros(c.n_casas, dtype=bool)
@@ -82,6 +86,7 @@ class PuebloJuguete:
         return self._observacion(done=False)
 
     def step(self, casa: int) -> tuple[Observacion, float, float, bool, dict[str, Any]]:
+        """Inspecciona una casa y devuelve `(obs, recompensa, gamma, done, info)`."""
         c = self.configuracion
         if self._paso is None or self._paso >= c.pasos:
             raise RuntimeError("Llamá a reset antes de iniciar un episodio.")
@@ -115,18 +120,22 @@ class PuebloJuguete:
         return self._observacion(done), (1.0 if hallazgo else -0.1), gamma, done, info
 
     def verdad_oraculo(self) -> NDArray[np.bool_]:
+        """Copia de quién roba hoy, para el oráculo."""
         return self._ladron.copy()
 
     def _sortear_senal(self, casas: NDArray[np.intp]) -> None:
+        """Sortea la señal de las casas dadas: más probable si la casa roba."""
         c = self.configuracion
         prob = np.where(self._ladron[casas], c.prob_senal_ladron, c.prob_senal_honesta)
         self._senal[casas] = self._rng.random(casas.size) < prob
 
     def _sortear_denuncias(self) -> None:
+        """Sortea las denuncias de la semana, iguales para ladrones y honestas."""
         c = self.configuracion
         self._denuncia = self._rng.random(c.n_casas) < c.prob_denuncia
 
     def _observacion(self, done: bool) -> Observacion:
+        """Arma lo que ve el inspector antes de la próxima visita."""
         c = self.configuracion
         features = np.column_stack(
             (self._senal, self._denuncia, self._visitada, self._encontrada, self._limpia)
@@ -152,6 +161,7 @@ class PoliticaComportamientoJuguete:
         self.ultima_prob: float | None = None
 
     def elegir(self, obs: Observacion) -> int:
+        """Sortea una casa del criterio y guarda su probabilidad en `ultima_prob`."""
         candidatas = np.flatnonzero(obs.disponibles)
         f = obs.features[candidatas]
         puntaje = f[:, _DENUNCIA] + 0.2 * f[:, _SENAL] + self._rng.uniform(0, 0.5, candidatas.size)
@@ -170,6 +180,7 @@ class PoliticaOptimaObservable:
         self._rng = rng
 
     def elegir(self, obs: Observacion) -> int:
+        """Elige la casa disponible con señal que nunca se inspeccionó."""
         f = obs.features
         puntaje = (
             2 * f[:, _SENAL] - f[:, _ENCONTRADA] - f[:, _LIMPIA]
@@ -186,6 +197,7 @@ class PoliticaOraculoJuguete:
         self._ambiente = ambiente
 
     def elegir(self, obs: Observacion) -> int:
+        """Elige un ladrón disponible, o la primera casa disponible si no queda ninguno."""
         candidatas = self._ambiente.verdad_oraculo() & obs.disponibles
         if not candidatas.any():
             candidatas = obs.disponibles

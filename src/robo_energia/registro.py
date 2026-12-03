@@ -21,8 +21,11 @@ def cargar_config(ruta: str | Path) -> dict[str, Any]:
     """Leer un mapa YAML desde una ruta explícita, por ejemplo en `configs/`."""
     with Path(ruta).open(encoding="utf-8") as archivo:
         config = yaml.safe_load(archivo)
-    if not isinstance(config, dict) or not all(isinstance(clave, str) for clave in config):
+    if not isinstance(config, dict):
         raise ValueError(f"La configuración de {ruta} debe ser un mapa YAML con claves de texto")
+    for clave in config:
+        if not isinstance(clave, str):
+            raise ValueError(f"La configuración de {ruta} debe ser un mapa YAML con claves de texto")
     return config
 
 
@@ -107,7 +110,11 @@ def guardar_metricas(corrida: str | Path, filas: Sequence[Mapping[str, Any]]) ->
     ausentes quedan vacíos y una secuencia vacía produce un archivo vacío.
     """
     corrida = Path(corrida)
-    columnas = list(dict.fromkeys(clave for fila in filas for clave in fila))
+    columnas = []
+    for fila in filas:
+        for clave in fila:
+            if clave not in columnas:
+                columnas.append(clave)
     archivo = NamedTemporaryFile(
         dir=corrida, mode="w", encoding="utf-8", newline="", prefix=".metricas-", delete=False
     )

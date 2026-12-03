@@ -22,6 +22,8 @@ VARIANTES = ("prob", "valor")
 
 @dataclass(frozen=True)
 class DatasetSupervisado:
+    """Una fila por visita: features previas, si hubo hallazgo y el cobro en kWh."""
+
     features: NDArray[np.float32]
     hallazgo: NDArray[np.bool_]
     cobro_kwh: NDArray[np.float64]
@@ -110,6 +112,7 @@ class PoliticaTopK:
         return self.clasificador.predict_proba(features)[:, 1]
 
     def elegir(self, obs: Observacion) -> int:
+        """Elige la casa disponible de mayor puntaje (probabilidad, o probabilidad por kWh esperados)."""
         if self.indice_memoria is not None:
             return PoliticaSinRevisita(replace(self, indice_memoria=None), self.indice_memoria).elegir(obs)
         disponibles = np.flatnonzero(obs.disponibles)
