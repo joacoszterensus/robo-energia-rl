@@ -1,21 +1,18 @@
-"""Validación de IQL, BC y DQN offline en el pueblo de juguete (#10, #12, #13).
+"""Validación de IQL, BC y DQN offline en el pueblo de juguete.
 
 Uso:
     python scripts/validar_juguete.py --config configs/juguete.yaml
     python scripts/validar_juguete.py --config configs/juguete.yaml --pasos 300   # prueba rápida
 
-Por cada semilla genera el historial con el criterio de comportamiento, entrena
-cada método y evalúa la política aprendida en episodios de test (semillas
-distintas a las del historial). Agrega las referencias: azar, comportamiento,
-óptima observable y oráculo.
+Por cada semilla genera el historial con el criterio de comportamiento, entrena cada método y
+evalúa la política aprendida en episodios de test (semillas distintas a las del historial).
+Agrega las referencias: azar, comportamiento, óptima observable y oráculo.
 
-Deja `runs/<fecha>_juguete/` con config, semilla, commit, `metricas.csv`
-(evaluación final) y `entrenamiento.csv` (curvas), y copia la tabla final a
-`outputs/results/juguete.csv`.
+Deja `runs/<fecha>_juguete/` con config, semilla, commit, `metricas.csv` (evaluación final) y
+`entrenamiento.csv` (curvas), y copia la tabla final a `outputs/results/juguete.csv`.
 """
 
 import argparse
-import csv
 import shutil
 import sys
 from pathlib import Path
@@ -30,42 +27,74 @@ from robo_energia.datos import DatasetOffline  # noqa: E402
 from robo_energia.juguete import (  # noqa: E402
     PoliticaComportamientoJuguete,
     PoliticaOptimaObservable,
-    PoliticaOraculoJuguete,
     PuebloJuguete,
     generar_historial,
 )
-from robo_energia.metodos import BC, IQL, ConfigBC, ConfigDQN, ConfigIQL, DQNOffline  # noqa: E402
+from robo_energia.metodos import crear_metodo  # noqa: E402
 from robo_energia.metodos.comun import entrenar, evaluar  # noqa: E402
-from robo_energia.registro import cargar_config, crear_corrida, fijar_semilla, guardar_metricas  # noqa: E402
+from robo_energia.pueblo import PoliticaAzar, PoliticaOraculo  # noqa: E402
+from robo_energia.registro import cargar_config, crear_corrida, fijar_semilla, guardar_csv, guardar_metricas  # noqa: E402
 
 SEMILLA_TEST = 10_000  # los episodios de test usan semillas desde acá
 
 
-class _Azar:
-    def __init__(self, rng: np.random.Generator) -> None:
-        self._rng = rng
+def referencias_del_juguete(epsilon: float) -> dict:
+    """Fábricas de las referencias: reciben el ambiente y devuelven la política."""
+    return {
+        "azar": lambda ambiente: PoliticaAzar(np.random.default_rng(0)),
+        "comportamiento": lambda ambiente: PoliticaComportamientoJuguete(epsilon, np.random.default_rng(0)),
+        "optima_observable": lambda ambiente: PoliticaOptimaObservable(np.random.default_rng(0)),
+        "oraculo": lambda ambiente: PoliticaOraculo(ambiente.verdad_oraculo),
+    }
 
-    def elegir(self, obs) -> int:
-        return int(self._rng.choice(np.flatnonzero(obs.disponibles)))
 
-
-def crear_metodo(nombre: str, params: dict, n_features: int):
-    params = dict(params)
-    if nombre == "bc":
-        return BC(n_features, ConfigBC(**params))
-    if nombre == "dqn":
-        return DQNOffline(n_features, ConfigDQN(**params))
+def tipo_de_metodo(nombre: str) -> str:
+    """Las variantes de IQL de la config (`iql_tau09`, ...) son todas del tipo iql."""
     if nombre.startswith("iql"):
-        return IQL(n_features, ConfigIQL(**params))
-    raise ValueError(f"Método desconocido: {nombre}")
+        return "iql"
+    return nombre
 
 
-def main() -> None:
+def anotar(filas: list[dict], semilla: int, nombre: str, resultado: dict) -> None:
+    filas.append({"semilla": semilla, "politica": nombre, **resultado})
+    print(f"  {nombre:<16} aciertos {resultado['aciertos_pct']:5.1f} %  retorno {resultado['retorno']:6.2f}")
+
+
+def entrenar_y_evaluar(nombre: str, params: dict, dataset, semilla: int, ent: dict, semillas_test, curvas: list[dict]) -> dict:
+    """Entrena un método, guarda su curva en `curvas` y devuelve su evaluación en test."""
+    fijar_semilla(semilla)
+    metodo = crear_metodo(tipo_de_metodo(nombre), params, dataset.n_features)
+    historia = entrenar(
+        metodo, dataset, ent["pasos"], ent["tam_lote"],
+        torch.Generator().manual_seed(semilla), cada=ent["cada"],
+    )
+    for fila in historia:
+        curvas.append({"semilla": semilla, "metodo": nombre, **fila})
+    return evaluar(PuebloJuguete, lambda ambiente: metodo.politica(), semillas_test)
+
+
+def mostrar_promedios(filas: list[dict]) -> None:
+    print("\nPromedio sobre semillas (aciertos %, retorno):")
+    nombres = []
+    for fila in filas:
+        if fila["politica"] not in nombres:
+            nombres.append(fila["politica"])
+    for nombre in nombres:
+        aciertos, retornos = [], []
+        for fila in filas:
+            if fila["politica"] == nombre:
+                aciertos.append(fila["aciertos_pct"])
+                retornos.append(fila["retorno"])
+        a, r = np.array(aciertos), np.array(retornos)
+        print(f"  {nombre:<18} {a.mean():5.1f} ± {a.std():4.1f}   {r.mean():6.2f} ± {r.std():4.2f}")
+
+
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", default=str(RAIZ / "configs" / "juguete.yaml"))
     parser.add_argument("--pasos", type=int, help="pisa entrenamiento.pasos (pruebas rápidas)")
     parser.add_argument("--sin-copia", action="store_true", help="no copiar a outputs/results")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     config = cargar_config(args.config)
     if args.pasos:
@@ -77,47 +106,20 @@ def main() -> None:
     corrida = crear_corrida("juguete", config, semilla=config["semillas"][0])
     print(f"Corrida: {corrida}")
     filas, curvas = [], []
-
-    def anotar(semilla, nombre, resultado):
-        fila = {"semilla": semilla, "politica": nombre, **resultado}
-        filas.append(fila)
-        print(f"  {nombre:<16} aciertos {resultado['aciertos_pct']:5.1f} %  retorno {resultado['retorno']:6.2f}")
-
-    referencias = {
-        "azar": lambda a: _Azar(np.random.default_rng(0)),
-        "comportamiento": lambda a: PoliticaComportamientoJuguete(hist["epsilon"], np.random.default_rng(0)),
-        "optima_observable": lambda a: PoliticaOptimaObservable(np.random.default_rng(0)),
-        "oraculo": PoliticaOraculoJuguete,
-    }
+    referencias = referencias_del_juguete(hist["epsilon"])
     for semilla in config["semillas"]:
         print(f"Semilla {semilla}")
-        for nombre, crear in referencias.items():
-            anotar(semilla, nombre, evaluar(PuebloJuguete, crear, semillas_test))
+        for nombre, crear_politica in referencias.items():
+            anotar(filas, semilla, nombre, evaluar(PuebloJuguete, crear_politica, semillas_test))
 
         dataset = DatasetOffline(generar_historial(hist["episodios"], hist["epsilon"], semilla))
         for nombre, params in config["metodos"].items():
-            fijar_semilla(semilla)
-            metodo = crear_metodo(nombre, params, dataset.n_features)
-            historia = entrenar(
-                metodo, dataset, ent["pasos"], ent["tam_lote"],
-                torch.Generator().manual_seed(semilla), cada=ent["cada"],
-            )
-            curvas += [{"semilla": semilla, "metodo": nombre, **fila} for fila in historia]
-            anotar(semilla, nombre, evaluar(PuebloJuguete, lambda a: metodo.politica(), semillas_test))
+            resultado = entrenar_y_evaluar(nombre, params, dataset, semilla, ent, semillas_test, curvas)
+            anotar(filas, semilla, nombre, resultado)
 
     guardar_metricas(corrida, filas)
-    with (corrida / "entrenamiento.csv").open("w", newline="", encoding="utf-8") as archivo:
-        columnas = list(dict.fromkeys(k for fila in curvas for k in fila))
-        escritor = csv.DictWriter(archivo, fieldnames=columnas)
-        escritor.writeheader()
-        escritor.writerows(curvas)
-
-    print("\nPromedio sobre semillas (aciertos %, retorno):")
-    for nombre in dict.fromkeys(f["politica"] for f in filas):
-        sel = [f for f in filas if f["politica"] == nombre]
-        a = np.array([f["aciertos_pct"] for f in sel])
-        r = np.array([f["retorno"] for f in sel])
-        print(f"  {nombre:<18} {a.mean():5.1f} ± {a.std():4.1f}   {r.mean():6.2f} ± {r.std():4.2f}")
+    guardar_csv(corrida / "entrenamiento.csv", curvas)
+    mostrar_promedios(filas)
 
     if not args.sin_copia:
         destino = RAIZ / "outputs" / "results" / "juguete.csv"

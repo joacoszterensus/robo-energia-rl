@@ -4,19 +4,11 @@ import pytest
 from robo_energia.juguete import (
     PoliticaComportamientoJuguete,
     PoliticaOptimaObservable,
-    PoliticaOraculoJuguete,
     PuebloJuguete,
     generar_historial,
 )
 from robo_energia.metodos.comun import evaluar
-
-
-def _azar(rng):
-    class Azar:
-        def elegir(self, obs):
-            return int(rng.choice(np.flatnonzero(obs.disponibles)))
-
-    return Azar()
+from robo_energia.pueblo import PoliticaAzar, PoliticaOraculo
 
 
 def test_episodio_dura_30_pasos_con_gamma_por_semana():
@@ -24,9 +16,9 @@ def test_episodio_dura_30_pasos_con_gamma_por_semana():
     obs = ambiente.reset(0)
     assert obs.features.shape == (50, 5) and obs.features.dtype == np.float32
     gammas, done, pasos = [], False, 0
-    rng = np.random.default_rng(0)
+    azar = PoliticaAzar(np.random.default_rng(0))
     while not done:
-        obs, _, gamma, done, _ = ambiente.step(_azar(rng).elegir(obs))
+        obs, _, gamma, done, _ = ambiente.step(azar.elegir(obs))
         gammas.append(gamma)
         pasos += 1
     assert pasos == 30
@@ -50,7 +42,7 @@ def test_no_se_repite_casa_en_la_semana_y_la_obs_previa_no_cambia():
 def test_cantidad_de_ladrones_estable_y_encontrado_no_vuelve_a_robar():
     ambiente = PuebloJuguete()
     obs = ambiente.reset(3)
-    oraculo = PoliticaOraculoJuguete(ambiente)
+    oraculo = PoliticaOraculo(ambiente.verdad_oraculo)
     done = False
     while not done:
         casa = oraculo.elegir(obs)
@@ -64,10 +56,10 @@ def test_cantidad_de_ladrones_estable_y_encontrado_no_vuelve_a_robar():
 def test_orden_de_referencias():
     semillas = range(100, 130)
     creadores = {
-        "azar": lambda a: _azar(np.random.default_rng(0)),
+        "azar": lambda a: PoliticaAzar(np.random.default_rng(0)),
         "comportamiento": lambda a: PoliticaComportamientoJuguete(0.1, np.random.default_rng(0)),
         "optima": lambda a: PoliticaOptimaObservable(np.random.default_rng(0)),
-        "oraculo": PoliticaOraculoJuguete,
+        "oraculo": lambda a: PoliticaOraculo(a.verdad_oraculo),
     }
     ret = {}
     for nombre, crear in creadores.items():

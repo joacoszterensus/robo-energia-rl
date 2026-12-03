@@ -128,3 +128,16 @@ def guardar_metricas(corrida: str | Path, filas: Sequence[Mapping[str, Any]]) ->
         temporal.replace(corrida / "metricas.csv")
     finally:
         temporal.unlink(missing_ok=True)
+
+
+def guardar_csv(ruta: str | Path, filas: Sequence[Mapping[str, Any]]) -> None:
+    """Escribir las filas en un CSV; las columnas siguen el orden en que aparecen en las filas."""
+    columnas = []
+    for fila in filas:
+        for clave in fila:
+            if clave not in columnas:
+                columnas.append(clave)
+    with Path(ruta).open("w", newline="", encoding="utf-8") as archivo:
+        escritor = csv.DictWriter(archivo, fieldnames=columnas)
+        escritor.writeheader()
+        escritor.writerows(filas)

@@ -18,7 +18,6 @@ y pueblo) y la tabla agregada, que copia a `outputs/results/calibracion_criterio
 """
 
 import argparse
-import csv
 import shutil
 import sys
 from concurrent.futures import ProcessPoolExecutor
@@ -41,7 +40,7 @@ from robo_energia.historial import (  # noqa: E402
     resumir_calibracion,
     semillas_split,
 )
-from robo_energia.registro import cargar_config, crear_corrida, guardar_metricas  # noqa: E402
+from robo_energia.registro import cargar_config, crear_corrida, guardar_csv, guardar_metricas  # noqa: E402
 
 DESTINO = RAIZ / "data" / "processed" / "historial"
 
@@ -139,13 +138,6 @@ def valores_de(fila: dict, claves: list) -> tuple:
     return tuple(valores)
 
 
-def escribir_tabla(ruta: Path, resumen: list[dict]) -> None:
-    with ruta.open("w", newline="", encoding="utf-8") as archivo:
-        escritor = csv.DictWriter(archivo, fieldnames=list(resumen[0]))
-        escritor.writeheader()
-        escritor.writerows(resumen)
-
-
 def mostrar_resumen(resumen: list[dict], grilla: dict) -> None:
     for fila in resumen:
         marca = "*" if fila["elegida"] else " "
@@ -181,7 +173,7 @@ def calibrar_criterio(args: argparse.Namespace) -> None:
     claves_grilla = columnas[: len(calibracion["grilla"])]
     resumen.sort(key=lambda fila: valores_de(fila, claves_grilla))
     destino = corrida / "calibracion_criterio.csv"
-    escribir_tabla(destino, resumen)
+    guardar_csv(destino, resumen)
 
     mostrar_resumen(resumen, calibracion["grilla"])
     estado = "cumple la regla" if cumple else "NINGUNA CUMPLE: es la más cercana (provisoria)"

@@ -190,20 +190,6 @@ class PoliticaOptimaObservable:
         return int(np.argmax(puntaje))
 
 
-class PoliticaOraculoJuguete:
-    """Lee la verdad actual del ambiente antes de cada visita."""
-
-    def __init__(self, ambiente: PuebloJuguete) -> None:
-        self._ambiente = ambiente
-
-    def elegir(self, obs: Observacion) -> int:
-        """Elige un ladrón disponible, o la primera casa disponible si no queda ninguno."""
-        candidatas = self._ambiente.verdad_oraculo() & obs.disponibles
-        if not candidatas.any():
-            candidatas = obs.disponibles
-        return int(np.flatnonzero(candidatas)[0])
-
-
 def generar_historial(
     n_episodios: int, epsilon: float, semilla: int, **parametros: Any
 ) -> list[Transicion]:

@@ -130,3 +130,11 @@ def test_guardar_metricas_serializa_y_reemplaza_filas(tmp_path):
     registro.guardar_metricas(tmp_path, [])
 
     assert ruta.read_text(encoding="utf-8") == ""
+
+
+def test_guardar_csv_une_las_columnas_en_orden_de_aparicion(tmp_path):
+    ruta = tmp_path / "tabla.csv"
+
+    registro.guardar_csv(ruta, [{"a": 1, "b": "x"}, {"a": 2, "c": 3.5}])
+
+    assert ruta.read_text(encoding="utf-8").splitlines() == ["a,b,c", "1,x,", "2,,3.5"]

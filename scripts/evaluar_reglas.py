@@ -11,7 +11,6 @@ Con --solo-referencias evalúa solo azar, criterio y oráculo, con todas las mé
 """
 
 import argparse
-import csv
 import shutil
 import sys
 from dataclasses import asdict, replace
@@ -28,7 +27,7 @@ from robo_energia.evaluacion import (  # noqa: E402
 from robo_energia.historial import (  # noqa: E402
     PERCENTIL_BALANCE, ConfigCriterio, ConfigRegla, CriterioActual, ReglaPuntaje, calcular_escala_balance,
 )
-from robo_energia.registro import cargar_config, crear_corrida, guardar_metricas  # noqa: E402
+from robo_energia.registro import cargar_config, crear_corrida, guardar_csv, guardar_metricas  # noqa: E402
 
 
 def fabrica_politica(config: ConfigCriterio, semilla_politica: int) -> FabricaPolitica:
@@ -63,10 +62,7 @@ def guardar_resumen(corrida: Path, metricas: list[dict], nombre_copia: str) -> N
     guardar_metricas(corrida, metricas)
     resumen = resumir(metricas)
     ruta_resumen = corrida / "resumen.csv"
-    with ruta_resumen.open("w", newline="", encoding="utf-8") as archivo:
-        escritor = csv.DictWriter(archivo, fieldnames=list(resumen[0]))
-        escritor.writeheader()
-        escritor.writerows(resumen)
+    guardar_csv(ruta_resumen, resumen)
     destino = RAIZ / "outputs" / "results" / f"{nombre_copia}.csv"
     destino.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(ruta_resumen, destino)
