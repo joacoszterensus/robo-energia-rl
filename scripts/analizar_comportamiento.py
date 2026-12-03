@@ -1,10 +1,20 @@
-"""Compara las casas elegidas por cada política con las disponibles (#21)."""
+"""Compara las casas elegidas por cada política con las disponibles en cada paso.
+
+Uso:
+    python scripts/analizar_comportamiento.py --corrida runs/<corrida_torch> --clasificador runs/<corrida_clf>
+    python scripts/analizar_comportamiento.py --corrida runs/<corrida_torch> --pueblos-test 2   # prueba corta
+
+Vuelve a evaluar en vivo los checkpoints de la corrida de Torch (y, con --clasificador, el GBM y la
+logística) en los mismos pueblos de test y con las mismas semillas, y registra las features de cada casa
+elegida junto con la media de las casas disponibles en ese paso. Deja el detalle en la corrida de Torch,
+una tabla y una figura con su nombre en `outputs/results/` y `outputs/figures/`, y `neto_semanal_<corrida>.csv`
+con el resultado neto acumulado por semana.
+"""
 
 import argparse
 import shutil
 import sys
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 import joblib
 import pandas as pd
@@ -17,93 +27,36 @@ from threadpoolctl import threadpool_limits
 RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ / "src"))
 
-from robo_energia.comportamiento import evaluar_comportamiento, neto_semanal  # noqa: E402
+from robo_energia.analisis import comportamiento_a_markdown, neto_semanal, resumir_visitas  # noqa: E402
+from robo_energia.datos import Normalizador  # noqa: E402
 from robo_energia.evaluacion import (  # noqa: E402
-    SEMILLA_AZAR, SEMILLA_MUESTREO, politicas_de_modelo, pueblos_de_test, referencias,
+    SEMILLA_AZAR, SEMILLA_MUESTREO, evaluar_comportamiento, politicas_de_modelo, pueblos_de_test, referencias,
 )
-from robo_energia.metodos.fabrica import cargar_modelo  # noqa: E402
-from robo_energia.normalizacion import Normalizador  # noqa: E402
+from robo_energia.metodos import cargar_modelo  # noqa: E402
 from robo_energia.registro import cargar_config, crear_corrida  # noqa: E402
 
-_VARIANTES_GBM = ("prob", "prob_sin_revisita")
-# La logística por valor sin revisita es la mejor en plata en E1: entra para el neto semanal (#16).
-_VARIANTES_LOGISTICA = ("valor_sin_revisita",)
-_INDICADORES = ("denuncia", "antecedente", "memoria_sin_antecedente")
-
-
-def resumir_visitas(visitas: pd.DataFrame) -> pd.DataFrame:
-    """Promedia visitas por política y cuenta casas y hallazgos por episodio."""
-    filas = []
-    for politica, grupo in visitas.groupby("politica", sort=False):
-        episodios = grupo.groupby(["semilla_modelo", "semilla_pueblo"], dropna=False)
-        fila = {
-            "politica": politica,
-            "n_pueblos": grupo["semilla_pueblo"].nunique(),
-            "n_semillas_modelo": grupo["semilla_modelo"].nunique(),
-            "visitas": len(grupo),
-        }
-        for indicador in _INDICADORES:
-            for prefijo in ("", "poblacion_"):
-                columna = f"{prefijo}{indicador}"
-                fila[f"{columna}_pct"] = 100 * grupo[columna].mean() if columna in grupo else None
-        for feature in ("factura_relativa_zona", "balance", "cambio_consumo_propio"):
-            if feature == "cambio_consumo_propio" and feature not in grupo:
-                continue
-            for columna in (feature, f"poblacion_{feature}"):
-                fila[f"{columna}_media"] = grupo[columna].mean() if columna in grupo else None
-        factura = grupo.get("factura_relativa_zona")
-        fila["factura_relativa_zona_mediana"] = factura.median() if factura is not None else None
-        fila["revisitas_pct"] = 100 * grupo["revisita"].mean()
-        fila["casas_distintas_media"] = episodios["casa"].nunique().mean()
-        fila["hallazgos_media"] = episodios["hallazgo"].sum().mean()
-        fila["aciertos_pct"] = 100 * grupo["hallazgo"].mean()
-        filas.append(fila)
-    return pd.DataFrame(filas)
-
-
-def tabla_markdown(resumen: pd.DataFrame) -> str:
-    """Arma la tabla con los pares visita y población en una sola columna."""
-    columnas = [
-        ("Política", ("politica",)),
-        ("Denuncia (%)", ("denuncia_pct", "poblacion_denuncia_pct")),
-        ("Antecedente (%)", ("antecedente_pct", "poblacion_antecedente_pct")),
-        ("Memoria sin antecedente (%)", ("memoria_sin_antecedente_pct", "poblacion_memoria_sin_antecedente_pct")),
-        ("Factura relativa (media)", ("factura_relativa_zona_media", "poblacion_factura_relativa_zona_media")),
-        ("Factura relativa (mediana)", ("factura_relativa_zona_mediana",)),
-        ("Balance (kWh)", ("balance_media", "poblacion_balance_media")),
-        ("Revisitas (%)", ("revisitas_pct",)),
-        ("Casas distintas", ("casas_distintas_media",)),
-        ("Hallazgos", ("hallazgos_media",)),
-        ("Aciertos (%)", ("aciertos_pct",)),
-    ]
-    if "cambio_consumo_propio_media" in resumen:
-        columnas.insert(7, ("Cambio consumo propio", ("cambio_consumo_propio_media", "poblacion_cambio_consumo_propio_media")))
-
-    def formatear(valor) -> str:
-        if pd.isna(valor):
-            return "—"
-        return valor if isinstance(valor, str) else f"{valor:.2f}".replace(".", ",")
-
-    lineas = [
-        "| " + " | ".join(titulo for titulo, _ in columnas) + " |",
-        "| " + " | ".join(["---"] + ["---:"] * (len(columnas) - 1)) + " |",
-    ]
-    for fila in resumen.to_dict("records"):
-        celdas = [" / ".join(formatear(fila[c]) for c in claves) for _, claves in columnas]
-        lineas.append("| " + " | ".join(celdas) + " |")
-    return "\n".join(lineas) + "\n"
+VARIANTES_GBM = ("prob", "prob_sin_revisita")
+# La logística por valor sin revisita es la mejor en plata en E1: entra para el neto semanal.
+VARIANTES_LOGISTICA = ("valor_sin_revisita",)
+NOTA = (
+    "Los pares muestran la media de las visitas / la media de las casas disponibles en esos pasos. "
+    "El balance usa los pasos con medición disponible. Casas distintas y hallazgos son medias por episodio.\n"
+)
 
 
 def graficar(resumen: pd.DataFrame, ruta: Path) -> None:
     """Dibuja barras agrupadas con tramas distinguibles en blanco y negro."""
-    metricas = [
+    candidatas = [
         ("denuncia_pct", "Denuncia", "//"),
         ("antecedente_pct", "Antecedente", "\\\\"),
         ("memoria_sin_antecedente_pct", "Memoria sin antecedente", "xx"),
         ("revisitas_pct", "Revisitas", ".."),
         ("aciertos_pct", "Aciertos", ""),
     ]
-    metricas = [(c, etiqueta, trama) for c, etiqueta, trama in metricas if resumen[c].notna().any()]
+    metricas = []
+    for columna, etiqueta, trama in candidatas:
+        if resumen[columna].notna().any():
+            metricas.append((columna, etiqueta, trama))
     figura = Figure(figsize=(10, 2.4 + 0.64 * len(resumen)), layout="constrained")
     FigureCanvasAgg(figura)
     eje = figura.subplots()
@@ -126,83 +79,89 @@ def graficar(resumen: pd.DataFrame, ruta: Path) -> None:
     figura.savefig(ruta, dpi=160)
 
 
-def _copiar(origen: Path, destino: Path) -> None:
-    """Publica el archivo completo en su destino."""
+def publicar(origen: Path, destino: Path) -> None:
     destino.parent.mkdir(parents=True, exist_ok=True)
-    archivo = NamedTemporaryFile(dir=destino.parent, delete=False)
-    temporal = Path(archivo.name)
-    try:
-        with archivo, origen.open("rb") as datos:
-            shutil.copyfileobj(datos, archivo)
-        temporal.replace(destino)
-    finally:
-        temporal.unlink(missing_ok=True)
+    shutil.copyfile(origen, destino)
 
 
-def _semilla_gbm(ruta: Path) -> int:
+def semilla_del_checkpoint(ruta: Path) -> int:
+    """La semilla está al final del nombre: `gbm_s2.joblib` → 2."""
     return int(ruta.stem.rsplit("_s", 1)[1])
 
 
-def _evaluar_torch(crear, semillas, checkpoints, nombres, modos) -> list[dict]:
+def evaluar_torch(crear, semillas, checkpoints, nombres, modos) -> list[dict]:
     visitas = []
     for ruta in checkpoints:
         metodo, normalizador, meta = cargar_modelo(ruta)
         if tuple(meta["nombres_features"]) != nombres or normalizador.nombres != nombres:
             raise ValueError(f"Las features de {ruta} no coinciden con las del pueblo de test.")
         politicas = politicas_de_modelo(meta["nombre"], meta["tipo"], metodo, normalizador, meta["semilla"], modos)
-        fabricas = {nombre: fabrica for nombre, (fabrica, _) in politicas.items()}
+        fabricas = {}
+        for nombre, (fabrica, _) in politicas.items():
+            fabricas[nombre] = fabrica
         visitas.extend(evaluar_comportamiento(crear, semillas, fabricas, meta["semilla"]))
         print(f"Evaluado {ruta.name}", flush=True)
     return visitas
 
 
-def _evaluar_clasificador(crear, semillas, ruta: Path, variantes) -> list[dict]:
+def fabrica_fija(politica):
+    """Fábrica que devuelve siempre la misma política ya entrenada."""
+    return lambda pueblo, semilla: politica
+
+
+def evaluar_clasificador(crear, semillas, ruta: Path, variantes) -> list[dict]:
     politicas = joblib.load(ruta)
     modelo = ruta.stem.rsplit("_s", 1)[0]
-    fabricas = {
-        f"clf_{modelo}_{variante}": (lambda pueblo, semilla, p=politicas[variante]: p)
-        for variante in variantes
-    }
+    fabricas = {}
+    for variante in variantes:
+        fabricas[f"clf_{modelo}_{variante}"] = fabrica_fija(politicas[variante])
     with threadpool_limits(limits=1):
-        visitas = evaluar_comportamiento(crear, semillas, fabricas, _semilla_gbm(ruta))
+        visitas = evaluar_comportamiento(crear, semillas, fabricas, semilla_del_checkpoint(ruta))
     print(f"Evaluado {ruta.name}", flush=True)
     return visitas
 
 
-def _guardar_informes(corrida: Path, corrida_torch: Path, visitas: list[dict]) -> None:
+def guardar_informes(corrida: Path, corrida_torch: Path, visitas: list[dict]) -> None:
     datos = pd.DataFrame(visitas)
     datos["semilla_modelo"] = datos["semilla_modelo"].astype("Int64")
     resumen = resumir_visitas(datos)
-    tabla = tabla_markdown(resumen)
-    nota = (
-        "Los pares muestran la media de las visitas / la media de las casas disponibles en esos pasos. "
-        "El balance usa los pasos con medición disponible. Casas distintas y hallazgos son medias por episodio.\n"
-    )
+    tabla = comportamiento_a_markdown(resumen)
     datos.to_csv(corrida / "comportamiento.csv", index=False)
     resumen.to_csv(corrida / "resumen.csv", index=False)
     neto_semanal(datos).to_csv(corrida / "neto_semanal.csv", index=False)
-    (corrida / "resumen.md").write_text(f"# Qué casas elige cada política\n\n{nota}\n{tabla}", encoding="utf-8")
+    (corrida / "resumen.md").write_text(f"# Qué casas elige cada política\n\n{NOTA}\n{tabla}", encoding="utf-8")
     graficar(resumen, corrida / "comportamiento.png")
 
     nombre = f"comportamiento_{corrida_torch.name}"
-    _copiar(corrida / "comportamiento.csv", corrida_torch / "comportamiento.csv")
-    _copiar(corrida / "resumen.csv", RAIZ / "outputs" / "results" / f"{nombre}.csv")
-    _copiar(corrida / "resumen.md", RAIZ / "outputs" / "results" / f"{nombre}.md")
-    _copiar(corrida / "comportamiento.png", RAIZ / "outputs" / "figures" / f"{nombre}.png")
-    _copiar(corrida / "neto_semanal.csv", RAIZ / "outputs" / "results" / f"neto_semanal_{corrida_torch.name}.csv")
-    print(f"\n{nota}\n{tabla}", end="")
+    resultados = RAIZ / "outputs" / "results"
+    publicar(corrida / "comportamiento.csv", corrida_torch / "comportamiento.csv")
+    publicar(corrida / "resumen.csv", resultados / f"{nombre}.csv")
+    publicar(corrida / "resumen.md", resultados / f"{nombre}.md")
+    publicar(corrida / "comportamiento.png", RAIZ / "outputs" / "figures" / f"{nombre}.png")
+    publicar(corrida / "neto_semanal.csv", resultados / f"neto_semanal_{corrida_torch.name}.csv")
+    print(f"\n{NOTA}\n{tabla}", end="")
+
+
+def buscar_modelos_del_clasificador(parser: argparse.ArgumentParser, carpeta: Path, nombres: tuple) -> tuple[Path, Path | None]:
+    """El checkpoint del GBM y el de la logística (de la semilla más baja) de una corrida del clasificador."""
+    gbm = min((carpeta / "modelos").glob("gbm_s*.joblib"), key=semilla_del_checkpoint, default=None)
+    if gbm is None:
+        parser.error(f"No encontré checkpoints del GBM en {carpeta / 'modelos'}.")
+    logistica = min((carpeta / "modelos").glob("logistica_s*.joblib"), key=semilla_del_checkpoint, default=None)
+    if Normalizador.cargar(carpeta / "normalizador.json").nombres != nombres:
+        parser.error("Las features del clasificador no coinciden con las del pueblo de test.")
+    return gbm, logistica
 
 
 def main(argv: list[str] | None = None) -> Path:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--corrida", type=Path, required=True, help="corrida con modelos de Torch")
     parser.add_argument("--clasificador", type=Path, help="corrida con los modelos del clasificador (GBM y logística)")
     parser.add_argument("--pueblos-test", type=int, help="solo los primeros K pueblos de test")
     args = parser.parse_args(argv)
 
     config = cargar_config(args.corrida / "config.yaml")
-    historial = RAIZ / config["historial"]
-    manifiesto = cargar_config(historial / "manifiesto.yaml")
+    manifiesto = cargar_config(RAIZ / config["historial"] / "manifiesto.yaml")
     crear, semillas = pueblos_de_test(manifiesto)
     evaluacion = config.get("evaluacion", {})
     limite = args.pueblos_test if args.pueblos_test is not None else evaluacion.get("pueblos_test")
@@ -219,13 +178,11 @@ def main(argv: list[str] | None = None) -> Path:
 
     gbm = logistica = None
     if args.clasificador is not None:
-        gbm = min((args.clasificador / "modelos").glob("gbm_s*.joblib"), key=_semilla_gbm, default=None)
-        if gbm is None:
-            parser.error(f"No encontré checkpoints del GBM en {args.clasificador / 'modelos'}.")
-        logistica = min((args.clasificador / "modelos").glob("logistica_s*.joblib"), key=_semilla_gbm, default=None)
-        if Normalizador.cargar(args.clasificador / "normalizador.json").nombres != nombres:
-            parser.error("Las features del clasificador no coinciden con las del pueblo de test.")
+        gbm, logistica = buscar_modelos_del_clasificador(parser, args.clasificador, nombres)
 
+    rutas_torch = []
+    for ruta in checkpoints:
+        rutas_torch.append(str(ruta))
     corrida = crear_corrida(
         f"comportamiento_{args.corrida.name}",
         {
@@ -236,23 +193,23 @@ def main(argv: list[str] | None = None) -> Path:
             "semilla_azar": SEMILLA_AZAR,
             "semilla_muestreo": SEMILLA_MUESTREO,
             "hilos_torch": config.get("hilos", 1),
-            "checkpoints_torch": [str(ruta) for ruta in checkpoints],
+            "checkpoints_torch": rutas_torch,
             "checkpoint_gbm": str(gbm) if gbm is not None else None,
-            "variantes_gbm": list(_VARIANTES_GBM) if gbm is not None else [],
+            "variantes_gbm": list(VARIANTES_GBM) if gbm is not None else [],
             "checkpoint_logistica": str(logistica) if logistica is not None else None,
-            "variantes_logistica": list(_VARIANTES_LOGISTICA) if logistica is not None else [],
+            "variantes_logistica": list(VARIANTES_LOGISTICA) if logistica is not None else [],
         },
         semilla=config["semilla"], raiz=RAIZ / "runs",
     )
     print(f"Corrida: {corrida}", flush=True)
     torch.set_num_threads(config.get("hilos", 1))
     visitas = evaluar_comportamiento(crear, semillas, referencias(manifiesto))
-    visitas.extend(_evaluar_torch(crear, semillas, checkpoints, nombres, modos))
+    visitas.extend(evaluar_torch(crear, semillas, checkpoints, nombres, modos))
     if gbm is not None:
-        visitas.extend(_evaluar_clasificador(crear, semillas, gbm, _VARIANTES_GBM))
+        visitas.extend(evaluar_clasificador(crear, semillas, gbm, VARIANTES_GBM))
     if logistica is not None:
-        visitas.extend(_evaluar_clasificador(crear, semillas, logistica, _VARIANTES_LOGISTICA))
-    _guardar_informes(corrida, args.corrida, visitas)
+        visitas.extend(evaluar_clasificador(crear, semillas, logistica, VARIANTES_LOGISTICA))
+    guardar_informes(corrida, args.corrida, visitas)
     return corrida
 
 

@@ -1,4 +1,4 @@
-"""Entrenamiento supervisado y evaluación en vivo del clasificador con top-k (#9).
+"""Entrenamiento supervisado y evaluación en vivo del clasificador con top-k.
 
 Uso:
     python scripts/entrenar_clasificador.py --config configs/clasificador_e005.yaml
@@ -10,7 +10,6 @@ AUC y log-loss usan las visitas del historial y la precisión top-3 sale del sim
 """
 
 import argparse
-import csv
 import shutil
 import sys
 from pathlib import Path
@@ -24,47 +23,60 @@ from threadpoolctl import threadpool_limits
 RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ / "src"))
 
-from robo_energia.evaluacion import evaluar_politicas, pueblos_de_test, referencias, resumir  # noqa: E402
+from robo_energia.datos import Normalizador  # noqa: E402
+from robo_energia.evaluacion import evaluar_politicas, pueblos_de_test, referencias, resumir, sin_estimador  # noqa: E402
 from robo_energia.metodos.clasificador import (  # noqa: E402
-    VARIANTES, PoliticaTopK, armar_dataset, entrenar_clasificador, entrenar_regresor,
+    PoliticaTopK, armar_dataset, entrenar_clasificador, entrenar_regresor,
 )
-from robo_energia.normalizacion import Normalizador  # noqa: E402
-from robo_energia.registro import cargar_config, crear_corrida, guardar_metricas  # noqa: E402
+from robo_energia.registro import cargar_config, crear_corrida, guardar_csv, guardar_metricas  # noqa: E402
 
 
-def _escribir_csv(ruta: Path, filas: list[dict]) -> None:
-    with ruta.open("w", newline="", encoding="utf-8") as archivo:
-        escritor = csv.DictWriter(archivo, fieldnames=list(filas[0]))
-        escritor.writeheader()
-        escritor.writerows(filas)
-
-
-def _clasificacion(politicas, dataset, pasos, visitas_semana: int) -> dict:
+def metricas_de_clasificacion(politicas, dataset, pasos, visitas_semana: int) -> dict:
     """AUC y log-loss de p(hallazgo), y aciertos por visita de las tres primeras en vivo."""
     y = dataset.hallazgo
     prob = politicas["prob"].probabilidades(dataset.features)
-    aciertos = {variante: [] for variante in politicas}
+    aciertos = {}
+    for variante in politicas:
+        aciertos[variante] = []
     for paso in pasos:
         if paso["paso"] % visitas_semana < 3:
             variante = paso["politica"].split("_", 2)[-1]  # clf_<modelo>_<variante>
             aciertos[variante].append(paso["r_simple"] > 0)  # +1 con hallazgo, −0,1 sin hallazgo
-    return {
+    metricas = {
         "n_visitas_historial": len(y),
         "n_hallazgos_historial": int(y.sum()),
         "auc": roc_auc_score(y, prob) if y.any() and not y.all() else float("nan"),
         "log_loss": log_loss(y, prob, labels=[False, True]),
-        **{f"precision_top3_{variante}": float(np.mean(aciertos[variante])) for variante in politicas},
     }
+    for variante in politicas:
+        metricas[f"precision_top3_{variante}"] = float(np.mean(aciertos[variante]))
+    return metricas
 
 
-def _indice_memoria(nombres: tuple[str, ...]) -> int:
+def indice_de_memoria(nombres: tuple[str, ...]) -> int:
     """Columna de la memoria de inspección sin hallazgo; la variante sin revisita la necesita."""
     if "inspeccion_sin_hallazgo_reciente" not in nombres:
         raise ValueError("El historial no tiene la memoria de inspección; la variante sin revisita no aplica.")
     return nombres.index("inspeccion_sin_hallazgo_reciente")
 
 
-def _correr(corrida: Path, config: dict, historial: Path, manifiesto: dict) -> None:
+def fabrica_fija(politica):
+    """Fábrica que devuelve siempre la misma política ya entrenada."""
+    return lambda pueblo, semilla: politica
+
+
+def guardar_politicas(ruta: Path, clasificador, regresor, normalizador, memoria: int) -> dict:
+    """Guarda las cuatro variantes de top-k y las vuelve a cargar: se evalúa siempre desde el archivo."""
+    joblib.dump({
+        "prob": PoliticaTopK(clasificador, normalizador=normalizador),
+        "valor": PoliticaTopK(clasificador, "valor", regresor, normalizador),
+        "prob_sin_revisita": PoliticaTopK(clasificador, normalizador=normalizador, indice_memoria=memoria),
+        "valor_sin_revisita": PoliticaTopK(clasificador, "valor", regresor, normalizador, memoria),
+    }, ruta)
+    return joblib.load(ruta)
+
+
+def correr(corrida: Path, config: dict, historial: Path, manifiesto: dict) -> None:
     splits = config["splits_efectivos"]
     entrenamiento = armar_dataset(historial, "entrenamiento", splits["entrenamiento"])
     evaluacion = {
@@ -79,42 +91,34 @@ def _correr(corrida: Path, config: dict, historial: Path, manifiesto: dict) -> N
     modelos.mkdir()
 
     crear, _ = pueblos_de_test(manifiesto)
-    metricas, _ = evaluar_politicas(
-        crear, splits["test"], {n: (f, None) for n, f in referencias(manifiesto).items()},
-    )
+    metricas, _ = evaluar_politicas(crear, splits["test"], sin_estimador(referencias(manifiesto)))
     clasificacion = []
     for semilla in config["semillas"]:
         regresor = entrenar_regresor(entrenamiento, config["regresor"], semilla)
         for tipo, params in config["clasificadores"].items():
             clasificador = entrenar_clasificador(tipo, entrenamiento, params, semilla, normalizador)
+            # Solo la logística ve las features normalizadas; el GBM recibe las crudas.
             norm = normalizador if tipo == "logistica" else None
             ruta = modelos / f"{tipo}_s{semilla}.joblib"
-            memoria = _indice_memoria(entrenamiento.nombres_features)
-            joblib.dump({
-                "prob": PoliticaTopK(clasificador, normalizador=norm),
-                "valor": PoliticaTopK(clasificador, "valor", regresor, norm),
-                "prob_sin_revisita": PoliticaTopK(clasificador, normalizador=norm, indice_memoria=memoria),
-                "valor_sin_revisita": PoliticaTopK(clasificador, "valor", regresor, norm, memoria),
-            }, ruta)
-            politicas = joblib.load(ruta)
-            fabricas = {
-                f"clf_{tipo}_{variante}": (lambda pueblo, semilla, p=politica: p, None)
-                for variante, politica in politicas.items()
-            }
+            memoria = indice_de_memoria(entrenamiento.nombres_features)
+            politicas = guardar_politicas(ruta, clasificador, regresor, norm, memoria)
+            fabricas = {}
+            for variante, politica in politicas.items():
+                fabricas[f"clf_{tipo}_{variante}"] = fabrica_fija(politica)
             etiqueta = {"semilla_modelo": semilla, "metodo": tipo}
             for split, dataset in evaluacion.items():
-                filas, pasos = evaluar_politicas(crear, splits[split], fabricas, etiqueta)
+                filas, pasos = evaluar_politicas(crear, splits[split], sin_estimador(fabricas), etiqueta)
                 if split == "test":
                     metricas.extend(filas)
                 clasificacion.append({
                     "modelo": tipo, "semilla_modelo": semilla, "split": split, "n_pueblos": len(splits[split]),
-                    **_clasificacion(politicas, dataset, pasos, manifiesto["visitas_por_semana"]),
+                    **metricas_de_clasificacion(politicas, dataset, pasos, manifiesto["visitas_por_semana"]),
                 })
             print(f"Evaluado {ruta.name}", flush=True)
 
     guardar_metricas(corrida, metricas)
-    _escribir_csv(corrida / "clasificacion.csv", clasificacion)
-    _escribir_csv(corrida / "resumen.csv", resumir(metricas))
+    guardar_csv(corrida / "clasificacion.csv", clasificacion)
+    guardar_csv(corrida / "resumen.csv", resumir(metricas))
 
 
 def main(argv: list[str] | None = None) -> Path:
@@ -156,7 +160,7 @@ def main(argv: list[str] | None = None) -> Path:
     )
     print(f"Corrida: {corrida}", flush=True)
     with threadpool_limits(limits=config["hilos"]):
-        _correr(corrida, config, historial, manifiesto)
+        correr(corrida, config, historial, manifiesto)
     if not args.sin_copia:
         destino = RAIZ / "outputs" / "results" / f"clasificador_{historial.name}.csv"
         destino.parent.mkdir(parents=True, exist_ok=True)

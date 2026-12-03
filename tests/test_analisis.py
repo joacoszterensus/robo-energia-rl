@@ -7,14 +7,18 @@ import pytest
 import yaml
 
 from robo_energia import analisis
+from robo_energia.evaluacion import correr_episodio, evaluar_comportamiento, pueblos_de_test, referencias
 
 METODOS = {"bc": {"tipo": "bc"}, "iql": {"tipo": "iql"}, "iql_t05": {"tipo": "iql", "tau": 0.5}}
 
 
 def _resumen(politicas):
+    medias = []
+    for i in range(len(politicas)):
+        medias.append(10.0 + i)
     return pd.DataFrame({
         "politica": politicas,
-        "aciertos_pct_media": [10.0 + i for i in range(len(politicas))],
+        "aciertos_pct_media": medias,
         "aciertos_pct_desvio_semillas": [0.5] * len(politicas),
     })
 
@@ -90,7 +94,9 @@ def test_tabla_se_queda_con_la_ultima_corrida_del_mismo_historial(tmp_path):
 
 
 def test_formatear_tabla(tmp_path):
-    corridas = [analisis.cargar_corrida(_corrida(tmp_path, h)) for h in ("e005", "e020")]
+    corridas = []
+    for historial in ("e005", "e020"):
+        corridas.append(analisis.cargar_corrida(_corrida(tmp_path, historial)))
     pivote = analisis.formatear_tabla(analisis.tabla_resultados(corridas))
     assert list(pivote.index) == ["azar", "criterio", "bc_greedy"]
     assert pivote.loc["azar", "e005"] == "10.0 ± 0.5"
@@ -111,17 +117,176 @@ def test_sobreestimacion_ignora_bc_sin_q():
     assert analisis.sobreestimacion(v).empty
 
 
-def test_main_crea_salidas(tmp_path):
+def _cargar_script():
     espec = importlib.util.spec_from_file_location(
         "analizar_resultados", Path(__file__).resolve().parent.parent / "scripts" / "analizar_resultados.py")
     script = importlib.util.module_from_spec(espec)
     espec.loader.exec_module(script)
+    return script
+
+
+def test_figuras_crea_salidas(tmp_path):
+    script = _cargar_script()
     ruta = _corrida(tmp_path, "e005", politicas=("azar", "criterio", "iql_greedy"), valores=_valores())
     vacia = tmp_path / "incompleta"
     vacia.mkdir()
     salida = tmp_path / "salida"
-    script.main(["--corridas", str(ruta), str(vacia), "--salida", str(salida)])
+    script.main(["figuras", "--corridas", str(ruta), str(vacia), "--salida", str(salida)])
     for nombre in ("resultados_pueblo.csv", "tabla_aciertos.md", "e2_sobreestimacion.csv"):
         assert (salida / "results" / nombre).exists()
     assert (salida / "figures" / "aciertos_e005.png").exists()
     assert (salida / "figures" / "e2_valor_corrida_e005.png").exists()
+
+
+def test_neto_semanal_acumula_la_recompensa_economica_del_episodio(tmp_path, escribir_historial):
+    manifiesto = escribir_historial(tmp_path, test=(99, 100))
+    crear, semillas = pueblos_de_test(manifiesto)
+    fabrica = referencias(manifiesto)["criterio"]
+    filas = pd.DataFrame(evaluar_comportamiento(crear, semillas, {"criterio": fabrica}))
+    config = crear().configuracion
+    semanas = config.visitas_por_episodio // config.visitas_por_semana
+    assert sorted(filas["semana"].unique()) == list(range(1, semanas + 1))
+
+    resumen = analisis.neto_semanal(filas)
+    assert len(resumen) == semanas
+    totales = []
+    for semilla in semillas:
+        metricas, _ = correr_episodio(crear(), semilla, fabrica)
+        totales.append(metricas["recompensa_economica_total"])
+    assert np.isfinite(totales).all()
+    ultimo = resumen.loc[resumen["semana"] == semanas, "neto_acumulado_ars_media"].item()
+    assert ultimo == pytest.approx(np.mean(totales))
+
+
+def test_resumir_visitas_y_tabla_del_comportamiento(tmp_path, escribir_historial):
+    manifiesto = escribir_historial(tmp_path, test=(99, 100))
+    crear, semillas = pueblos_de_test(manifiesto)
+    fabricas = referencias(manifiesto)
+    filas = pd.DataFrame(evaluar_comportamiento(crear, semillas, {"azar": fabricas["azar"], "criterio": fabricas["criterio"]}))
+    filas["semilla_modelo"] = filas["semilla_modelo"].astype("Int64")
+
+    resumen = analisis.resumir_visitas(filas)
+    tabla = analisis.comportamiento_a_markdown(resumen)
+
+    assert list(resumen["politica"]) == ["azar", "criterio"]
+    assert resumen["visitas"].tolist() == [len(filas) // 2] * 2
+    lineas = tabla.splitlines()
+    assert lineas[0].startswith("| Política | Denuncia (%) |")
+    assert len(lineas) == 2 + len(resumen)
+    assert lineas[2].startswith("| azar |")
+
+
+# --- Diferencias pareadas contra el criterio ---------------------------------------------------------
+
+
+def _filas_pareadas(politica, valores, semilla_modelo=None, censurada=True):
+    filas = []
+    for i, v in enumerate(valores):
+        fila = {
+            "politica": politica, "semilla_modelo": semilla_modelo, "semilla_pueblo": 100 + i,
+            "aciertos_pct": v, "infractores_distintos": 2 * v, "pct_tramos_encontrados": v + 1,
+        }
+        if censurada:
+            fila["semanas_hasta_encontrar_censurada"] = 50 - v
+        filas.append(fila)
+    return filas
+
+
+def _corridas_pareadas(tmp_path):
+    referencias = _filas_pareadas("criterio", [10, 12, 14, 16]) + _filas_pareadas("azar", [5, 5, 5, 5])
+    a = tmp_path / "a"
+    b = tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    filas_a = referencias + _filas_pareadas("iql_muestreada", [20, 22, 24, 30], 0)
+    filas_a += _filas_pareadas("iql_muestreada", [22, 22, 26, 30], 1)
+    pd.DataFrame(filas_a).to_csv(a / "metricas.csv", index=False)
+    filas_b = referencias + _filas_pareadas("clf_logistica_prob_sin_revisita", [15, 17, 18, 21], 0)
+    pd.DataFrame(filas_b).to_csv(b / "metricas.csv", index=False)
+    return a, b
+
+
+def test_pareada_escribe_csv_y_md_con_diferencias_pareadas(tmp_path):
+    a, b = _corridas_pareadas(tmp_path)
+    salida = tmp_path / "salida" / "e1_pareado"
+
+    _cargar_script().main(["pareada", str(a), str(b), "--salida", str(salida)])
+
+    tabla = pd.read_csv(salida.with_suffix(".csv")).set_index("politica")
+    # IQL promedia sus dos semillas por pueblo: 21, 22, 25, 30 contra 10, 12, 14, 16 ⇒ d = 11, 10, 11, 14.
+    d = np.array([11.0, 10.0, 11.0, 14.0])
+    assert tabla.loc["iql_muestreada", "aciertos_pct_dif"] == pytest.approx(d.mean())
+    assert tabla.loc["iql_muestreada", "aciertos_pct_ic95"] == pytest.approx(3.182446305284263 * d.std(ddof=1) / 2)
+    assert tabla.loc["iql_muestreada", "infractores_distintos_dif"] == pytest.approx(2 * d.mean())
+    assert tabla.loc["iql_muestreada", "semanas_hasta_encontrar_censurada_dif"] == pytest.approx(-d.mean())
+    assert np.isnan(tabla.loc["criterio", "aciertos_pct_dif"])  # el criterio no se compara consigo mismo
+    assert list(tabla.index).count("criterio") == 1  # la referencia repetida en las dos corridas cuenta una vez
+    texto = salida.with_suffix(".md").read_text(encoding="utf-8")
+    assert "`iql_muestreada`" in texto and "gl sobre 4 pueblos" in texto
+    assert "menos cada clasificador" in texto
+    assert (tmp_path / "salida" / "e1_pareado_iql_vs_clasificadores.csv").exists()
+
+
+def test_pareada_sin_columna_censurada_se_anota_y_no_se_inventa(tmp_path):
+    carpeta = tmp_path / "c"
+    carpeta.mkdir()
+    filas = _filas_pareadas("criterio", [1, 2, 3], censurada=False) + _filas_pareadas("x", [2, 3, 5], 0, censurada=False)
+    pd.DataFrame(filas).to_csv(carpeta / "metricas.csv", index=False)
+
+    _cargar_script().main(["pareada", str(carpeta), "--salida", str(tmp_path / "s")])
+
+    texto = (tmp_path / "s.md").read_text(encoding="utf-8")
+    assert "Demora censurada" not in texto.split("\n\n")[1]
+    assert "no se muestra" in texto
+
+
+def test_pareada_con_referencia_inexistente_falla_claro(tmp_path):
+    a, _ = _corridas_pareadas(tmp_path)
+
+    with pytest.raises(ValueError, match="no está en las métricas"):
+        _cargar_script().main(["pareada", str(a), "--contra", "nada", "--salida", str(tmp_path / "s")])
+
+
+# --- IQL muestreada con cada recompensa (E6) ---------------------------------------------------------
+
+
+def _corrida_recompensa(tmp_path, recompensa, media):
+    ruta = tmp_path / f"e6_{recompensa}"
+    ruta.mkdir()
+    (ruta / "config.yaml").write_text(yaml.safe_dump({"recompensa": recompensa}), encoding="utf-8")
+    filas = []
+    for politica in ("azar", "criterio", "oraculo", "iql_muestreada"):
+        fila = {"politica": politica, "n_semillas": 3, "n_pueblos": 10}
+        for metrica in analisis.METRICAS_RECOMPENSA:
+            fila[f"{metrica}_media"] = media
+            fila[f"{metrica}_ic95"] = 1.5
+        filas.append(fila)
+    pd.DataFrame(filas).to_csv(ruta / "resumen.csv", index=False)
+    return ruta
+
+
+def test_comparar_recompensas_pone_las_referencias_una_vez_y_al_final(tmp_path):
+    simple = _corrida_recompensa(tmp_path, "simple", 1.0)
+    cobro = _corrida_recompensa(tmp_path, "cobro", 2.0)
+
+    filas = analisis.comparar_recompensas([simple, cobro])
+
+    recompensas, politicas = [], []
+    for fila in filas:
+        recompensas.append(fila["recompensa"])
+        politicas.append(fila["politica"])
+    assert recompensas == ["simple", "cobro", "", "", ""]
+    assert politicas == ["iql_muestreada", "iql_muestreada", "azar", "criterio", "oraculo"]
+    assert filas[2]["corrida"] == str(simple)
+    texto = analisis.recompensas_a_markdown(filas)
+    assert "| simple | 1,00 ± 1,50 |" in texto
+    assert "| azar |" in texto
+
+
+def test_comparar_recompensas_avisa_si_falta_una_politica(tmp_path):
+    ruta = _corrida_recompensa(tmp_path, "simple", 1.0)
+    resumen = pd.read_csv(ruta / "resumen.csv")
+    resumen[resumen["politica"] != "oraculo"].to_csv(ruta / "resumen.csv", index=False)
+
+    with pytest.raises(ValueError, match="oraculo"):
+        analisis.comparar_recompensas([ruta])

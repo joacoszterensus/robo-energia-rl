@@ -1,4 +1,4 @@
-"""Implicit Q-Learning (Kostrikov, Nair y Levine, 2021) desde cero (#12).
+"""Implicit Q-Learning (Kostrikov, Nair y Levine, 2021) desde cero.
 
 Tres piezas, ninguna evalúa Q en acciones fuera del historial:
 1. V(s) por regresión expectil sobre Q_obj(s, a) de las acciones del historial.
@@ -10,7 +10,7 @@ Tres piezas, ninguna evalúa Q en acciones fuera del historial:
 Se usan dos Q y el mínimo de sus redes objetivo (clipped double Q).
 """
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 import numpy as np
 import torch
@@ -23,6 +23,8 @@ from .comun import PoliticaGreedy, PoliticaMuestreada, actualizar_suave
 
 @dataclass(frozen=True)
 class ConfigIQL:
+    """Hiperparámetros de IQL: `tau` del expectil, `beta` y `peso_max` del AWR."""
+
     tau: float = 0.7
     beta: float = 3.0
     peso_max: float = 100.0
@@ -49,6 +51,8 @@ def pesos_awr(ventaja: Tensor, beta: float, peso_max: float) -> Tensor:
 
 
 class IQL:
+    """IQL con dos Q (y sus redes objetivo), una V y una política AWR."""
+
     def __init__(
         self, n_features: int, config: ConfigIQL = ConfigIQL(), dispositivo: str = "cpu"
     ) -> None:
@@ -67,19 +71,14 @@ class IQL:
         self.opt_v = torch.optim.Adam(self.v.parameters(), lr=config.lr)
         self.opt_pi = torch.optim.Adam(self.pi.parameters(), lr=config.lr)
 
-    def hiperparametros(self) -> dict:
-        return {"metodo": "iql", **asdict(self.config)}
-
-    def q_objetivo(self, casas: Tensor, visitas: Tensor, accion: Tensor) -> Tensor:
-        with torch.no_grad():
-            return torch.minimum(
-                self.q1_obj.puntaje_de(casas, visitas, accion),
-                self.q2_obj.puntaje_de(casas, visitas, accion),
-            )
-
     def actualizar(self, lote: Lote) -> dict[str, float]:
+        """Un paso de entrenamiento (V, Q y política) con el lote; devuelve las métricas."""
         c = self.config
-        q_obj = self.q_objetivo(lote.casas, lote.visitas, lote.accion)
+        with torch.no_grad():
+            q_obj = torch.minimum(
+                self.q1_obj.puntaje_de(lote.casas, lote.visitas, lote.accion),
+                self.q2_obj.puntaje_de(lote.casas, lote.visitas, lote.accion),
+            )
 
         # 1. V: expectil de Q_obj(s, a) sobre las acciones del historial.
         v = self.v(lote.casas, lote.visitas)
@@ -102,7 +101,7 @@ class IQL:
         actualizar_suave(self.q2_obj, self.q2, c.tasa_objetivo)
 
         # 3. Política: AWR con la ventaja del paso 1.
-        ventaja = (q_obj - v.detach())
+        ventaja = q_obj - v.detach()
         pesos = pesos_awr(ventaja, c.beta, c.peso_max)
         logits = self.pi.logits(lote.casas, lote.visitas, lote.disponibles)
         log_prob = logits.log_softmax(dim=-1).gather(1, lote.accion.unsqueeze(1)).squeeze(1)
@@ -136,7 +135,7 @@ class IQL:
 
     @torch.no_grad()
     def estimar_valor(self, casas: Tensor, visitas: Tensor, accion: Tensor) -> dict[str, Tensor]:
-        """V(s) y min(Q1, Q2)(s, a) con las redes en línea (E2)."""
+        """V(s) y min(Q1, Q2)(s, a) con las redes en línea."""
         return {
             "v": self.v(casas, visitas),
             "q": torch.minimum(
@@ -145,4 +144,5 @@ class IQL:
         }
 
     def modulos(self) -> dict[str, nn.Module]:
+        """Las redes que se guardan en el checkpoint."""
         return {"q1": self.q1, "q2": self.q2, "v": self.v, "pi": self.pi}

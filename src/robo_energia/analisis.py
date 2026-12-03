@@ -1,14 +1,34 @@
-"""Funciones puras para analizar las corridas del pueblo grande (E1-E4)."""
+"""Funciones puras para leer y resumir las corridas del pueblo grande."""
 
+import csv
+import math
 import re
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import yaml
+
+from .evaluacion import diferencia_pareada, media_por_pueblo
+from .registro import cargar_config
 
 REFERENCIAS = ("azar", "criterio", "oraculo")
 MODOS = ("greedy", "muestreada", "argmax_q")
 TAU_POR_DEFECTO = 0.7
+INDICADORES_COMPORTAMIENTO = ("denuncia", "antecedente", "memoria_sin_antecedente")
+METRICAS_PAREADAS = {
+    "aciertos_pct": ("Aciertos (%)", "puntos"),
+    "infractores_distintos": ("Infractores distintos", "casas"),
+    "pct_tramos_encontrados": ("Tramos de robo encontrados (%)", "puntos"),
+    "semanas_hasta_encontrar_censurada": ("Demora censurada (semanas)", "semanas"),
+}
+METRICAS_RECOMPENSA = {
+    "aciertos_pct": "Aciertos cada 100 visitas",
+    "cobro_kwh_total": "Cobro (kWh)",
+    "resultado_inspecciones_ars": "Resultado de inspecciones (ARS)",
+    "recompensa_economica_total": "Resultado neto (ARS)",
+    "pct_tramos_encontrados": "Tramos encontrados (%)",
+}
 
 
 def _leer_csv(ruta: Path) -> pd.DataFrame | None:
@@ -56,7 +76,10 @@ def tabla_resultados(corridas: list[dict]) -> pd.DataFrame:
     partes = []
     for corrida in corridas:
         tabla = corrida["resumen"].copy()
-        info = pd.DataFrame([info_politica(p, corrida["metodos"]) for p in tabla["politica"]], index=tabla.index)
+        filas_info = []
+        for politica in tabla["politica"]:
+            filas_info.append(info_politica(politica, corrida["metodos"]))
+        info = pd.DataFrame(filas_info, index=tabla.index)
         tabla = pd.concat([tabla, info], axis=1)
         tabla.insert(0, "vecinos", corrida["vecinos"])
         tabla.insert(0, "epsilon", corrida["epsilon"])
@@ -75,8 +98,13 @@ def tabla_resultados(corridas: list[dict]) -> pd.DataFrame:
 
 
 def _orden_politicas(politicas) -> list[str]:
-    refs = [p for p in REFERENCIAS if p in set(politicas)]
-    return refs + sorted(set(politicas) - set(REFERENCIAS))
+    """Primero las referencias que estén, después el resto en orden alfabético."""
+    presentes = set(politicas)
+    refs = []
+    for referencia in REFERENCIAS:
+        if referencia in presentes:
+            refs.append(referencia)
+    return refs + sorted(presentes - set(REFERENCIAS))
 
 
 def formatear_tabla(tabla: pd.DataFrame, metrica: str = "aciertos_pct") -> pd.DataFrame:
@@ -112,3 +140,287 @@ def sobreestimacion(valores: pd.DataFrame) -> pd.DataFrame:
             fila["sesgo_v"] = grupo["sesgo_v"].mean()
         filas.append(fila)
     return pd.DataFrame(filas)
+
+
+def neto_semanal(visitas: pd.DataFrame) -> pd.DataFrame:
+    """Resultado neto acumulado por semana: media entre pueblos de cada semilla y después entre semillas.
+
+    `visitas` es la tabla que devuelve `evaluar_comportamiento` (como DataFrame).
+    """
+    datos = visitas.copy()
+    datos["semilla_modelo"] = datos["semilla_modelo"].astype("Int64").fillna(-1)
+    claves = ["politica", "semilla_modelo", "semilla_pueblo"]
+    por_semana = datos.groupby(claves + ["semana"], sort=False)["r_economica"].sum().reset_index()
+    por_semana["neto_acumulado"] = por_semana.groupby(claves, sort=False)["r_economica"].cumsum()
+    por_semilla = por_semana.groupby(["politica", "semilla_modelo", "semana"], sort=False)["neto_acumulado"].mean()
+    resumen = por_semilla.groupby(["politica", "semana"], sort=False).agg(["mean", "std", "count"]).reset_index()
+    resumen.columns = [
+        "politica", "semana", "neto_acumulado_ars_media", "neto_acumulado_ars_desvio_semillas", "n_semillas",
+    ]
+    resumen["neto_acumulado_ars_desvio_semillas"] = resumen["neto_acumulado_ars_desvio_semillas"].fillna(0.0)
+    return resumen
+
+
+def tabla_markdown(tabla: pd.DataFrame) -> str:
+    """Tabla en Markdown; sin `tabulate` instalado la arma a mano."""
+    try:
+        return tabla.to_markdown()
+    except ImportError:
+        columnas = [tabla.index.name or "", *map(str, tabla.columns)]
+        lineas = ["| " + " | ".join(columnas) + " |", "|" + "---|" * len(columnas)]
+        for indice, fila in zip(tabla.index, tabla.values):
+            lineas.append("| " + " | ".join([str(indice), *map(str, fila)]) + " |")
+        return "\n".join(lineas)
+
+
+# --- Diferencias pareadas por pueblo contra una política de referencia (E1) --------------------------
+
+
+def juntar_metricas(carpetas: list[Path]) -> pd.DataFrame:
+    """Concatena los metricas.csv; una fila repetida (referencias) se queda una sola vez."""
+    tablas = []
+    for carpeta in carpetas:
+        ruta = Path(carpeta) / "metricas.csv"
+        if not ruta.exists():
+            raise FileNotFoundError(f"No existe {ruta}.")
+        tablas.append(pd.read_csv(ruta))
+    metricas = pd.concat(tablas, ignore_index=True)
+    if "semilla_modelo" not in metricas:
+        metricas["semilla_modelo"] = np.nan
+    return metricas.drop_duplicates(["politica", "semilla_modelo", "semilla_pueblo"], keep="first")
+
+
+def _con_datos(metricas: pd.DataFrame, politica: str, metrica: str) -> bool:
+    return metrica in metricas and bool(media_por_pueblo(metricas, politica, metrica))
+
+
+def tabla_pareada(metricas: pd.DataFrame, contra: str = "criterio") -> pd.DataFrame:
+    """Una fila por política: media absoluta y diferencia contra `contra` ± IC95 por métrica."""
+    if contra not in set(metricas["politica"]):
+        raise ValueError(f"La política de referencia '{contra}' no está en las métricas.")
+    metricas_usadas = []
+    for metrica in METRICAS_PAREADAS:
+        if _con_datos(metricas, contra, metrica):
+            metricas_usadas.append(metrica)
+    filas = []
+    for politica in dict.fromkeys(metricas["politica"]):
+        fila: dict = {"politica": politica}
+        for m in metricas_usadas:
+            propios = media_por_pueblo(metricas, politica, m)
+            fila[f"{m}_media"] = float(np.mean(list(propios.values()))) if propios else np.nan
+            if politica == contra or not propios:
+                fila.update({f"{m}_dif": np.nan, f"{m}_ic95": np.nan})
+                continue
+            d = diferencia_pareada(metricas, politica, contra, m)
+            fila.update({f"{m}_dif": d["media"], f"{m}_ic95": d["ic95"]})
+            fila["n_pueblos"] = d["n_pueblos"]
+        filas.append(fila)
+    return pd.DataFrame(filas)
+
+
+def tabla_contra_clasificadores(metricas: pd.DataFrame, politica: str) -> pd.DataFrame:
+    """`politica` menos cada clasificador sin revisita, por pueblo."""
+    filas = []
+    for clasificador in dict.fromkeys(metricas["politica"]):
+        if not (clasificador.startswith("clf_") and clasificador.endswith("_sin_revisita")):
+            continue
+        fila: dict = {"contra": clasificador}
+        for m in ("aciertos_pct", "infractores_distintos"):
+            d = diferencia_pareada(metricas, politica, clasificador, m)
+            fila.update({f"{m}_dif": d["media"], f"{m}_ic95": d["ic95"]})
+            fila["n_pueblos"] = d["n_pueblos"]
+        filas.append(fila)
+    return pd.DataFrame(filas)
+
+
+def _num(x: float, signo: bool = False) -> str:
+    if not np.isfinite(x):
+        return "—"
+    return f"{x:+.1f}".replace(".", ",") if signo else f"{x:.1f}".replace(".", ",")
+
+
+def _celda_pareada(media: float, dif: float, ic: float) -> str:
+    if not np.isfinite(dif):
+        return _num(media)
+    return f"{_num(media)} ({_num(dif, True)} ± {_num(ic)})"
+
+
+def pareada_a_markdown(tabla: pd.DataFrame, contra: str, iql: pd.DataFrame | None, politica_iql: str) -> str:
+    metricas = []
+    for metrica in METRICAS_PAREADAS:
+        if f"{metrica}_media" in tabla:
+            metricas.append(metrica)
+    titulos = []
+    for metrica in metricas:
+        titulos.append(METRICAS_PAREADAS[metrica][0])
+    n = int(tabla["n_pueblos"].dropna().iloc[0]) if tabla["n_pueblos"].notna().any() else 0
+    lineas = [
+        f"Media absoluta y, entre paréntesis, diferencia contra `{contra}` ± IC95 pareado por pueblo "
+        f"(t de {n - 1} gl sobre {n} pueblos de test; semillas promediadas dentro de cada pueblo).",
+        "",
+        "| Política | " + " | ".join(titulos) + " |",
+        "|---|" + "---:|" * len(metricas),
+    ]
+    for _, f in tabla.iterrows():
+        celdas = []
+        for m in metricas:
+            celdas.append(_celda_pareada(f[f"{m}_media"], f[f"{m}_dif"], f[f"{m}_ic95"]))
+        lineas.append(f"| `{f['politica']}` | " + " | ".join(celdas) + " |")
+    if "semanas_hasta_encontrar_censurada" not in metricas:
+        lineas += ["", "La demora con censura no se muestra: las corridas no tienen la columna `semanas_hasta_encontrar_censurada`."]
+    if iql is not None and len(iql):
+        lineas += [
+            "", f"`{politica_iql}` menos cada clasificador con la regla de no revisitar (diferencia ± IC95 pareado):", "",
+            "| Contra | Aciertos (puntos) | Infractores distintos |", "|---|---:|---:|",
+        ]
+        for _, f in iql.iterrows():
+            lineas.append(
+                f"| `{f['contra']}` | {_num(f['aciertos_pct_dif'], True)} ± {_num(f['aciertos_pct_ic95'])} "
+                f"| {_num(f['infractores_distintos_dif'], True)} ± {_num(f['infractores_distintos_ic95'])} |"
+            )
+    return "\n".join(lineas) + "\n"
+
+
+# --- IQL muestreada con cada recompensa contra las referencias (E6) ----------------------------------
+
+
+def _filas_de_recompensa(recompensa: str, ruta: Path, con_referencias: bool) -> list[dict]:
+    """Las filas de IQL muestreada de una corrida y, si corresponde, las de las referencias."""
+    resumen = {}
+    with (ruta / "resumen.csv").open(encoding="utf-8", newline="") as archivo:
+        for fila in csv.DictReader(archivo):
+            resumen[fila["politica"]] = fila
+    politicas = ["iql_muestreada"]
+    if con_referencias:
+        politicas += REFERENCIAS
+    filas = []
+    for politica in politicas:
+        try:
+            fila = resumen[politica]
+            nueva = {
+                "recompensa": recompensa if politica == "iql_muestreada" else "",
+                "politica": politica, "corrida": str(ruta),
+                "n_semillas": fila["n_semillas"], "n_pueblos": fila["n_pueblos"],
+            }
+            for metrica in METRICAS_RECOMPENSA:
+                for estadistico in ("media", "ic95"):
+                    nueva[f"{metrica}_{estadistico}"] = fila[f"{metrica}_{estadistico}"]
+        except KeyError as error:
+            raise ValueError(f"Falta {error} en {ruta / 'resumen.csv'}.") from error
+        filas.append(nueva)
+    return filas
+
+
+def comparar_recompensas(corridas: list[Path]) -> list[dict]:
+    """Medias e IC del resumen de IQL muestreada en cada recompensa y de las referencias.
+
+    Si se repite una recompensa se usa la última corrida indicada. Las referencias salen de una sola corrida.
+    """
+    por_recompensa = {}
+    for ruta in corridas:
+        por_recompensa[cargar_config(ruta / "config.yaml")["recompensa"]] = ruta
+    filas = []
+    for recompensa, ruta in por_recompensa.items():
+        filas += _filas_de_recompensa(recompensa, ruta, con_referencias=not filas)
+    return sorted(filas, key=lambda fila: not fila["recompensa"])
+
+
+def _numero(valor: float) -> str:
+    return f"{valor:,.2f}".translate(str.maketrans(",.", ".,"))
+
+
+def _celda_recompensa(fila: dict, metrica: str) -> str:
+    media, margen = float(fila[f"{metrica}_media"]), float(fila[f"{metrica}_ic95"])
+    if math.isfinite(margen):
+        return f"{_numero(media)} ± {_numero(margen)}"
+    return _numero(media) if math.isfinite(media) else "—"
+
+
+def recompensas_a_markdown(filas: list[dict]) -> str:
+    lineas = [
+        "Medias por episodio. Donde figura ±, indica el margen del IC del 95 % entre semillas.",
+        "",
+        "| Recompensa o referencia | " + " | ".join(METRICAS_RECOMPENSA.values()) + " |",
+        "|---|" + "---:|" * len(METRICAS_RECOMPENSA),
+    ]
+    for fila in filas:
+        celdas = [fila["recompensa"] or fila["politica"]]
+        for metrica in METRICAS_RECOMPENSA:
+            celdas.append(_celda_recompensa(fila, metrica))
+        lineas.append("| " + " | ".join(celdas) + " |")
+    return "\n".join(lineas)
+
+
+# --- Qué casas elige cada política ---------------------------------------------------------------------
+
+
+def resumir_visitas(visitas: pd.DataFrame) -> pd.DataFrame:
+    """Promedia visitas por política y cuenta casas y hallazgos por episodio."""
+    filas = []
+    for politica, grupo in visitas.groupby("politica", sort=False):
+        episodios = grupo.groupby(["semilla_modelo", "semilla_pueblo"], dropna=False)
+        fila = {
+            "politica": politica,
+            "n_pueblos": grupo["semilla_pueblo"].nunique(),
+            "n_semillas_modelo": grupo["semilla_modelo"].nunique(),
+            "visitas": len(grupo),
+        }
+        for indicador in INDICADORES_COMPORTAMIENTO:
+            for prefijo in ("", "poblacion_"):
+                columna = f"{prefijo}{indicador}"
+                fila[f"{columna}_pct"] = 100 * grupo[columna].mean() if columna in grupo else None
+        for feature in ("factura_relativa_zona", "balance", "cambio_consumo_propio"):
+            if feature == "cambio_consumo_propio" and feature not in grupo:
+                continue
+            for columna in (feature, f"poblacion_{feature}"):
+                fila[f"{columna}_media"] = grupo[columna].mean() if columna in grupo else None
+        factura = grupo.get("factura_relativa_zona")
+        fila["factura_relativa_zona_mediana"] = factura.median() if factura is not None else None
+        fila["revisitas_pct"] = 100 * grupo["revisita"].mean()
+        fila["casas_distintas_media"] = episodios["casa"].nunique().mean()
+        fila["hallazgos_media"] = episodios["hallazgo"].sum().mean()
+        fila["aciertos_pct"] = 100 * grupo["hallazgo"].mean()
+        filas.append(fila)
+    return pd.DataFrame(filas)
+
+
+def _formatear_valor(valor) -> str:
+    if pd.isna(valor):
+        return "—"
+    return valor if isinstance(valor, str) else f"{valor:.2f}".replace(".", ",")
+
+
+def comportamiento_a_markdown(resumen: pd.DataFrame) -> str:
+    """Arma la tabla con los pares visita y población en una sola columna."""
+    columnas = [
+        ("Política", ("politica",)),
+        ("Denuncia (%)", ("denuncia_pct", "poblacion_denuncia_pct")),
+        ("Antecedente (%)", ("antecedente_pct", "poblacion_antecedente_pct")),
+        ("Memoria sin antecedente (%)", ("memoria_sin_antecedente_pct", "poblacion_memoria_sin_antecedente_pct")),
+        ("Factura relativa (media)", ("factura_relativa_zona_media", "poblacion_factura_relativa_zona_media")),
+        ("Factura relativa (mediana)", ("factura_relativa_zona_mediana",)),
+        ("Balance (kWh)", ("balance_media", "poblacion_balance_media")),
+        ("Revisitas (%)", ("revisitas_pct",)),
+        ("Casas distintas", ("casas_distintas_media",)),
+        ("Hallazgos", ("hallazgos_media",)),
+        ("Aciertos (%)", ("aciertos_pct",)),
+    ]
+    if "cambio_consumo_propio_media" in resumen:
+        columnas.insert(7, ("Cambio consumo propio", ("cambio_consumo_propio_media", "poblacion_cambio_consumo_propio_media")))
+
+    titulos = []
+    for titulo, _ in columnas:
+        titulos.append(titulo)
+    lineas = [
+        "| " + " | ".join(titulos) + " |",
+        "| " + " | ".join(["---"] + ["---:"] * (len(columnas) - 1)) + " |",
+    ]
+    for fila in resumen.to_dict("records"):
+        celdas = []
+        for _, claves in columnas:
+            valores = []
+            for clave in claves:
+                valores.append(_formatear_valor(fila[clave]))
+            celdas.append(" / ".join(valores))
+        lineas.append("| " + " | ".join(celdas) + " |")
+    return "\n".join(lineas) + "\n"

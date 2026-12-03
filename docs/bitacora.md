@@ -1071,7 +1071,7 @@ Se implementó con asistencia de Codex (GPT-6.2 Sol); la corrida completa y su l
 
 ### 2026-11-30 — Notebooks de recorrido (Martin)
 
-Se reemplazaron `parte1_pueblo.ipynb` y `parte2_balance.ipynb` por cuatro notebooks livianos (`parte1_pueblo.ipynb`, `parte2_historial.ipynb`, `parte3_resultados.ipynb`, `parte4_que_aprendio.ipynb`) que solo leen CSV de `outputs/results/` mediante `src/robo_energia/notebooks.py`:
+Se reemplazaron `parte1_pueblo.ipynb` y `parte2_balance.ipynb` por cuatro notebooks livianos (`parte1_pueblo.ipynb`, `parte2_historial.ipynb`, `parte3_resultados.ipynb`, `parte4_que_aprendio.ipynb`) que solo leen CSV de `outputs/results/` y arman sus tablas y figuras en sus propias celdas:
 - Parte 1: consumo sintético vs ECD-UY, recetas de TDD2022 a escala mensual, denuncias y balance por transformador, y dinámica a 2 años.
 - Parte 2: qué visita el criterio en `e000`/`e005`/`e020`, aciertos por tipo, casas nunca visitadas (~90 %) y el hueco de "memoria alta sin antecedente" (3 de 15.600 visitas en `e005`).
 - Parte 3: comparación E1, reglas a mano vs IQL, E4 (ε), E3 (τ y vecinos) y resultado económico; recompensa de entrenamiento (E6) y robustez con recetas y consumos reales (E5/E7). La figura de plata usa la corrida completa de la VM con las métricas de #14 (`outputs/results/pueblo_e005_completo.csv` y `clasificador_e005_completo.csv`, copias de los `resumen.csv` de `runs/20261130T022529Z_pueblo_e005` y `runs/20261130T030814Z_clasificador_e005`).
@@ -1083,7 +1083,7 @@ Los insumos derivados de simulaciones e historiales se precalcularon con `script
 
 #19 pedía el resultado neto contra ε, y solo teníamos los aciertos. No hizo falta correr nada: el neto ya
 estaba en `outputs/results/resultados_pueblo.csv` (corridas de E1–E4 del 25/11) y en
-`clasificador_e0{00,05,20}.csv`. Figura `outputs/figures/p3_e4_neto.png`, también en el notebook 3.
+`clasificador_e0{00,05,20}.csv`. Figura en el notebook 3.
 
 | Resultado neto en 2 años (M ARS) | ε = 0 | ε = 5 % | ε = 20 % |
 |---|---:|---:|---:|
@@ -1121,4 +1121,4 @@ que es la mejor en plata en E1.
 | Azar | −0,4 | −2,1 | −3,4 |
 
 **Lectura.** Las ventajas crecen parejo: no se ve un efecto de largo plazo (vecinos, reincidencia) que
-haga despegar a IQL en el segundo año. Figura `outputs/figures/p3_neto_semanal.png`, también en el notebook 3.
+haga despegar a IQL en el segundo año. Figura en el notebook 3.

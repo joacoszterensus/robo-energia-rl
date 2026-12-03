@@ -1,8 +1,17 @@
+import csv
+from functools import partial
+from hashlib import sha256
+from pathlib import Path
+
 import numpy as np
 import pytest
+import yaml
 
-from robo_energia.interfaces import Observacion
-from robo_energia.pueblo import NOMBRES_FEATURES, PoliticaReglaFija, Pueblo, comparar_politicas
+from conftest import comparar_politicas
+from robo_energia.pueblo import (
+    h1, h2, h3, h4, sortear_tramo, ConfiguracionPueblo, NOMBRES_FEATURES, Observacion,
+    PoliticaOraculo, PoliticaReglaFija, Pueblo,
+)
 
 
 def test_casas_disponibles_y_visitas_restantes():
@@ -129,7 +138,9 @@ def test_reset_reproducible_y_observaciones_sin_verdad():
 def test_regla_fija_prioriza_puntaje_entre_casas_disponibles():
     features = np.zeros((6, len(NOMBRES_FEATURES)), dtype=np.float32)
     lista_senales = ("denuncia_semana", "antecedente_positivo", "tasa_hallazgos_zona")
-    columnas = [NOMBRES_FEATURES.index(senal) for senal in lista_senales]
+    columnas = []
+    for senal in lista_senales:
+        columnas.append(NOMBRES_FEATURES.index(senal))
     features[:, columnas] = [
         (0, 1, 0.75),
         (1, 0, 0),
@@ -166,7 +177,10 @@ def test_regla_fija_desempata_con_una_permutacion_fija():
 def test_comparacion_en_el_mismo_pueblo():
     filas = comparar_politicas(17)
     assert filas == comparar_politicas(17)
-    assert [fila["politica"] for fila in filas] == ["azar", "regla_fija", "oraculo"]
+    politicas = []
+    for fila in filas:
+        politicas.append(fila["politica"])
+    assert politicas == ["azar", "regla_fija", "oraculo"]
     for fila in filas:
         assert fila["semilla"] == 17
         assert fila["visitas"] == 156
@@ -179,7 +193,10 @@ def test_comparacion_en_el_mismo_pueblo():
     assert oraculo["hallazgos"] == 156
     assert azar["retorno"] < oraculo["retorno"]
     assert oraculo["recompensa_total"] == 156
-    assert oraculo["retorno"] == pytest.approx(3 * sum(0.98**semana for semana in range(52)))
+    suma_descuentos = 0.0
+    for semana in range(52):
+        suma_descuentos += 0.98**semana
+    assert oraculo["retorno"] == pytest.approx(3 * suma_descuentos)
 
 
 def test_oraculo_con_menos_infractores_que_visitas_por_semana():
@@ -196,3 +213,913 @@ def test_oraculo_con_menos_infractores_que_visitas_por_semana():
     assert oraculo["infractores_distintos"] == 1
     assert oraculo["aciertos_pct"] == pytest.approx(100 / 3)
     assert oraculo["recompensa_total"] == pytest.approx(1.6)
+
+
+def _huella(parametros, semilla, *, portable=True):
+    pueblo = Pueblo(**parametros)
+    obs = pueblo.reset(semilla)
+    oraculo = PoliticaOraculo(pueblo.verdad_oraculo)
+    huella = sha256(obs.features.astype("<f4").tobytes())
+    done = False
+    while not done:
+        obs, recompensa, _, done, info = pueblo.step(oraculo.elegir(obs))
+        huella.update(obs.features.astype("<f4").tobytes())
+        valores = [recompensa, info["r_simple"], info.get("cobro_kwh", 0.0)]
+        for balance in info.get("balances_cerrados_kwh", {}).values():
+            valores.extend(balance)
+        valores = np.asarray(valores, dtype="<f8")
+        # La huella del CI tolera las diferencias de libm en los últimos bits de float64.
+        huella.update((valores.round(6) if portable else valores).tobytes())
+    return huella.hexdigest()
+
+
+def _parametros_dinamica():
+    raiz = Path(__file__).resolve().parents[1]
+    config = yaml.safe_load((raiz / "configs" / "pueblo_dinamica.yaml").read_text())
+    return {**config["pueblo"], "anios": 2}
+
+
+@pytest.mark.parametrize("semilla", [0, 1, 2])
+def test_flag_por_defecto_conserva_huella_de_main(semilla):
+    # Huellas tomadas de main (52b41aa) visitando con el oráculo.
+    v0 = (
+        "c22808014704c68964b3189666031ea353fd63df0c4dd71090afd0631701e659",
+        "af876ef3ef8ac07f4c3541a2ce79282cac8c168dedec6ecce83e2ccfe77cafdd",
+        "7e17111c0b328c5dee1eff8a11f57fa4911440d1bf98eef9d783336f919e4a67",
+    )
+    dinamica = (
+        "e3cf15137f2e4682cea739cea796061edebf2bdab6b4630f329981e885ee4d60",
+        "26d4ddc08327d650c23584fe45822a1386b75d327892d21aec887627e1eca210",
+        "d1abe70be95f3b26e7155ecd0c9ec8191b9bf13ed594682998488905be6a8e70",
+    )
+    for parametros, esperada in (({}, v0[semilla]), (_parametros_dinamica(), dinamica[semilla])):
+        assert _huella(parametros, semilla) == esperada
+        assert _huella({**parametros, "recetas_robo": "fija"}, semilla) == esperada
+
+
+def test_recetas_no_mueven_los_sorteos_existentes():
+    parametros = _parametros_dinamica()
+    fijo = Pueblo(**parametros)
+    recetas = Pueblo(**parametros, recetas_robo="tdd2022")
+    obs_fija, obs_recetas = fijo.reset(0), recetas.reset(0)
+    np.testing.assert_array_equal(fijo._meses_previos, recetas._meses_previos)
+    np.testing.assert_array_equal(fijo._ruido_estandar, recetas._ruido_estandar)
+    np.testing.assert_array_equal(fijo._consumo_base, recetas._consumo_base)
+    oraculo = PoliticaOraculo(fijo.verdad_oraculo)
+    done = False
+    while not done:
+        np.testing.assert_array_equal(fijo.verdad_oraculo(), recetas.verdad_oraculo())
+        np.testing.assert_array_equal(obs_fija.features[:, 3], obs_recetas.features[:, 3])
+        casa = oraculo.elegir(obs_fija)
+        obs_fija, _, _, done, _ = fijo.step(casa)
+        obs_recetas, *_ = recetas.step(casa)
+    np.testing.assert_array_equal(recetas.reset(0).features, Pueblo(
+        **parametros, recetas_robo="tdd2022",
+    ).reset(0).features)
+
+
+@pytest.mark.parametrize("fuera_medidor", [0.0, 0.3, 1.0])
+def test_receta_alimenta_factura_balance_y_cobro(monkeypatch, fuera_medidor):
+    def tramo(consumo, tipico, rng):
+        return consumo * np.resize([0.3, 0.6], consumo.shape), 0.45
+
+    monkeypatch.setattr("robo_energia.pueblo.sortear_tramo", tramo)
+    pueblo = Pueblo(
+        n_transformadores=2, casas_por_transformador=5, visitas_por_semana=1, semanas_por_anio=12,
+        prevalencia=0.3, recetas_robo="tdd2022", usar_balance=True, ruido_balance_relativo=0,
+        fraccion_robo_sin_medidor=fuera_medidor, cobro_retroactivo=True,
+    )
+    obs = pueblo.reset(6)
+    verdad = pueblo.verdad_oraculo()
+    ladron = int(np.flatnonzero(verdad)[0])
+    limpia = int(np.flatnonzero(~verdad)[0])
+    pueblo._meses_previos[ladron] = 4
+    robos = []
+    for mes, factor in enumerate((0.3, 0.6)):
+        base = pueblo._consumo_base[mes]
+        robo = base * (1 - factor) * verdad
+        robos.append(robo[ladron])
+        np.testing.assert_allclose(pueblo._robo_kwh[mes], robo)
+        np.testing.assert_allclose(obs.features[:, 0], base - (1 - fuera_medidor) * robo, rtol=1e-6)
+        obs, _, _, _, info = pueblo.step(limpia)
+        np.testing.assert_allclose(
+            info["balances_cerrados_kwh"][mes + 1], robo.reshape(2, 5).sum(axis=1), atol=1e-10,
+        )
+
+    previo = pueblo._consumo_tipico[ladron] * 0.55
+    assert pueblo._robo_previo_kwh[ladron] == pytest.approx(previo)
+    _, _, _, _, info = pueblo.step(ladron)
+    assert info["cobro_kwh"] == pytest.approx(0.5 * (sum(robos) + 4 * previo))
+    np.testing.assert_array_equal(pueblo._robo_kwh[:2, ladron], 0)
+
+
+@pytest.mark.parametrize("vuelve", [False, True])
+def test_cada_tramo_nuevo_sortea_receta_sin_reescribir_facturas(monkeypatch, vuelve):
+    factores = iter((0.2, 0.7))
+
+    def tramo(consumo, tipico, rng):
+        factor = next(factores)
+        return factor * consumo, factor
+
+    monkeypatch.setattr("robo_energia.pueblo.sortear_tramo", tramo)
+    pueblo = Pueblo(
+        n_transformadores=1, casas_por_transformador=10, visitas_por_semana=1, semanas_por_anio=12,
+        prevalencia=0.1, recetas_robo="tdd2022", frenar_hallados=True, reponer_ladrones=True,
+        semanas_freno_hallado=2, prob_retorno_hallado=float(vuelve),
+    )
+    original = pueblo.reset(8).features[:, 0].copy()
+    ladron = int(np.flatnonzero(pueblo.verdad_oraculo())[0])
+    obs, *_ = pueblo.step(ladron)
+    mes = 1
+    if vuelve:
+        assert not pueblo.verdad_oraculo().any()
+        for _ in range(2):
+            obs, *_ = pueblo.step((ladron + 1) % 10)
+        mes = 3
+    nuevos = np.flatnonzero(pueblo.verdad_oraculo())
+    assert nuevos.size == 1
+    casa = nuevos[0]
+    assert (casa == ladron) == vuelve
+    assert obs.features[casa, 0] == pytest.approx(0.7 * pueblo._consumo_base[mes, casa])
+    np.testing.assert_array_equal(pueblo._facturas[0], original)
+    assert next(factores, None) is None
+
+
+def test_cambio_propio_solo_usa_facturas_visibles_ante_una_reposicion():
+    pueblo = Pueblo(
+        n_transformadores=1, casas_por_transformador=10, visitas_por_semana=1, semanas_por_anio=12,
+        prevalencia=0.1, recetas_robo="tdd2022", frenar_hallados=True, reponer_ladrones=True,
+        prob_retorno_hallado=0, factura_mes_cerrado=True, usar_cambio_consumo=True,
+        usar_memoria_inspeccion=True, prob_denuncia_con_robo=0, prob_denuncia_sin_robo=0,
+    )
+    assert pueblo.nombres_features[-2:] == ("inspeccion_sin_hallazgo_reciente", "cambio_consumo_propio")
+    obs = pueblo.reset(8)
+    inicial = pueblo.verdad_oraculo()
+    limpia = int(np.flatnonzero(~inicial)[0])
+    ladron = int(np.flatnonzero(inicial)[0])
+    np.testing.assert_array_equal(obs.features[:, -1], 1)
+    visibles = []
+    for casa in (limpia, limpia, ladron):
+        obs, *_ = pueblo.step(casa)
+        visibles.append(obs.features[:, 0])
+        anteriores = visibles[:-1]
+        esperado = 1 if not anteriores else visibles[-1] / np.mean(anteriores, axis=0, dtype=np.float64)
+        np.testing.assert_allclose(obs.features[:, -1], esperado, rtol=1e-6)
+
+    nuevo = np.flatnonzero(pueblo.verdad_oraculo() & ~inicial)
+    assert nuevo.size == 1
+    # La factura del mes abierto ya existe y daría otro cociente para el repuesto.
+    abierta = pueblo._facturas[3, nuevo] / np.mean(visibles, axis=0, dtype=np.float64)[nuevo]
+    assert not np.allclose(obs.features[nuevo, -1], abierta)
+    obs, *_ = pueblo.step(limpia)
+    np.testing.assert_allclose(obs.features[nuevo, -1], abierta)
+
+
+@pytest.mark.parametrize("fraccion", [0.0, 0.65])
+def test_cambio_sin_flag_de_factura_espera_el_cierre_y_admite_ceros(fraccion):
+    pueblo = Pueblo(
+        n_transformadores=1, casas_por_transformador=4, visitas_por_semana=1, semanas_por_anio=12,
+        prevalencia=1, fraccion_facturada=fraccion, usar_cambio_consumo=True,
+    )
+    inicial = pueblo.reset(3)
+    mes_dos, *_ = pueblo.step(0)
+    mes_tres, *_ = pueblo.step(0)
+    np.testing.assert_array_equal(mes_dos.features[:, -1], 1)
+    esperado = mes_dos.features[:, 0] / inicial.features[:, 0] if fraccion else 1
+    np.testing.assert_allclose(mes_tres.features[:, -1], esperado)
+
+
+@pytest.mark.parametrize("receta", [h1, h2, h3, partial(h4, consumo_tipico=250)])
+def test_recetas_reproducibles_y_acotadas_por_el_consumo(receta):
+    consumo = np.linspace(0, 500, 24)
+    facturado = receta(consumo, rng=np.random.default_rng(4))
+    repetido = receta(consumo, rng=np.random.default_rng(4))
+    distinto = receta(consumo, rng=np.random.default_rng(5))
+    np.testing.assert_array_equal(facturado, repetido)
+    assert not np.array_equal(facturado, distinto)
+    assert np.all((0 <= facturado) & (facturado <= consumo))
+    assert facturado.sum() < consumo.sum()
+
+
+def test_h1_y_h3_comparten_rango_pero_solo_h1_mantiene_el_factor():
+    consumo = np.linspace(150, 350, 24)
+    constante = h1(consumo, np.random.default_rng(4)) / consumo
+    variable = h3(consumo, np.random.default_rng(4)) / consumo
+    np.testing.assert_allclose(constante, constante[0])
+    assert np.ptp(variable) > 0.1
+    for fracciones in (constante, variable):
+        assert np.all((0.1 <= fracciones) & (fracciones <= 0.8))
+
+
+def test_h2_mezcla_meses_sin_corte_y_cortes_parciales_o_totales():
+    consumo = np.full(100, 250.0)
+    facturado = h2(consumo, np.random.default_rng(4))
+    sin_corte = facturado == consumo
+    assert sin_corte.any() and not sin_corte.all()
+    assert np.all((0.4 * consumo <= facturado) & (sin_corte | (facturado <= 0.9 * consumo)))
+    total = h2(consumo, np.random.default_rng(4), p_corte=1, duracion=(1, 1))
+    np.testing.assert_array_equal(total, np.zeros_like(consumo))
+
+
+def test_h4_usa_el_tipico_y_solo_depende_del_consumo_real_por_el_tope():
+    tipico = 250.0
+    consumo = np.linspace(0, 400, 24)
+    alto = h4(consumo + tipico, tipico, np.random.default_rng(4))
+    limitado = h4(consumo, tipico, np.random.default_rng(4))
+    assert np.all((0.1 * tipico <= alto) & (alto <= 0.8 * tipico))
+    np.testing.assert_array_equal(limitado, np.minimum(consumo, alto))
+
+
+def test_mezcla_respeta_las_frecuencias_y_la_facturacion_esperada():
+    rng = np.random.default_rng(4)
+    consumo = np.full(24, 100.0)
+    frecuencias = np.zeros(4, dtype=int)
+    for _ in range(4000):
+        facturado, esperada = sortear_tramo(consumo, 250.0, rng)
+        fracciones = facturado / consumo
+        if esperada == pytest.approx(0.825):
+            frecuencias[1] += 1
+        elif np.ptp(fracciones) < 1e-12:
+            assert esperada == pytest.approx(fracciones[0])
+            frecuencias[0] += 1
+        else:
+            assert esperada == pytest.approx(0.45)
+            # Con un consumo bajo, h4 puede llegar al tope; h3 se queda debajo de 0,8.
+            frecuencias[3 if fracciones.max() > 0.8 else 2] += 1
+    pesos = np.array([51_083, 22_973, 44_349, 41_460])
+    np.testing.assert_allclose(frecuencias / frecuencias.sum(), pesos / pesos.sum(), atol=0.025)
+
+
+def _transiciones(pueblo, semilla):
+    obs = pueblo.reset(semilla)
+    for visita in range(pueblo.configuracion.visitas_por_episodio):
+        casa = visita % pueblo.configuracion.visitas_por_semana
+        siguiente, _, _, done, info = pueblo.step(casa)
+        yield obs, siguiente, done, info
+        obs = siguiente
+
+
+@pytest.mark.parametrize("semanas", [52, 5, 1])
+def test_balance_disponible_desde_el_ultimo_cierre(semanas):
+    parametros = dict(
+        n_transformadores=3, casas_por_transformador=4, visitas_por_semana=2,
+        semanas_por_anio=semanas,
+    )
+    pueblo = Pueblo(**parametros, usar_balance=True)
+    sin_balance = Pueblo(**parametros, usar_balance=False)
+    assert pueblo.nombres_features == (
+        *NOMBRES_FEATURES, "balance_transformador_kwh", "balance_disponible",
+    )
+    assert sin_balance.nombres_features == NOMBRES_FEATURES
+
+    ultimo_balance = None
+    meses_cerrados = []
+    for visita, (con, sin) in enumerate(zip(
+        _transiciones(pueblo, 7), _transiciones(sin_balance, 7), strict=True
+    ), start=1):
+        anterior, obs, done, info = con
+        _, obs_sin, _, info_sin = sin
+        assert obs.features.shape == (12, 8)
+        assert obs.features.dtype == np.float32
+        assert obs_sin.features.shape == (12, 6)
+        assert "balances_cerrados_kwh" not in info_sin
+        if visita == 1:
+            np.testing.assert_array_equal(anterior.features[:, -2:], 0)
+
+        cierres = info["balances_cerrados_kwh"]
+        esperados = []
+        for mes in range(1, 13):
+            if visita == 2 * ((mes * semanas + 11) // 12):
+                esperados.append(mes)
+        assert sorted(cierres) == esperados
+        meses_cerrados.extend(sorted(cierres))
+        for lectura in cierres.values():
+            assert lectura.shape == (3,)
+            assert lectura.dtype == np.float64
+        if cierres:
+            ultimo_balance = cierres[max(cierres)]
+
+        if ultimo_balance is None:
+            np.testing.assert_array_equal(obs.features[:, -2:], 0)
+        else:
+            np.testing.assert_array_equal(obs.features[:, -1], 1)
+            np.testing.assert_array_equal(
+                obs.features[:, -2], np.repeat(ultimo_balance.astype(np.float32), 4)
+            )
+        assert done == (visita == 2 * semanas)
+
+    assert meses_cerrados == list(range(1, 13))
+
+
+@pytest.mark.parametrize("fraccion_sin_medidor", [0.0, 0.3, 1.0])
+def test_facturas_y_balance_para_distintas_mezclas_de_robo(fraccion_sin_medidor):
+    parametros = dict(
+        n_transformadores=3, casas_por_transformador=4, visitas_por_semana=1,
+        semanas_por_anio=12, prevalencia=0.25, fraccion_facturada=0.65,
+    )
+    pueblo = Pueblo(
+        **parametros, usar_balance=True, ruido_balance_relativo=0,
+        fraccion_robo_sin_medidor=fraccion_sin_medidor,
+    )
+    control = Pueblo(**(parametros | {"fraccion_facturada": 1}))
+    version_anterior = Pueblo(**parametros)
+    for mes, (con_robo, sin_adulterar, anterior) in enumerate(zip(
+        _transiciones(pueblo, 11), _transiciones(control, 11),
+        _transiciones(version_anterior, 11), strict=True,
+    ), start=1):
+        obs, _, _, info = con_robo
+        obs_control, _, _, _ = sin_adulterar
+        obs_anterior, _, _, _ = anterior
+        facturas = obs.features[:, 0]
+        consumo = obs_control.features[:, 0].astype(np.float64)
+        verdad = info["verdad"]
+        robo = consumo * (1 - parametros["fraccion_facturada"]) * verdad
+        robo_por_medidor = (1 - fraccion_sin_medidor) * robo
+        np.testing.assert_allclose(facturas, consumo - robo_por_medidor, rtol=1e-6)
+        np.testing.assert_allclose(
+            obs.features[:, 1], np.repeat(facturas.reshape(3, 4).mean(axis=1), 4), rtol=1e-6
+        )
+        if fraccion_sin_medidor == 0:
+            np.testing.assert_array_equal(facturas, obs_anterior.features[:, 0])
+        if fraccion_sin_medidor == 1:
+            np.testing.assert_array_equal(facturas, consumo)
+        balance = info["balances_cerrados_kwh"][mes]
+        robo_por_zona = robo.reshape(3, 4).sum(axis=1)
+        np.testing.assert_allclose(balance, robo_por_zona, rtol=1e-6, atol=1e-9)
+        assert np.all(balance[robo_por_zona > 0] > 0)
+
+
+def test_el_ruido_escala_con_la_energia_bruta_y_preserva_las_denuncias():
+    parametros = dict(
+        n_transformadores=48, casas_por_transformador=4, visitas_por_semana=1,
+        semanas_por_anio=12, prevalencia=0.25, fraccion_facturada=0.65,
+    )
+    semilla = 37
+    ruido_relativo = 0.2
+    control = Pueblo(**(parametros | {"fraccion_facturada": 1}))
+    residuos_por_receta = []
+    for fraccion_sin_medidor, perdida_tecnica in ((0, 0.07), (0.3, 0), (0.3, 0.19)):
+        pueblo = Pueblo(
+            **parametros, usar_balance=True, fraccion_robo_sin_medidor=fraccion_sin_medidor,
+            perdida_tecnica=perdida_tecnica, ruido_balance_relativo=ruido_relativo,
+        )
+        residuos = []
+        lecturas = []
+        for mes, (con, sin) in enumerate(zip(
+            _transiciones(pueblo, semilla), _transiciones(control, semilla), strict=True
+        ), start=1):
+            obs, _, _, info = con
+            obs_control, _, _, _ = sin
+            consumo = obs_control.features[:, 0].astype(np.float64)
+            np.testing.assert_array_equal(obs.features[:, 3], obs_control.features[:, 3])
+            robo = consumo * (1 - parametros["fraccion_facturada"]) * info["verdad"]
+            energia = consumo + fraccion_sin_medidor * robo
+            energia_bruta = energia.reshape(48, 4).sum(axis=1) / (1 - perdida_tecnica)
+            balance_sin_ruido = robo.reshape(48, 4).sum(axis=1)
+            lectura = info["balances_cerrados_kwh"][mes]
+            residuos.append((lectura - balance_sin_ruido) / (ruido_relativo * energia_bruta))
+            lecturas.append(lectura)
+
+        relecturas = []
+        for mes, (_, _, _, info) in enumerate(_transiciones(pueblo, semilla), start=1):
+            relecturas.append(info["balances_cerrados_kwh"][mes])
+        np.testing.assert_array_equal(lecturas, relecturas)
+        residuos_por_receta.append(residuos)
+
+    referencia = np.array(residuos_por_receta[0])
+    for residuos in residuos_por_receta[1:]:
+        np.testing.assert_allclose(residuos, referencia, rtol=1e-6, atol=1e-6)
+    assert referencia.mean() == pytest.approx(0, abs=0.15)
+    assert referencia.std() == pytest.approx(1, abs=0.15)
+    assert np.any(np.abs(referencia) > 2)
+    zonas_limpias = ~pueblo.verdad_oraculo().reshape(48, 4).any(axis=1)
+    assert np.any(referencia[:, zonas_limpias] > 0)
+    assert np.any(referencia[:, zonas_limpias] < 0)
+
+
+def test_copias_del_balance_y_reinicio():
+    pueblo = Pueblo(usar_balance=True, semanas_por_anio=12, visitas_por_semana=2)
+    inicial = pueblo.reset(3)
+    pueblo.step(0)
+    cierre, _, _, _, info = pueblo.step(1)
+    balance = cierre.features[:, -2].copy()
+    info["balances_cerrados_kwh"][1].fill(np.nan)
+    np.testing.assert_array_equal(cierre.features[:, -2], balance)
+    cierre.features[:, -2].fill(np.nan)
+
+    obs, _, _, _, info = pueblo.step(0)
+    assert info["balances_cerrados_kwh"] == {}
+    np.testing.assert_array_equal(obs.features[:, -2], balance)
+    np.testing.assert_array_equal(pueblo.reset(3).features, inicial.features)
+
+
+@pytest.mark.parametrize(("campo", "valor"), [
+    ("fraccion_robo_sin_medidor", -0.1),
+    ("fraccion_robo_sin_medidor", 1.1),
+    ("fraccion_robo_sin_medidor", np.nan),
+    ("perdida_tecnica", -0.1),
+    ("perdida_tecnica", 1),
+    ("perdida_tecnica", np.nan),
+    ("ruido_balance_relativo", -0.1),
+    ("ruido_balance_relativo", np.inf),
+    ("ruido_balance_relativo", np.nan),
+])
+def test_valida_configuracion_del_balance(campo, valor):
+    with pytest.raises(ValueError, match=campo):
+        Pueblo(usar_balance=True, **{campo: valor})
+
+
+@pytest.mark.parametrize("valor", [0, 1, "true"])
+def test_la_activacion_del_balance_es_booleana(valor):
+    with pytest.raises(ValueError, match="usar_balance"):
+        Pueblo(usar_balance=valor)
+
+
+_NOMBRE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
+
+
+_CHICO = dict(n_transformadores=4, casas_por_transformador=25, visitas_por_semana=3)
+
+
+def test_memoria_solo_con_flag_y_decae_por_semana():
+    sin_flag = Pueblo(**_CHICO)
+    assert sin_flag.nombres_features == NOMBRES_FEATURES
+    assert sin_flag.reset(1).features.shape[1] == len(NOMBRES_FEATURES)
+
+    pueblo = Pueblo(**_CHICO, usar_memoria_inspeccion=True, usar_balance=True)
+    assert pueblo.nombres_features[-1] == _NOMBRE_MEMORIA
+    columna = pueblo.nombres_features.index(_NOMBRE_MEMORIA)
+    obs = pueblo.reset(1)
+    np.testing.assert_array_equal(obs.features[:, columna], 0)
+
+    verdad = pueblo.verdad_oraculo()
+    limpia, positiva = np.flatnonzero(~verdad)[0], np.flatnonzero(verdad)[0]
+    otra = np.flatnonzero(~verdad)[1]
+    for casa in (limpia, positiva, otra):
+        obs, *_ = pueblo.step(int(casa))
+    assert obs.features[limpia, columna] == pytest.approx(1.0)
+    assert obs.features[positiva, columna] == 0
+    for semanas in range(1, 5):
+        for casa in np.flatnonzero(~verdad)[2:5]:
+            obs, *_ = pueblo.step(int(casa))
+        assert obs.features[limpia, columna] == pytest.approx(1 - semanas / 26, abs=1e-6)
+        assert obs.features[positiva, columna] == 0
+
+    # Una casa con hallazgo después de una negativa vuelve a 0.
+    pueblo = Pueblo(**_CHICO, usar_memoria_inspeccion=True, memoria_inspeccion_semanas=2)
+    obs = pueblo.reset(1)
+    columna = pueblo.nombres_features.index(_NOMBRE_MEMORIA)
+    verdad = pueblo.verdad_oraculo()
+    limpias = np.flatnonzero(~verdad)
+    for casa in limpias[:3]:
+        obs, *_ = pueblo.step(int(casa))
+    assert obs.features[limpias[0], columna] == 1
+    for casa in limpias[3:6]:
+        obs, *_ = pueblo.step(int(casa))
+    assert obs.features[limpias[0], columna] == pytest.approx(0.5)
+    for casa in limpias[6:9]:
+        obs, *_ = pueblo.step(int(casa))
+    assert obs.features[limpias[0], columna] == 0
+
+
+def test_regla_con_memoria_no_repite_casas_limpias():
+    pueblo = Pueblo(
+        **_CHICO, usar_memoria_inspeccion=True, semanas_por_anio=12,
+        prob_denuncia_con_robo=0.0, prob_denuncia_sin_robo=0.0,
+    )
+    politica = PoliticaReglaFija(pueblo.nombres_features)
+    obs = pueblo.reset(5)
+    limpias_visitadas: set[int] = set()
+    done = False
+    while not done:
+        casa = politica.elegir(obs)
+        assert casa not in limpias_visitadas
+        obs, _, _, done, info = pueblo.step(casa)
+        if not info["hallazgo"]:
+            limpias_visitadas.add(info["casa"])
+
+
+def test_frenado_exacto_de_26_semanas():
+    pueblo = Pueblo(
+        **_CHICO, semanas_por_anio=60, frenar_hallados=True, prob_retorno_hallado=1.0
+    )
+    pueblo.reset(2)
+    ladron = int(np.flatnonzero(pueblo.verdad_oraculo())[0])
+    limpias = np.flatnonzero(~pueblo.verdad_oraculo())
+    pueblo.step(ladron)
+    pueblo.step(int(limpias[0]))
+    pueblo.step(int(limpias[1]))
+    estados = []
+    for semana in range(1, 28):
+        estados.append(bool(pueblo.verdad_oraculo()[ladron]))
+        for casa in limpias[2 * semana:2 * semana + 3]:
+            pueblo.step(int(casa))
+    estados.append(bool(pueblo.verdad_oraculo()[ladron]))
+    assert estados[:26] == [False] * 26
+    assert estados[26] is True
+
+
+def test_sin_retorno_el_hallado_no_vuelve():
+    pueblo = Pueblo(
+        **_CHICO, semanas_por_anio=40, frenar_hallados=True, prob_retorno_hallado=0.0
+    )
+    pueblo.reset(2)
+    ladron = int(np.flatnonzero(pueblo.verdad_oraculo())[0])
+    limpias = np.flatnonzero(~pueblo.verdad_oraculo())
+    pueblo.step(ladron)
+    pueblo.step(int(limpias[0]))
+    pueblo.step(int(limpias[1]))
+    for semana in range(1, 35):
+        for casa in limpias[2 * semana:2 * semana + 3]:
+            pueblo.step(int(casa))
+        assert not pueblo.verdad_oraculo()[ladron]
+
+
+def test_fraccion_de_retorno_cerca_de_la_mitad():
+    volveran = []
+    for semilla in range(3):
+        pueblo = Pueblo(
+            n_transformadores=20, casas_por_transformador=100, visitas_por_semana=100,
+            frenar_hallados=True,
+        )
+        pueblo.reset(semilla)
+        ladrones = np.flatnonzero(pueblo.verdad_oraculo())
+        for casa in ladrones:
+            pueblo.step(int(casa))
+        assert not pueblo.verdad_oraculo()[ladrones].any()
+        volveran.extend(pueblo._volvera[ladrones])
+    assert len(volveran) >= 200
+    assert np.mean(volveran) == pytest.approx(0.5, abs=0.1)
+
+
+def test_vecinos_frenan_un_ladron_activo_de_la_misma_zona():
+    parametros = dict(**_CHICO, prevalencia=0.4, semanas_por_anio=20)
+    pueblo = Pueblo(**parametros, efecto_vecinos=True)
+    pueblo.reset(3)
+    inicial = pueblo.verdad_oraculo()
+    por_zona = inicial.reshape(4, 25)
+    zona = int(np.flatnonzero(por_zona.sum(axis=1) >= 4)[0])
+    ladrones = zona * 25 + np.flatnonzero(por_zona[zona])
+    limpias = np.flatnonzero(~inicial)
+    for casa in ladrones[:3]:
+        pueblo.step(int(casa))
+
+    tras_cierre = pueblo.verdad_oraculo()
+    frenados = np.flatnonzero(inicial & ~tras_cierre)
+    assert frenados.size == 1
+    assert zona * 25 <= frenados[0] < (zona + 1) * 25
+    otras = np.arange(100) // 25 != zona
+    np.testing.assert_array_equal(tras_cierre[otras], inicial[otras])
+
+    for semana in range(1, 9):
+        assert not pueblo.verdad_oraculo()[frenados[0]]
+        for casa in limpias[3 * semana:3 * semana + 3]:
+            pueblo.step(int(casa))
+    np.testing.assert_array_equal(pueblo.verdad_oraculo(), inicial)
+
+
+def test_sin_efecto_vecinos_inspeccionar_no_cambia_a_las_demas():
+    pueblo = Pueblo(**_CHICO, prevalencia=0.4)
+    pueblo.reset(3)
+    inicial = pueblo.verdad_oraculo()
+    for casa in np.flatnonzero(inicial)[:3]:
+        pueblo.step(int(casa))
+    np.testing.assert_array_equal(pueblo.verdad_oraculo(), inicial)
+
+
+def test_pueblo_estable_con_reposicion():
+    """Lleva un libro propio de los frenados a partir de lo observable y de los plazos del plan."""
+    pueblo = Pueblo(
+        **_CHICO, prevalencia=0.1, semanas_por_anio=156, frenar_hallados=True,
+        efecto_vecinos=True, reponer_ladrones=True,
+    )
+    obs = pueblo.reset(4)
+    oraculo = PoliticaOraculo(pueblo.verdad_oraculo)
+    cupos = 10
+    activos_antes = pueblo.verdad_oraculo()
+    libro: dict[int, tuple[int, bool]] = {}  # casa -> (semana en que vence, ocupa cupo)
+    hallados: set[int] = set()
+    done = False
+    visitas = 0
+    nuevos_repuestos = 0
+    while not done:
+        obs, _, _, done, info = pueblo.step(oraculo.elegir(obs))
+        visitas += 1
+        if info["hallazgo"]:
+            hallados.add(info["casa"])
+        if visitas % 3 or done:
+            continue
+        semana = visitas // 3 - 1
+        activos = pueblo.verdad_oraculo()
+        for casa in np.flatnonzero(activos_antes & ~activos):
+            if casa in hallados:
+                libro[int(casa)] = (semana + 26, bool(pueblo._volvera[casa]))
+            else:
+                libro[int(casa)] = (semana + 8, True)
+        for casa, (vence, vuelve) in list(libro.items()):
+            if vence == semana:
+                # Quien no vuelve queda libre y la reposición puede elegirla de nuevo.
+                assert activos[casa] or not vuelve
+                del libro[casa]
+        nuevos_repuestos += int((activos & ~activos_antes).sum())
+        ocupados = activos.sum()
+        for _, ocupa in libro.values():
+            ocupados += ocupa
+        assert ocupados == cupos
+        assert activos.sum() <= cupos
+        activos_antes = activos
+        hallados.clear()
+    assert nuevos_repuestos > 0
+
+
+def _avanzar_hasta_semana(pueblo, semana, ocupadas):
+    """Inspecciona casas limpias hasta quedar al comienzo de `semana` (desde 0)."""
+    por_semana = pueblo.configuracion.visitas_por_semana
+    limpias = []
+    for casa in np.flatnonzero(~pueblo.verdad_oraculo()):
+        if casa not in ocupadas:
+            limpias.append(casa)
+    while pueblo._visitas < semana * por_semana:
+        pueblo.step(int(limpias[pueblo._visitas % len(limpias)]))
+
+
+def test_cobro_retroactivo_con_antiguedad_forzada():
+    pueblo = Pueblo(
+        **_CHICO, usar_balance=True, cobro_retroactivo=True, fraccion_cobro=0.5,
+        prevalencia=0.2,
+    )
+    pueblo.reset(6)
+    ladrones = np.flatnonzero(pueblo.verdad_oraculo())
+    ladron = int(ladrones[0])
+    pueblo._meses_previos[ladron] = 24
+    _avanzar_hasta_semana(pueblo, 13, set(ladrones))  # semana 13 de 52: mes 3 (0-indexado)
+    robo_mensual = pueblo._robo_previo_kwh[ladron]
+    episodio = pueblo._robo_kwh[:3, ladron].sum()
+    assert episodio > 0
+
+    _, _, _, _, info = pueblo.step(ladron)
+    assert info["mes"] == 4
+    assert info["cobro_kwh"] == pytest.approx(0.5 * (9 * robo_mensual + episodio))
+    pueblo.step(int(ladrones[1]))
+    pueblo.step(int(ladrones[2]))
+
+    # Un re-hallazgo en el mismo mes no recobra lo ya cobrado.
+    _, _, _, _, info = pueblo.step(ladron)
+    assert info["cobro_kwh"] == 0.0
+
+
+def test_rehallazgo_en_mes_posterior_cobra_solo_lo_nuevo():
+    pueblo = Pueblo(
+        **_CHICO, usar_balance=True, cobro_retroactivo=True, fraccion_cobro=0.5, prevalencia=0.2,
+    )
+    pueblo.reset(6)
+    ladrones = np.flatnonzero(pueblo.verdad_oraculo())
+    ladron = int(ladrones[0])
+    pueblo._meses_previos[ladron] = 0
+    base = pueblo._consumo_base[:, ladron]
+    ocupadas = set(ladrones)
+
+    _avanzar_hasta_semana(pueblo, 13, ocupadas)  # mes 3
+    _, _, _, _, info = pueblo.step(ladron)
+    assert info["cobro_kwh"] == pytest.approx(0.5 * 0.35 * base[:3].sum())
+    _avanzar_hasta_semana(pueblo, 26, ocupadas)  # mes 6
+    _, _, _, _, info = pueblo.step(ladron)
+    assert info["mes"] == 7
+    assert info["cobro_kwh"] == pytest.approx(0.5 * 0.35 * base[3:6].sum())
+
+
+def test_cobro_apagado_vale_cero():
+    pueblo = Pueblo(**_CHICO, usar_balance=True, prevalencia=0.2)
+    pueblo.reset(6)
+    ladron = int(np.flatnonzero(pueblo.verdad_oraculo())[0])
+    _, _, _, _, info = pueblo.step(ladron)
+    assert info["hallazgo"] is True
+    assert info["cobro_kwh"] == 0.0
+
+
+def test_recompensa_economica_con_numeros_calculados_a_mano():
+    """Sin ruido, el balance de un mes es 0,35 por el consumo base de los ladrones de ese mes."""
+    pueblo = Pueblo(
+        **_CHICO, usar_balance=True, cobro_retroactivo=True, semanas_por_anio=12,
+        ruido_balance_relativo=0.0, tarifa_kwh=100.0, costo_visita=500.0, prevalencia=0.1,
+        recompensa="economica",
+    )
+    pueblo.reset(7)
+    pueblo._meses_previos[:] = 0
+    ladrones = np.flatnonzero(pueblo.verdad_oraculo())
+    base = pueblo._consumo_base
+    limpias = []
+    for casa in range(100):
+        if casa not in set(ladrones):
+            limpias.append(casa)
+    recompensas = []
+    # Semanas 0 y 1: seis visitas limpias; cada tercera cierra un mes (un mes por semana).
+    for visita in range(6):
+        _, r, _, _, info = pueblo.step(int(limpias[visita]))
+        recompensas.append(r)
+    perdida_0 = 0.35 * base[0, ladrones].sum()
+    perdida_1 = 0.35 * base[1, ladrones].sum()
+    assert recompensas[:2] == [-500.0, -500.0]
+    assert recompensas[2] == pytest.approx(-500.0 - 100.0 * perdida_0)
+    assert recompensas[3:5] == [-500.0, -500.0]
+    assert recompensas[5] == pytest.approx(-500.0 - 100.0 * perdida_1)
+    assert perdida_0 > 0
+
+    # Semana 2: se halla a un ladrón y se cobra la mitad del robo de los meses 0 y 1.
+    ladron = int(ladrones[0])
+    _, r, _, _, info = pueblo.step(ladron)
+    cobro = 0.5 * 0.35 * (base[0, ladron] + base[1, ladron])
+    assert info["cobro_kwh"] == pytest.approx(cobro)
+    assert r == pytest.approx(100.0 * cobro - 500.0)
+
+
+def test_recompensa_economica_requiere_balance():
+    with pytest.raises(ValueError):
+        Pueblo(recompensa="economica")
+    with pytest.raises(ValueError):
+        Pueblo(recompensa="otra")
+
+
+def test_regresion_v0_coincide_con_el_csv():
+    raiz = Path(__file__).resolve().parents[1]
+    parametros = yaml.safe_load((raiz / "configs" / "pueblo_v0.yaml").read_text())["pueblo"]
+    with open(raiz / "outputs" / "results" / "pueblo_v0.csv") as archivo:
+        esperadas = list(csv.DictReader(archivo))
+    obtenidas = []
+    for semilla in (0, 1, 2):
+        obtenidas.extend(comparar_politicas(semilla, **parametros))
+    assert len(obtenidas) == len(esperadas)
+    for obtenida, esperada in zip(obtenidas, esperadas, strict=True):
+        assert set(obtenida) == set(esperada)
+        for clave, valor in esperada.items():
+            if clave == "politica":
+                assert obtenida[clave] == valor
+            else:
+                assert obtenida[clave] == pytest.approx(float(valor), abs=1e-6)
+
+
+def _factura_visible_por_semana(factura_mes_cerrado):
+    """Facturas visibles al comenzar cada semana (un mes por semana) con una reposición en la 0."""
+    pueblo = Pueblo(
+        **_CHICO, prevalencia=0.1, semanas_por_anio=12, frenar_hallados=True,
+        prob_retorno_hallado=0.0, reponer_ladrones=True,
+        factura_mes_cerrado=factura_mes_cerrado,
+    )
+    obs = pueblo.reset(8)
+    inicial = pueblo.verdad_oraculo()
+    visibles = [obs.features[:, 0].copy()]
+    ladron = int(np.flatnonzero(inicial)[0])
+    limpias = np.flatnonzero(~inicial)
+    for semana in range(3):
+        casas = [ladron, limpias[0], limpias[1]] if semana == 0 else limpias[3 * semana:3 * semana + 3]
+        for casa in casas:
+            obs, *_ = pueblo.step(int(casa))
+        visibles.append(obs.features[:, 0].copy())
+    nuevos = pueblo.verdad_oraculo() & ~inicial
+    return visibles, nuevos
+
+
+def test_factura_mes_cerrado_no_filtra_la_reposicion():
+    visibles, nuevos = _factura_visible_por_semana(True)
+    assert nuevos.any()
+    np.testing.assert_array_equal(visibles[1], visibles[0])
+    assert not np.array_equal(visibles[2][nuevos], visibles[0][nuevos])
+
+    sin_flag, _ = _factura_visible_por_semana(False)
+    assert not np.array_equal(sin_flag[1][nuevos], sin_flag[0][nuevos])
+
+
+def test_antiguedad_tiene_su_propio_generador():
+    secuencias = []
+    for cobro in (False, True):
+        pueblo = Pueblo(
+            **_CHICO, prevalencia=0.1, semanas_por_anio=52, frenar_hallados=True,
+            efecto_vecinos=True, reponer_ladrones=True, cobro_retroactivo=cobro,
+        )
+        obs = pueblo.reset(9)
+        oraculo = PoliticaOraculo(pueblo.verdad_oraculo)
+        verdades = [pueblo.verdad_oraculo()]
+        done = False
+        while not done:
+            obs, _, _, done, _ = pueblo.step(oraculo.elegir(obs))
+            verdades.append(pueblo.verdad_oraculo())
+        secuencias.append(np.array(verdades))
+    np.testing.assert_array_equal(secuencias[0], secuencias[1])
+
+
+def test_vecino_frenado_no_es_una_casa_hallada_esa_semana():
+    for semilla in range(200):
+        pueblo = Pueblo(**_CHICO, prevalencia=0.16, efecto_vecinos=True, semanas_por_anio=20)
+        pueblo.reset(semilla)
+        inicial = pueblo.verdad_oraculo()
+        por_zona = inicial.reshape(4, 25).sum(axis=1)
+        if (por_zona == 4).any():
+            break
+    else:
+        pytest.fail("No hay semilla con un transformador de exactamente 4 ladrones.")
+    zona = int(np.flatnonzero(por_zona == 4)[0])
+    ladrones = zona * 25 + np.flatnonzero(inicial.reshape(4, 25)[zona])
+    for casa in ladrones[:3]:
+        pueblo.step(int(casa))
+    # Los tres hallados siguen robando y se frena a la cuarta.
+    esperado = inicial.copy()
+    esperado[ladrones[3]] = False
+    np.testing.assert_array_equal(pueblo.verdad_oraculo(), esperado)
+
+
+def test_denuncia_perfecta_y_silenciada_sobre_el_mismo_pueblo():
+    assert NOMBRES_FEATURES == (
+        "consumo_facturado_kwh",
+        "consumo_facturado_promedio_transformador_kwh",
+        "visitada_esta_semana",
+        "denuncia_semana",
+        "antecedente_positivo",
+        "tasa_hallazgos_zona",
+    )
+    parametros = dict(n_transformadores=2, casas_por_transformador=4, prevalencia=0.5)
+    perfecta = Pueblo(**parametros, prob_denuncia_con_robo=1, prob_denuncia_sin_robo=0)
+    silenciada = Pueblo(**parametros, prob_denuncia_con_robo=0, prob_denuncia_sin_robo=0)
+    obs_perfecta = perfecta.reset(23)
+    obs_silenciada = silenciada.reset(23)
+    verdad = perfecta.verdad_oraculo()
+    assert obs_perfecta.features.dtype == obs_silenciada.features.dtype == np.float32
+    np.testing.assert_array_equal(silenciada.verdad_oraculo(), verdad)
+
+    for casa in range(4):
+        np.testing.assert_array_equal(obs_perfecta.features[:, 3], verdad)
+        np.testing.assert_array_equal(obs_silenciada.features[:, 3], 0)
+        np.testing.assert_array_equal(obs_perfecta.features[:, :3], obs_silenciada.features[:, :3])
+        np.testing.assert_array_equal(obs_perfecta.features[:, 4:], obs_silenciada.features[:, 4:])
+        obs_perfecta, *_ = perfecta.step(casa)
+        obs_silenciada, *_ = silenciada.step(casa)
+
+
+def test_denuncias_semanales_del_stream_independiente():
+    semilla = 13
+    pueblo = Pueblo(
+        n_transformadores=2, casas_por_transformador=16, prevalencia=0.5,
+        visitas_por_semana=2, semanas_por_anio=3,
+    )
+    obs = pueblo.reset(semilla)
+    verdad = pueblo.verdad_oraculo()
+    rng = np.random.default_rng(np.random.SeedSequence(semilla).spawn(2)[1])
+    probabilidades = np.where(verdad, 0.15, 0.05)
+    inicial = obs.features.copy()
+    for _ in range(3):
+        denuncias_esperadas = rng.random(verdad.size) < probabilidades
+        np.testing.assert_array_equal(obs.features[:, 3], denuncias_esperadas)
+        np.testing.assert_array_equal(obs.disponibles, True)
+        obs, *_ = pueblo.step(0)
+        np.testing.assert_array_equal(obs.features[:, 3], denuncias_esperadas)
+        assert not obs.disponibles[0]
+        assert obs.disponibles[1:].all()
+        obs, *_ = pueblo.step(1)
+
+    assert not obs.disponibles.any()
+    reinicio = pueblo.reset(semilla)
+    np.testing.assert_array_equal(reinicio.features, inicial)
+    np.testing.assert_array_equal(reinicio.disponibles, True)
+
+
+def test_historial_usa_hallazgos_y_visitas_de_semanas_cerradas_por_zona():
+    pueblo = Pueblo(
+        n_transformadores=3, casas_por_transformador=4, prevalencia=0.5,
+        visitas_por_semana=2, semanas_por_anio=3,
+        prob_denuncia_con_robo=0, prob_denuncia_sin_robo=0,
+    )
+    inicial = pueblo.reset(42)
+    verdad = pueblo.verdad_oraculo()
+    positiva_zona_0 = int(np.flatnonzero(verdad[:4])[0])
+    negativa_zona_1 = int(np.flatnonzero(~verdad[4:8])[0] + 4)
+    positiva_zona_1 = int(np.flatnonzero(verdad[4:8])[0] + 4)
+    np.testing.assert_array_equal(inicial.features[:, 4], 0)
+    np.testing.assert_allclose(inicial.features[:, 5], 1 / 20)
+
+    parcial, *_ = pueblo.step(positiva_zona_0)
+    np.testing.assert_array_equal(parcial.features[:, 4:], inicial.features[:, 4:])
+    segunda_semana, *_ = pueblo.step(negativa_zona_1)
+    antecedentes = np.zeros(verdad.size)
+    antecedentes[positiva_zona_0] = 1
+    np.testing.assert_array_equal(segunda_semana.features[:, 4], antecedentes)
+    np.testing.assert_allclose(
+        segunda_semana.features[:, 5], np.repeat([2 / 21, 1 / 21, 1 / 20], 4)
+    )
+    np.testing.assert_array_equal(parcial.features[:, 4:], inicial.features[:, 4:])
+    np.testing.assert_array_equal(segunda_semana.disponibles, True)
+
+    parcial, *_ = pueblo.step(positiva_zona_0)
+    np.testing.assert_array_equal(parcial.features[:, 4:], segunda_semana.features[:, 4:])
+    tercera_semana, *_ = pueblo.step(positiva_zona_1)
+    antecedentes[positiva_zona_1] = 1
+    np.testing.assert_array_equal(tercera_semana.features[:, 4], antecedentes)
+    np.testing.assert_allclose(
+        tercera_semana.features[:, 5], np.repeat([3 / 22, 2 / 22, 1 / 20], 4)
+    )
+    np.testing.assert_array_equal(pueblo.reset(42).features, inicial.features)
+
+
+@pytest.mark.parametrize("nombre", ["prob_denuncia_con_robo", "prob_denuncia_sin_robo"])
+@pytest.mark.parametrize("valor", [-0.1, 1.1, float("nan")])
+def test_valida_probabilidades_denuncia(nombre, valor):
+    with pytest.raises(ValueError, match=nombre):
+        ConfiguracionPueblo(**{nombre: valor})

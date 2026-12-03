@@ -1,4 +1,4 @@
-from dataclasses import replace
+from dataclasses import asdict, replace
 from hashlib import sha256
 from pathlib import Path
 
@@ -6,21 +6,25 @@ import numpy as np
 import pytest
 import torch
 
+from conftest import CRITERIO_CHICO, PARAMETROS_CHICO
 from robo_energia.historial import (
-    CLAVES_PUEBLO, ConfigCriterio, CriterioActual, DatasetHistorial, cargar_pueblo, crear_manifiesto,
-    crear_pueblo, calibrar, elegir_combinacion, generar_pueblo, guardar_manifiesto, guardar_pueblo,
-    config_criterio_de, parametros_pueblo, resumir_calibracion, semillas_split,
+    calcular_escala_balance, calibrar, cargar_pueblo, config_criterio_de, crear_manifiesto,
+    crear_pueblo, elegir_combinacion, generar_pueblo, guardar_manifiesto, guardar_pueblo,
+    parametros_pueblo, resumir_calibracion, semillas_split, CLAVES_PUEBLO, ConfigCriterio,
+    ConfigRegla, CriterioActual, DatasetHistorial, ReglaPuntaje,
 )
 from robo_energia.metodos import BC, ConfigBC
 from robo_energia.metodos.comun import entrenar
-from robo_energia.interfaces import Observacion
-from robo_energia.pueblo import NOMBRES_FEATURES, PoliticaAzar, Pueblo
+from robo_energia.pueblo import NOMBRES_FEATURES, Observacion, PoliticaAzar, Pueblo
 from robo_energia.registro import cargar_config
+
 
 _DINAMICA = dict(
     usar_balance=True, usar_memoria_inspeccion=True, frenar_hallados=True, efecto_vecinos=True,
     reponer_ladrones=True, cobro_retroactivo=True, factura_mes_cerrado=True,
 )
+
+
 _CHICO = dict(
     n_transformadores=5, casas_por_transformador=20, semanas_por_anio=12, visitas_por_semana=3,
     **_DINAMICA,
@@ -80,8 +84,6 @@ def test_anios_invalidos(anios):
         Pueblo(**_CHICO, anios=anios)
 
 
-# --- Criterio actual ---
-
 def _obs(denuncia, antecedente=None, zona=None, memoria=None, disponibles=None):
     n = len(denuncia)
     columnas = [
@@ -135,7 +137,10 @@ def test_frecuencia_empirica_coincide_con_la_propensión():
     criterio = _criterio(epsilon=0.2, temperatura=1.0)
     obs = _obs([1, 0, 0, 0], antecedente=[0, 1, 1, 0], disponibles=[1, 1, 1, 1])
     teorica = criterio.probabilidades(obs)
-    sorteos = np.array([criterio.elegir(obs) for _ in range(20_000)])
+    sorteos = []
+    for _ in range(20_000):
+        sorteos.append(criterio.elegir(obs))
+    sorteos = np.array(sorteos)
     empirica = np.bincount(sorteos, minlength=4) / sorteos.size
     assert np.abs(empirica - teorica).max() < 0.01
 
@@ -149,9 +154,9 @@ def test_config_criterio_invalida(parametros):
         ConfigCriterio(**parametros)
 
 
-# --- Generación y disco ---
-
 _PARAMETROS = dict(_CHICO, anios=2)
+
+
 _CRITERIO = ConfigCriterio(epsilon=0.1)
 
 
@@ -229,8 +234,6 @@ def test_crear_pueblo_valida_fuente_y_grupo():
     with pytest.raises(ValueError, match="Indicá grupo_hogares"):
         crear_pueblo(_PARAMETROS, fuente_consumos="ecd_uy")
 
-
-# --- DatasetHistorial ---
 
 def _escribir_historial(carpeta, semillas=(5, 6)):
     for semilla in semillas:
@@ -386,8 +389,6 @@ def test_entrenar_bc_con_el_dataset_historial(tmp_path):
     assert len(historia) == 1 and np.isfinite(historia[0]["perdida_pi"])
 
 
-# --- Calibración ---
-
 def test_calibracion_chica_subir_la_denuncia_sube_la_media_y_gana_al_azar():
     parametros = dict(
         n_transformadores=10, casas_por_transformador=20, semanas_por_anio=20, visitas_por_semana=3,
@@ -396,7 +397,9 @@ def test_calibracion_chica_subir_la_denuncia_sube_la_media_y_gana_al_azar():
     semillas = list(range(20))
     filas = calibrar(parametros, {"prob_denuncia_con_robo": [0.05, 0.5]}, semillas)
     assert len(filas) == 2 * 20
-    resumen = {f["prob_denuncia_con_robo"]: f for f in resumir_calibracion(filas)}
+    resumen = {}
+    for fila in resumir_calibracion(filas):
+        resumen[fila["prob_denuncia_con_robo"]] = fila
     assert resumen[0.5]["media_aciertos"] > resumen[0.05]["media_aciertos"]
     assert resumen[0.5]["n_pueblos"] == 20
 
@@ -440,4 +443,76 @@ def test_parametros_elegidos_dan_aciertos_en_rango_con_2000_casas():
     filas = calibrar(parametros, {}, semillas, criterio, config["semillas"]["criterio"])
     assert len(filas) == 10
     rango = config["calibracion"]["rango"]
-    assert rango[0] <= np.mean([f["aciertos_pct"] for f in filas]) <= rango[1]
+    aciertos = []
+    for fila in filas:
+        aciertos.append(fila["aciertos_pct"])
+    assert rango[0] <= np.mean(aciertos) <= rango[1]
+
+
+def test_regla_sin_terminos_nuevos_reproduce_el_criterio():
+    pueblo = Pueblo(**PARAMETROS_CHICO)
+    obs = pueblo.reset(5)
+    nombres = pueblo.nombres_features
+    criterio = CriterioActual(nombres, CRITERIO_CHICO, np.random.default_rng(7))
+    regla = ReglaPuntaje(nombres, ConfigRegla(**asdict(CRITERIO_CHICO)), np.random.default_rng(7))
+
+    terminado = False
+    while not terminado:
+        casa = criterio.elegir(obs)
+        assert regla.elegir(obs) == casa
+        assert regla.ultima_prob == criterio.ultima_prob
+        obs, _, _, terminado, _ = pueblo.step(casa)
+
+
+def test_factura_baja_sube_el_puntaje_y_promedio_cero_no_suma():
+    pueblo = Pueblo(**PARAMETROS_CHICO)
+    obs = pueblo.reset(5)
+    nombres = pueblo.nombres_features
+    factura = nombres.index("consumo_facturado_kwh")
+    promedio = nombres.index("consumo_facturado_promedio_transformador_kwh")
+    features = np.repeat(obs.features[:1].astype(np.float64), 4, axis=0)
+    features[:, factura] = [25, 100, 125, 25]
+    features[:, promedio] = [100, 100, 100, 0]
+    base = ReglaPuntaje(nombres, ConfigRegla(), np.random.default_rng(7))
+    regla = ReglaPuntaje(nombres, ConfigRegla(peso_factura=2.0), np.random.default_rng(7))
+
+    np.testing.assert_allclose(regla._puntaje(features) - base._puntaje(features), [1.5, 0, 0, 0])
+
+
+def test_balance_suma_solo_si_esta_disponible_y_se_recorta():
+    pueblo = Pueblo(**PARAMETROS_CHICO)
+    obs = pueblo.reset(5)
+    nombres = pueblo.nombres_features
+    balance = nombres.index("balance_transformador_kwh")
+    disponible = nombres.index("balance_disponible")
+    features = np.repeat(obs.features[:1].astype(np.float64), 4, axis=0)
+    features[:, balance] = [50, 150, -25, 150]
+    features[:, disponible] = [1, 1, 1, 0]
+    base = ReglaPuntaje(nombres, ConfigRegla(), np.random.default_rng(7))
+    config = ConfigRegla(peso_balance=1.0, escala_balance_kwh=100.0)
+    regla = ReglaPuntaje(nombres, config, np.random.default_rng(7))
+
+    np.testing.assert_allclose(regla._puntaje(features) - base._puntaje(features), [0.5, 1, 0, 0])
+
+
+def test_escala_usa_solo_balances_disponibles_de_entrenamiento(tmp_path, escribir_historial):
+    manifiesto = escribir_historial(tmp_path)
+    nombres = manifiesto["features"]
+    balance = nombres.index("balance_transformador_kwh")
+    disponible = nombres.index("balance_disponible")
+    for semilla, valores in ((5, [10, 20]), (6, [30, 40])):
+        ruta = tmp_path / "entrenamiento" / f"pueblo_{semilla}.npz"
+        arrays = cargar_pueblo(ruta)
+        arrays["fotos"][balance] = 1_000_000
+        arrays["fotos"][disponible] = 0
+        arrays["fotos"][balance, -1, :2] = valores
+        arrays["fotos"][disponible, -1, :2] = 1
+        guardar_pueblo(ruta, arrays)
+
+    ruta_test = tmp_path / "test" / "pueblo_99.npz"
+    arrays_test = cargar_pueblo(ruta_test)
+    arrays_test["fotos"][balance] = 1_000_000
+    arrays_test["fotos"][disponible] = 1
+    guardar_pueblo(ruta_test, arrays_test)
+
+    assert calcular_escala_balance(tmp_path, manifiesto) == pytest.approx(37)

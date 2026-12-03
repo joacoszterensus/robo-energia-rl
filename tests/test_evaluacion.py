@@ -2,20 +2,39 @@ import math
 from types import SimpleNamespace
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
+from scipy.stats import t
 
+from robo_energia.datos import DatasetNormalizado, Normalizador, TIPOS_PUEBLO
 from robo_energia.evaluacion import (
-    SEMILLA_AZAR, correr_episodio, es_visita_de_memoria_sin_antecedente, evaluar_politicas, politicas_de_modelo, pueblos_de_test,
-    referencias, resumir,
+    correr_episodio, diferencia_pareada, es_visita_de_memoria_sin_antecedente,
+    evaluar_comportamiento, evaluar_politicas, media_por_pueblo, politicas_de_modelo,
+    pueblos_de_test, referencias, resumir, sin_estimador, PoliticaConRegistro, SEMILLA_AZAR,
 )
-from robo_energia.historial import DatasetHistorial, cargar_pueblo
+from robo_energia.historial import cargar_pueblo, DatasetHistorial
 from robo_energia.juguete import PuebloJuguete
+from robo_energia.metodos import crear_metodo
 from robo_energia.metodos.comun import entrenar
-from robo_energia.metodos.fabrica import crear_metodo
-from robo_energia.normalizacion import DatasetNormalizado, Normalizador, TIPOS_PUEBLO
-from robo_energia.interfaces import Observacion
-from robo_energia.pueblo import PoliticaAzar, Pueblo
+from robo_energia.pueblo import Observacion, PoliticaAzar, Pueblo
+
+
+def _columna(filas, clave):
+    """Los valores de `clave` de cada fila."""
+    valores = []
+    for fila in filas:
+        valores.append(fila[clave])
+    return valores
+
+
+def _donde(filas, clave, valor):
+    """Las filas cuyo `clave` vale `valor`."""
+    elegidas = []
+    for fila in filas:
+        if fila[clave] == valor:
+            elegidas.append(fila)
+    return elegidas
 
 
 @pytest.fixture
@@ -63,19 +82,29 @@ def test_criterio_reproduce_el_historial_de_test(mundo):
         arrays = cargar_pueblo(carpeta / "test" / f"pueblo_{semilla}.npz")
         metricas, pasos = correr_episodio(pueblo, semilla, criterio)
         assert metricas["hallazgos"] == arrays["hallazgo"].sum()
-        assert [p["accion"] for p in pasos] == arrays["accion"].tolist()
+        assert _columna(pasos, "accion") == arrays["accion"].tolist()
 
 
 def test_oraculo_supera_al_azar_y_azar_es_reproducible(mundo):
     _, manifiesto = mundo
     crear, semillas = pueblos_de_test(manifiesto)
-    refs = {k: (v, None) for k, v in referencias(manifiesto).items()}
+    refs = {}
+    for nombre, fabrica in referencias(manifiesto).items():
+        refs[nombre] = (fabrica, None)
     m1, _ = evaluar_politicas(crear, semillas, refs)
     m2, _ = evaluar_politicas(crear, semillas, refs)
-    claves = [k for k in m1[0] if k not in ("segundos", "valor_inicial_v", "valor_inicial_q")]
+    claves = []
+    for clave in m1[0]:
+        if clave not in ("segundos", "valor_inicial_v", "valor_inicial_q"):
+            claves.append(clave)
     for a, b in zip(m1, m2):
-        assert {k: a[k] for k in claves} == {k: b[k] for k in claves}
-    media = {n: np.mean([f["aciertos_pct"] for f in m1 if f["politica"] == n]) for n in refs}
+        primera, segunda = {}, {}
+        for clave in claves:
+            primera[clave], segunda[clave] = a[clave], b[clave]
+        assert primera == segunda
+    media = {}
+    for nombre in refs:
+        media[nombre] = np.mean(_columna(_donde(m1, "politica", nombre), "aciertos_pct"))
     assert media["oraculo"] > media["azar"]
 
 
@@ -97,24 +126,28 @@ def test_valores_e2(mundo, tipo):
     crear, semillas = pueblos_de_test(manifiesto)
     metricas, valores = evaluar_politicas(crear, semillas[:1], politicas, {"semilla_modelo": 0})
     assert len(valores) == 72 * len(politicas)
-    assert all(f["semilla_modelo"] == 0 for f in metricas)
+    for fila in metricas:
+        assert fila["semilla_modelo"] == 0
     for nombre in politicas:
-        filas = [v for v in valores if v["politica"] == nombre]
-        fila_metricas = next(m for m in metricas if m["politica"] == nombre)
+        filas = _donde(valores, "politica", nombre)
+        fila_metricas = _donde(metricas, "politica", nombre)[0]
         assert len(filas) == 72
         assert filas[0]["retorno_real_desde_t"] == pytest.approx(fila_metricas["retorno"])
-        for t, f in enumerate(filas[:-1]):
+        for paso, f in enumerate(filas[:-1]):
             assert f["retorno_real_desde_t"] == pytest.approx(
-                f["r_simple"] + f["gamma"] * filas[t + 1]["retorno_real_desde_t"]
+                f["r_simple"] + f["gamma"] * filas[paso + 1]["retorno_real_desde_t"]
             )
         assert filas[-1]["retorno_real_desde_t"] == pytest.approx(filas[-1]["r_simple"])
         if tipo == "bc":
-            assert all(math.isnan(f["v"]) and math.isnan(f["q"]) for f in filas)
+            for f in filas:
+                assert math.isnan(f["v"]) and math.isnan(f["q"])
         elif tipo == "iql":
-            assert all(np.isfinite(f["v"]) and np.isfinite(f["q"]) for f in filas)
+            for f in filas:
+                assert np.isfinite(f["v"]) and np.isfinite(f["q"])
             assert fila_metricas["valor_inicial_v"] == filas[0]["v"]
         else:
-            assert all(math.isnan(f["v"]) and np.isfinite(f["q"]) for f in filas)
+            for f in filas:
+                assert math.isnan(f["v"]) and np.isfinite(f["q"])
 
 
 def test_resumir():
@@ -131,7 +164,9 @@ def test_resumir():
         "infractores_distintos": 1.0, "recompensa_economica_total": 0.0,
     })
     filas.append({**filas[-1], "semilla_pueblo": 8, "aciertos_pct": 9.0})
-    por_nombre = {r["politica"]: r for r in resumir(filas)}
+    por_nombre = {}
+    for fila in resumir(filas):
+        por_nombre[fila["politica"]] = fila
     x = por_nombre["x"]
     assert (x["n_semillas"], x["n_pueblos"]) == (2, 2)
     assert x["aciertos_pct_media"] == pytest.approx(17.0)
@@ -147,7 +182,10 @@ def test_fraccion_de_visitas_memoria_sin_antecedente(mundo):
     nombres = ("antecedente_positivo", "inspeccion_sin_hallazgo_reciente")
     features = np.array([[0, 0.9], [1, 0.9], [0, 0.4], [0, 0.0]], np.float32)
     obs = Observacion(features, np.ones(4, bool), 1)
-    assert [es_visita_de_memoria_sin_antecedente(obs, i, nombres) for i in range(4)] == [True, False, False, False]
+    es_trampa = []
+    for casa in range(4):
+        es_trampa.append(es_visita_de_memoria_sin_antecedente(obs, casa, nombres))
+    assert es_trampa == [True, False, False, False]
 
     _, manifiesto = mundo
     crear, semillas = pueblos_de_test(manifiesto)
@@ -205,7 +243,10 @@ def test_metricas_economicas_y_tramos_a_mano():
             self.paso += 1
             return obs, r_simple, 1.0, self.paso == len(visitas), info
 
-    acciones = iter(casa for _, casa, _ in visitas)
+    casas_a_visitar = []
+    for _, casa, _ in visitas:
+        casas_a_visitar.append(casa)
+    acciones = iter(casas_a_visitar)
     metricas, _ = correr_episodio(PuebloFalso(), 0, lambda p, s: SimpleNamespace(elegir=lambda o: next(acciones)))
     assert metricas["hallazgos"] == 4  # uno repite el tramo inicial
     assert metricas["semanas_hasta_encontrar"] == pytest.approx((2 + 2 + 0) / 3)
@@ -263,12 +304,13 @@ def test_metricas_con_diagnosticos_ausentes():
 
 
 def test_resumir_ic95_de_student_y_demoras_indefinidas():
-    filas = [
-        dict(politica="bc", semilla_modelo=semilla, semilla_pueblo=pueblo,
-             aciertos_pct=2 * semilla, semanas_hasta_encontrar=demora)
-        for semilla, demoras in enumerate(((1, 3), (np.nan, 4), (5, 7)))
-        for pueblo, demora in enumerate(demoras)
-    ]
+    filas = []
+    for semilla, demoras in enumerate(((1, 3), (np.nan, 4), (5, 7))):
+        for pueblo, demora in enumerate(demoras):
+            filas.append(dict(
+                politica="bc", semilla_modelo=semilla, semilla_pueblo=pueblo,
+                aciertos_pct=2 * semilla, semanas_hasta_encontrar=demora,
+            ))
     filas.append(dict(politica="ref", semilla_pueblo=0, aciertos_pct=10, semanas_hasta_encontrar=5))
     modelo, referencia = resumir(filas)
     margen = 4.3026527297 * 2 / math.sqrt(3)  # t(0,975; 2) × s / √n
@@ -292,7 +334,156 @@ def test_politicas_sin_revisita_se_suman_sin_cambiar_los_nombres_actuales(mundo)
     indice = nombres.index("inspeccion_sin_hallazgo_reciente")
     con_regla = politicas_de_modelo("iql", "iql", metodo, norm, 0, modos, indice_memoria=indice)
     assert list(con_regla)[: len(base)] == list(base)
-    assert set(con_regla) - set(base) == {f"{n}_sin_revisita" for n in base}
+    nuevas = set()
+    for nombre in base:
+        nuevas.add(f"{nombre}_sin_revisita")
+    assert set(con_regla) - set(base) == nuevas
     crear, semillas = pueblos_de_test(manifiesto)
     metricas, _ = evaluar_politicas(crear, semillas[:1], con_regla, {"semilla_modelo": 0})
-    assert {f["politica"] for f in metricas} == set(con_regla)
+    assert set(_columna(metricas, "politica")) == set(con_regla)
+
+
+def _metricas():
+    # 3 pueblos × 2 semillas de modelo para "a"; las referencias tienen una sola fila por pueblo.
+    filas = []
+    for pueblo, (m0, m1, b) in {10: (10.0, 14.0, 8.0), 11: (20.0, 22.0, 15.0), 12: (6.0, 10.0, 9.0)}.items():
+        filas += [
+            {"politica": "a", "semilla_modelo": 0, "semilla_pueblo": pueblo, "aciertos_pct": m0},
+            {"politica": "a", "semilla_modelo": 1, "semilla_pueblo": pueblo, "aciertos_pct": m1},
+            {"politica": "b", "semilla_pueblo": pueblo, "aciertos_pct": b},
+        ]
+    return filas
+
+
+@pytest.mark.parametrize("como", [list, pd.DataFrame])
+def test_diferencia_pareada_contra_cuenta_a_mano(como):
+    # Medias de a por pueblo: 12, 21, 8; b: 8, 15, 9 ⇒ d = 4, 6, −1.
+    resultado = diferencia_pareada(como(_metricas()), "a", "b", "aciertos_pct")
+    d = np.array([4.0, 6.0, -1.0])
+    assert resultado["n_pueblos"] == 3
+    assert resultado["media"] == pytest.approx(3.0)
+    assert resultado["desvio"] == pytest.approx(np.sqrt(((d - 3) ** 2).sum() / 2))
+    assert resultado["ic95"] == pytest.approx(4.302652729911275 * resultado["desvio"] / np.sqrt(3))
+    assert resultado["ic95"] == pytest.approx(t.ppf(0.975, 2) * resultado["desvio"] / np.sqrt(3))
+
+
+def test_diferencia_pareada_solo_usa_pueblos_comunes():
+    filas = []
+    for fila in _metricas():
+        if not (fila["politica"] == "b" and fila["semilla_pueblo"] == 12):
+            filas.append(fila)
+    resultado = diferencia_pareada(filas, "a", "b", "aciertos_pct")
+    assert resultado["n_pueblos"] == 2
+    assert resultado["media"] == pytest.approx(5.0)
+
+
+def test_diferencia_pareada_sin_pueblos_comunes_falla_claro():
+    filas = [
+        {"politica": "a", "semilla_pueblo": 1, "aciertos_pct": 1.0},
+        {"politica": "b", "semilla_pueblo": 2, "aciertos_pct": 2.0},
+    ]
+    with pytest.raises(ValueError, match="No hay pueblos comunes"):
+        diferencia_pareada(filas, "a", "b", "aciertos_pct")
+
+
+def test_media_por_pueblo_ignora_nan():
+    filas = [
+        {"politica": "a", "semilla_modelo": 0, "semilla_pueblo": 1, "x": 2.0},
+        {"politica": "a", "semilla_modelo": 1, "semilla_pueblo": 1, "x": float("nan")},
+    ]
+    assert media_por_pueblo(filas, "a", "x") == {1: 2.0}
+
+
+@pytest.fixture
+def historial_test(tmp_path, escribir_historial):
+    return escribir_historial(tmp_path, test=(99, 100))
+
+
+def test_envoltorio_respeta_elecciones_y_registra_features_crudas(historial_test):
+    crear, semillas = pueblos_de_test(historial_test)
+    semilla = semillas[0]
+    fabrica = referencias(historial_test)["criterio"]
+    pueblo = crear()
+    obs = pueblo.reset(semilla)
+    original = fabrica(pueblo, semilla)
+    envuelta = PoliticaConRegistro(fabrica(pueblo, semilla), pueblo.nombres_features)
+
+    terminado = False
+    while not terminado:
+        casa = envuelta.elegir(obs)
+        assert casa == original.elegir(obs)
+        fila = envuelta.visitas[-1]
+        assert fila["casa"] == casa
+        for i, nombre in enumerate(pueblo.nombres_features):
+            assert fila[nombre] == obs.features[casa, i]
+            assert fila[f"poblacion_{nombre}"] == pytest.approx(
+                obs.features[obs.disponibles, i].mean(dtype=np.float64)
+            )
+        obs, _, _, terminado, _ = pueblo.step(casa)
+
+
+def test_evaluar_registra_una_fila_por_visita_y_reinicia_revisitas(historial_test):
+    class PrimeraDisponible:
+        def elegir(self, obs):
+            return int(np.flatnonzero(obs.disponibles)[0])
+
+    def fabrica(pueblo, semilla):
+        return PrimeraDisponible()
+
+    crear, semillas = pueblos_de_test(historial_test)
+    filas = evaluar_comportamiento(crear, semillas, {"primera": fabrica}, semilla_modelo=3)
+    config = crear().configuracion
+    assert len(filas) == len(semillas) * config.visitas_por_episodio
+    for semilla in semillas:
+        episodio = _donde(filas, "semilla_pueblo", semilla)
+        _, pasos = correr_episodio(crear(), semilla, fabrica)
+        assert len(episodio) == len(pasos)
+        hallazgos, previas, revisitas = [], [], []
+        for paso in range(len(pasos)):
+            hallazgos.append(pasos[paso]["r_simple"] > 0)
+            previas.append(paso // config.visitas_por_semana)
+            revisitas.append(paso >= config.visitas_por_semana)
+        assert _columna(episodio, "casa") == _columna(pasos, "accion")
+        assert _columna(episodio, "hallazgo") == hallazgos
+        assert _columna(episodio, "paso") == list(range(len(pasos)))
+        for fila in episodio:
+            assert fila["politica"] == "primera" and fila["semilla_modelo"] == 3
+        assert _columna(episodio, "visitas_previas") == previas
+        assert _columna(episodio, "revisita") == revisitas
+
+
+def test_derivadas_usan_casas_disponibles_y_mediciones_definidas():
+    nombres = (
+        "consumo_facturado_kwh", "consumo_facturado_promedio_transformador_kwh", "denuncia_semana",
+        "antecedente_positivo", "inspeccion_sin_hallazgo_reciente", "balance_transformador_kwh",
+        "balance_disponible", "cambio_consumo_propio",
+    )
+    obs = Observacion(
+        np.array([[20, 10, 1, 0, 0.6, 0, 0, 1], [0, 0, 0, 0, 0.5, 5, 1, 3],
+                  [30, 10, 0, 1, 1, 7, 1, 5], [10, 10, 1, 1, 1, 9, 1, 7]], dtype=np.float32),
+        np.array([True, True, True, False]), 1,
+    )
+
+    class PrimeraCasa:
+        def elegir(self, obs):
+            return 0
+
+    politica = PoliticaConRegistro(PrimeraCasa(), nombres)
+    politica.elegir(obs)
+    fila = politica.visitas[0]
+    assert fila["factura_relativa_zona"] == 2
+    assert fila["poblacion_factura_relativa_zona"] == 2.5
+    assert fila["denuncia"] is True
+    assert fila["antecedente"] is False
+    assert fila["memoria_sin_antecedente"] is True
+    assert fila["poblacion_memoria_sin_antecedente"] == pytest.approx(1 / 3)
+    assert np.isnan(fila["balance"])
+    assert fila["poblacion_balance"] == 6
+    assert fila["cambio_consumo_propio"] == 1
+    assert fila["poblacion_cambio_consumo_propio"] == 3
+
+
+def test_sin_estimador_agrega_none_a_cada_fabrica():
+    fabrica = object()
+
+    assert sin_estimador({"azar": fabrica}) == {"azar": (fabrica, None)}

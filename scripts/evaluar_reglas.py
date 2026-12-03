@@ -1,13 +1,16 @@
-"""Evalúa las reglas de puntaje y las referencias en los pueblos de test del historial.
+"""Evalúa las referencias y las reglas de puntaje en los pueblos de test del historial.
 
-Uso: python scripts/evaluar_reglas.py --historial data/processed/historial/e005
+Uso:
+    python scripts/evaluar_reglas.py --historial data/processed/historial/e005
+    python scripts/evaluar_reglas.py --historial data/processed/historial/e005 --solo-referencias
 
-Guarda la corrida en `runs/<fecha>_reglas_<variante>/` y copia el resumen a
-`outputs/results/reglas_<variante>.csv`.
+Por defecto evalúa azar, criterio, oráculo y las reglas de puntaje, y deja la corrida en
+`runs/<fecha>_reglas_<variante>/` con el resumen copiado a `outputs/results/reglas_<variante>.csv`.
+Con --solo-referencias evalúa solo azar, criterio y oráculo, con todas las métricas, y deja
+`runs/<fecha>_referencias_<variante>/` y `outputs/results/referencias_<variante>.csv`.
 """
 
 import argparse
-import csv
 import shutil
 import sys
 from dataclasses import asdict, replace
@@ -19,11 +22,12 @@ RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ / "src"))
 
 from robo_energia.evaluacion import (  # noqa: E402
-    SEMILLA_AZAR, FabricaPolitica, evaluar_politicas, pueblos_de_test, referencias, resumir,
+    SEMILLA_AZAR, FabricaPolitica, evaluar_politicas, pueblos_de_test, referencias, resumir, sin_estimador,
 )
-from robo_energia.historial import ConfigCriterio, CriterioActual  # noqa: E402
-from robo_energia.registro import cargar_config, crear_corrida, guardar_metricas  # noqa: E402
-from robo_energia.reglas import PERCENTIL_BALANCE, ConfigRegla, ReglaPuntaje, calcular_escala_balance  # noqa: E402
+from robo_energia.historial import (  # noqa: E402
+    PERCENTIL_BALANCE, ConfigCriterio, ConfigRegla, CriterioActual, ReglaPuntaje, calcular_escala_balance,
+)
+from robo_energia.registro import cargar_config, crear_corrida, guardar_csv, guardar_metricas  # noqa: E402
 
 
 def fabrica_politica(config: ConfigCriterio, semilla_politica: int) -> FabricaPolitica:
@@ -33,53 +37,82 @@ def fabrica_politica(config: ConfigCriterio, semilla_politica: int) -> FabricaPo
     )
 
 
-def main(argv: list[str] | None = None) -> Path:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--historial", type=Path, required=True, help="carpeta de la variante del historial")
-    args = parser.parse_args(argv)
-
-    historial = RAIZ / args.historial
-    manifiesto = cargar_config(historial / "manifiesto.yaml")
-    crear, semillas_pueblo = pueblos_de_test(manifiesto)
-    semilla_criterio = int(manifiesto["semilla_criterio"])
-    semillas_politica = list(range(semilla_criterio, semilla_criterio + 3))
-
-    escala_balance = calcular_escala_balance(historial, manifiesto)
+def armar_reglas(manifiesto: dict, escala_balance: float) -> dict:
+    """El criterio sin exploración y las tres reglas, con los pesos fijados antes de correr."""
     criterio_e0 = replace(ConfigCriterio(**manifiesto["criterio"]), epsilon=0.0)
     reincidentes = ConfigRegla(**{**asdict(criterio_e0), "peso_antecedente": 2.0})
     factura = replace(reincidentes, peso_factura=2.0)
     balance = replace(factura, peso_balance=1.0, escala_balance_kwh=escala_balance)
-    reglas = {
+    return {
         "criterio_e0": criterio_e0, "regla_reincidentes": reincidentes,
         "regla_factura": factura, "regla_balance": balance,
     }
-    refs = {nombre: (fabrica, None) for nombre, fabrica in referencias(manifiesto).items()}
+
+
+def guardar_resumen(corrida: Path, metricas: list[dict], nombre_copia: str) -> None:
+    """Guarda metricas.csv y resumen.csv en la corrida, copia el resumen a outputs/results y avisa."""
+    guardar_metricas(corrida, metricas)
+    resumen = resumir(metricas)
+    ruta_resumen = corrida / "resumen.csv"
+    guardar_csv(ruta_resumen, resumen)
+    destino = RAIZ / "outputs" / "results" / f"{nombre_copia}.csv"
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(ruta_resumen, destino)
+    print(f"Corrida: {corrida.relative_to(RAIZ)}  resumen: {destino.relative_to(RAIZ)}")
+
+
+def evaluar_solo_referencias(historial: Path, ruta: Path, manifiesto: dict) -> Path:
+    crear, semillas_pueblo = pueblos_de_test(manifiesto)
+    politicas = sin_estimador(referencias(manifiesto))
+    config = {"historial": str(ruta), "manifiesto": manifiesto, "politicas": list(politicas)}
+    corrida = crear_corrida(f"referencias_{historial.name}", config, semilla=SEMILLA_AZAR, raiz=RAIZ / "runs")
+
+    metricas, _ = evaluar_politicas(crear, semillas_pueblo, politicas)
+    guardar_resumen(corrida, metricas, f"referencias_{historial.name}")
+    return corrida
+
+
+def evaluar_con_reglas(historial: Path, ruta: Path, manifiesto: dict) -> Path:
+    crear, semillas_pueblo = pueblos_de_test(manifiesto)
+    semilla_criterio = int(manifiesto["semilla_criterio"])
+    semillas_politica = list(range(semilla_criterio, semilla_criterio + 3))
+
+    reglas = armar_reglas(manifiesto, calcular_escala_balance(historial, manifiesto))
+    refs = sin_estimador(referencias(manifiesto))
+    reglas_registradas = {}
+    for nombre, regla in reglas.items():
+        reglas_registradas[nombre] = asdict(regla)
     config = {
-        "historial": str(args.historial), "manifiesto": manifiesto,
+        "historial": str(ruta), "manifiesto": manifiesto,
         "referencias": list(refs), "semilla_azar": SEMILLA_AZAR,
         "semillas_politica": semillas_politica, "percentil_balance": PERCENTIL_BALANCE,
-        "reglas": {nombre: asdict(regla) for nombre, regla in reglas.items()},
+        "reglas": reglas_registradas,
     }
     corrida = crear_corrida(f"reglas_{historial.name}", config, semilla=semilla_criterio, raiz=RAIZ / "runs")
 
     metricas, _ = evaluar_politicas(crear, semillas_pueblo, refs)
     for semilla in semillas_politica:
-        politicas = {nombre: (fabrica_politica(regla, semilla), None) for nombre, regla in reglas.items()}
-        filas, _ = evaluar_politicas(crear, semillas_pueblo, politicas, {"semilla_modelo": semilla})
+        fabricas = {}
+        for nombre, regla in reglas.items():
+            fabricas[nombre] = fabrica_politica(regla, semilla)
+        filas, _ = evaluar_politicas(crear, semillas_pueblo, sin_estimador(fabricas), {"semilla_modelo": semilla})
         metricas.extend(filas)
 
-    guardar_metricas(corrida, metricas)
-    resumen = resumir(metricas)
-    ruta_resumen = corrida / "resumen.csv"
-    with ruta_resumen.open("w", newline="", encoding="utf-8") as archivo:
-        escritor = csv.DictWriter(archivo, fieldnames=list(resumen[0]))
-        escritor.writeheader()
-        escritor.writerows(resumen)
-    destino = RAIZ / "outputs" / "results" / f"reglas_{historial.name}.csv"
-    destino.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy(ruta_resumen, destino)
-    print(f"Corrida: {corrida.relative_to(RAIZ)}  resumen: {destino.relative_to(RAIZ)}")
+    guardar_resumen(corrida, metricas, f"reglas_{historial.name}")
     return corrida
+
+
+def main(argv: list[str] | None = None) -> Path:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--historial", type=Path, required=True, help="carpeta de la variante del historial")
+    parser.add_argument("--solo-referencias", action="store_true", help="solo azar, criterio y oráculo")
+    args = parser.parse_args(argv)
+
+    historial = RAIZ / args.historial
+    manifiesto = cargar_config(historial / "manifiesto.yaml")
+    if args.solo_referencias:
+        return evaluar_solo_referencias(historial, args.historial, manifiesto)
+    return evaluar_con_reglas(historial, args.historial, manifiesto)
 
 
 if __name__ == "__main__":

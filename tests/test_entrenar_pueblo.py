@@ -17,6 +17,16 @@ def _leer(ruta):
         return list(csv.DictReader(archivo))
 
 
+def _sin_segundos(filas):
+    """Las filas de métricas sin la columna de tiempo, que cambia en cada corrida."""
+    sin_tiempo = []
+    for fila in filas:
+        copia = dict(fila)
+        del copia["segundos"]
+        sin_tiempo.append(copia)
+    return sin_tiempo
+
+
 def test_script_entrena_evalua_y_reevalua(tmp_path, escribir_historial):
     escribir_historial(tmp_path / "hist", entrenamiento=(5, 6), test=(99,))
     config = yaml.safe_load((RAIZ / "configs" / "pueblo_e005.yaml").read_text(encoding="utf-8"))
@@ -40,16 +50,18 @@ def test_script_entrena_evalua_y_reevalua(tmp_path, escribir_historial):
         "azar", "criterio", "oraculo", "bc_greedy", "bc_muestreada", "iql_greedy", "iql_muestreada",
         "iql_argmax_q", "dqn_greedy",
     }
-    assert {f["politica"] for f in metricas} == politicas
-    for politica in politicas:
-        assert sum(f["politica"] == politica for f in metricas) == 1
-    por_politica = {f["politica"]: float(f["aciertos_pct"]) for f in metricas}
+    por_politica = {}
+    for fila in metricas:
+        assert fila["politica"] not in por_politica
+        por_politica[fila["politica"]] = float(fila["aciertos_pct"])
+    assert set(por_politica) == politicas
     assert por_politica["oraculo"] >= por_politica["azar"]
-    assert all("seg_por_paso" in f for f in _leer(corrida / "entrenamiento.csv"))
+    for fila in _leer(corrida / "entrenamiento.csv"):
+        assert "seg_por_paso" in fila
 
-    antes = [{k: v for k, v in f.items() if k != "segundos"} for f in metricas]
+    antes = _sin_segundos(metricas)
     modulo.main(["--reevaluar", str(corrida), "--sin-copia"])
-    despues = [{k: v for k, v in f.items() if k != "segundos"} for f in _leer(corrida / "metricas.csv")]
+    despues = _sin_segundos(_leer(corrida / "metricas.csv"))
     assert antes == despues
 
 

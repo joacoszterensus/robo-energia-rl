@@ -5,6 +5,7 @@ from torch import Tensor, nn
 
 
 def _mlp(n_entradas: int, dim_oculta: int, n_salidas: int) -> nn.Sequential:
+    """Perceptrón de una capa oculta."""
     return nn.Sequential(
         nn.Linear(n_entradas, dim_oculta),
         nn.ReLU(),
@@ -13,6 +14,8 @@ def _mlp(n_entradas: int, dim_oculta: int, n_salidas: int) -> nn.Sequential:
 
 
 class _ResumenPueblo(nn.Module):
+    """Resume el pueblo: φ por casa, pooling (media y máximo) y ρ, más las visitas restantes."""
+
     def __init__(self, n_features: int, dim_oculta: int) -> None:
         super().__init__()
         self.n_features = n_features
@@ -37,6 +40,8 @@ class _ResumenPueblo(nn.Module):
 
 
 class _PuntajesPorCasa(nn.Module):
+    """Puntaje por casa a partir de la casa y del resumen del pueblo."""
+
     def __init__(self, n_features: int, dim_oculta: int = 64) -> None:
         super().__init__()
         self.resumen = _ResumenPueblo(n_features, dim_oculta)

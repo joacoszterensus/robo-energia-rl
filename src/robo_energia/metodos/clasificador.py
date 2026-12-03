@@ -1,4 +1,4 @@
-"""Clasificación supervisada de visitas y políticas top-k para el pueblo (#9)."""
+"""Clasificación supervisada de visitas y políticas top-k para el pueblo."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -11,8 +11,8 @@ from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostin
 from sklearn.linear_model import LogisticRegression
 
 from ..historial import cargar_pueblo
-from ..interfaces import Observacion
-from ..normalizacion import Normalizador
+from ..pueblo import Observacion
+from ..datos import Normalizador
 from ..registro import cargar_config
 from .comun import PoliticaSinRevisita
 
@@ -22,6 +22,8 @@ VARIANTES = ("prob", "valor")
 
 @dataclass(frozen=True)
 class DatasetSupervisado:
+    """Una fila por visita: features previas, si hubo hallazgo y el cobro en kWh."""
+
     features: NDArray[np.float32]
     hallazgo: NDArray[np.bool_]
     cobro_kwh: NDArray[np.float64]
@@ -110,6 +112,7 @@ class PoliticaTopK:
         return self.clasificador.predict_proba(features)[:, 1]
 
     def elegir(self, obs: Observacion) -> int:
+        """Elige la casa disponible de mayor puntaje (probabilidad, o probabilidad por kWh esperados)."""
         if self.indice_memoria is not None:
             return PoliticaSinRevisita(replace(self, indice_memoria=None), self.indice_memoria).elegir(obs)
         disponibles = np.flatnonzero(obs.disponibles)
