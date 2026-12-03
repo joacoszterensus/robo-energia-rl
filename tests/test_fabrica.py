@@ -4,7 +4,7 @@ import torch
 
 from robo_energia.historial import DatasetHistorial
 from robo_energia.metodos.comun import a_tensores, entrenar
-from robo_energia.metodos.fabrica import (
+from robo_energia.metodos import (
     cargar_modelo, crear_metodo, guardar_modelo, resolver_dispositivo,
 )
 from robo_energia.datos import DatasetNormalizado, Normalizador, TIPOS_PUEBLO
@@ -55,8 +55,8 @@ def test_guardar_cargar_da_la_misma_politica(tipo, tmp_path, escribir_historial)
             assert [pa.elegir(obs) for _ in range(5)] == [pb.elegir(obs) for _ in range(5)]
 
 
-def test_clasificador_pendiente():
-    with pytest.raises(NotImplementedError):
+def test_tipo_desconocido_es_error():
+    with pytest.raises(ValueError):
         crear_metodo("clasificador", {}, 9)
     with pytest.raises(ValueError):
         crear_metodo("raro", {}, 9)

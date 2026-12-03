@@ -21,7 +21,7 @@ from robo_energia.comportamiento import evaluar_comportamiento, neto_semanal  # 
 from robo_energia.evaluacion import (  # noqa: E402
     SEMILLA_AZAR, SEMILLA_MUESTREO, politicas_de_modelo, pueblos_de_test, referencias,
 )
-from robo_energia.metodos.fabrica import cargar_modelo  # noqa: E402
+from robo_energia.metodos import cargar_modelo  # noqa: E402
 from robo_energia.datos import Normalizador  # noqa: E402
 from robo_energia.registro import cargar_config, crear_corrida  # noqa: E402
 

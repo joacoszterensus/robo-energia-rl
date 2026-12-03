@@ -1,11 +1,11 @@
-"""DQN offline sin correcciones (#13).
+"""DQN offline sin correcciones.
 
 Objetivo r + γ_t (1 − done) max_{a' disponible} Q_obj(s', a'). El máximo
 recorre casas que el historial casi nunca eligió, así que se espera que
 sobreestime el valor: es lo que mide E2 contra IQL.
 """
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 import torch
 from torch import Tensor, nn
@@ -17,6 +17,8 @@ from .comun import PoliticaGreedy, actualizar_suave
 
 @dataclass(frozen=True)
 class ConfigDQN:
+    """Hiperparámetros de DQN."""
+
     lr: float = 3e-4
     tasa_objetivo: float = 0.005
     dim_oculta: int = 64
@@ -24,6 +26,8 @@ class ConfigDQN:
 
 
 class DQNOffline:
+    """DQN con red objetivo; con `doble` elige la acción siguiente con la red en línea."""
+
     def __init__(self, n_features: int, config: ConfigDQN = ConfigDQN(), dispositivo: str = "cpu") -> None:
         self.config = config
         self.dispositivo = dispositivo
@@ -33,10 +37,8 @@ class DQNOffline:
         self.q_obj.requires_grad_(False)
         self.opt = torch.optim.Adam(self.q.parameters(), lr=config.lr)
 
-    def hiperparametros(self) -> dict:
-        return {"metodo": "dqn", **asdict(self.config)}
-
     def actualizar(self, lote: Lote) -> dict[str, float]:
+        """Un paso de entrenamiento con el lote; devuelve la pérdida y el Q medio."""
         with torch.no_grad():
             if self.config.doble:
                 elegida = self.q(lote.sig_casas, lote.sig_visitas).masked_fill(
@@ -59,12 +61,14 @@ class DQNOffline:
         return {"perdida_q": perdida.item(), "q_medio": q.mean().item()}
 
     def politica(self) -> PoliticaGreedy:
+        """Política determinista: argmax de Q sobre las casas disponibles."""
         return PoliticaGreedy(self.q, self.dispositivo)
 
     @torch.no_grad()
     def estimar_valor(self, casas: Tensor, visitas: Tensor, accion: Tensor) -> dict[str, Tensor]:
-        """Q(s, a) con la red en línea (E2)."""
+        """Q(s, a) con la red en línea."""
         return {"q": self.q.puntaje_de(casas, visitas, accion)}
 
     def modulos(self) -> dict[str, nn.Module]:
+        """Las redes que se guardan en el checkpoint."""
         return {"q": self.q}

@@ -1,4 +1,4 @@
-"""Clasificación supervisada de visitas y políticas top-k para el pueblo (#9)."""
+"""Clasificación supervisada de visitas y políticas top-k para el pueblo."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace

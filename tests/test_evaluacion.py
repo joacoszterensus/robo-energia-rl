@@ -12,7 +12,7 @@ from robo_energia.evaluacion import (
 from robo_energia.historial import DatasetHistorial, cargar_pueblo
 from robo_energia.juguete import PuebloJuguete
 from robo_energia.metodos.comun import entrenar
-from robo_energia.metodos.fabrica import crear_metodo
+from robo_energia.metodos import crear_metodo
 from robo_energia.datos import DatasetNormalizado, Normalizador, TIPOS_PUEBLO
 from robo_energia.pueblo import Observacion
 from robo_energia.pueblo import PoliticaAzar, Pueblo

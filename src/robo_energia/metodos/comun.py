@@ -1,21 +1,14 @@
-"""Piezas compartidas por los métodos offline: políticas de red, evaluación y entrenamiento."""
+"""Piezas compartidas por los métodos offline: políticas de red, entrenamiento y evaluación."""
 
 from collections.abc import Callable, Iterable
-from typing import Any, Protocol
+from typing import Any
 
 import numpy as np
 import torch
 from torch import Tensor, nn
 
-from ..datos import Lote
 from ..pueblo import Observacion, Politica
 from ..redes import RedPolitica
-
-
-class MetodoOffline(Protocol):
-    def actualizar(self, lote: Lote) -> dict[str, float]: ...
-
-    def politica(self) -> Politica: ...
 
 
 def a_tensores(obs: Observacion, dispositivo: torch.device | str = "cpu") -> tuple[Tensor, Tensor, Tensor]:
@@ -93,11 +86,6 @@ def actualizar_suave(objetivo: nn.Module, red: nn.Module, tasa: float) -> None:
             p_obj.lerp_(p, tasa)
 
 
-def q_de_accion(q: Tensor, accion: Tensor) -> Tensor:
-    """q [B, N], accion [B] → Q(s, a) [B]."""
-    return q.gather(1, accion.unsqueeze(1)).squeeze(1)
-
-
 def evaluar(
     crear_ambiente: Callable[[], Any],
     crear_politica: Callable[[Any], Politica],
@@ -125,7 +113,7 @@ def evaluar(
 
 
 def entrenar(
-    metodo: MetodoOffline,
+    metodo,
     dataset,
     pasos: int,
     tam_lote: int,
@@ -135,7 +123,7 @@ def entrenar(
     al_registrar: Callable[[int, dict[str, Any]], None] | None = None,
     dispositivo: torch.device | str = "cpu",
 ) -> list[dict[str, Any]]:
-    """Loop de entrenamiento genérico. Cada `cada` pasos guarda el promedio de las métricas."""
+    """Entrena `metodo` con lotes del dataset; cada `cada` pasos guarda el promedio de las métricas."""
     historia: list[dict[str, Any]] = []
     acumulado: dict[str, list[float]] = {}
     for paso in range(1, pasos + 1):
@@ -143,7 +131,9 @@ def entrenar(
         for clave, valor in metricas.items():
             acumulado.setdefault(clave, []).append(valor)
         if cada and (paso % cada == 0 or paso == pasos):
-            fila = {"paso": paso, **{k: float(np.mean(v)) for k, v in acumulado.items()}}
+            fila = {"paso": paso}
+            for clave, valores in acumulado.items():
+                fila[clave] = float(np.mean(valores))
             if al_registrar is not None:
                 al_registrar(paso, fila)
             historia.append(fila)

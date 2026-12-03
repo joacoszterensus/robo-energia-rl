@@ -1,4 +1,4 @@
-"""Pueblo de juguete de 50 casas para validar los métodos offline (#10).
+"""Pueblo de juguete de 50 casas para validar los métodos offline.
 
 La mejor política con la información observable es conocida: visitar casas con
 `senal` encendida que todavía no fueron encontradas. El criterio de
