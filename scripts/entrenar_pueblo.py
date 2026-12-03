@@ -5,6 +5,7 @@ Uso:
     python scripts/entrenar_pueblo.py --pasos 1000 --semillas 0 --sin-copia      # prueba corta
     python scripts/entrenar_pueblo.py --dispositivo cuda --trabajos 3 --hilos 2  # GCP, una semilla por proceso
     python scripts/entrenar_pueblo.py --reevaluar runs/<corrida> --sin-copia     # evalúa sin entrenar
+    python scripts/entrenar_pueblo.py --reevaluar runs/<corrida> --sin-revisita  # suma las variantes *_sin_revisita
 
 Por cada (método, semilla) entrena sobre el historial de entrenamiento con las features normalizadas
 (estadísticas solo de ese split), guarda el checkpoint en `modelos/` y después evalúa SIEMPRE desde el
@@ -57,6 +58,10 @@ def construir_parser() -> argparse.ArgumentParser:
     parser.add_argument("--semillas", type=int, nargs="+", help="pisa semillas")
     parser.add_argument("--metodos", nargs="+", help="nombres de la config a entrenar")
     parser.add_argument("--pueblos-test", type=int, help="solo los primeros K pueblos de test (pruebas)")
+    parser.add_argument(
+        "--sin-revisita", action="store_true",
+        help="además evalúa cada política con la regla de no revisitar (pisa evaluacion.sin_revisita)",
+    )
     parser.add_argument("--reevaluar", help="carpeta de una corrida: evalúa sus modelos/*.pt sin entrenar")
     parser.add_argument("--raiz-runs", default=str(RAIZ / "runs"))
     parser.add_argument("--sin-copia", action="store_true", help="no copiar a outputs/results")
@@ -111,19 +116,29 @@ def _escribir_csv(ruta: Path, filas: list[dict]) -> None:
         escritor.writerows(filas)
 
 
-def evaluar_corrida(corrida: Path, config: dict, manifiesto: dict, pueblos_test: int | None) -> list[dict]:
+def evaluar_corrida(
+    corrida: Path, config: dict, manifiesto: dict, pueblos_test: int | None, sin_revisita: bool = False,
+) -> list[dict]:
     """Evalúa las referencias (una vez) y cada `modelos/*.pt` en los pueblos de test del manifiesto."""
     crear, semillas = pueblos_de_test(manifiesto)
     pueblos_test = pueblos_test or config.get("evaluacion", {}).get("pueblos_test")
     if pueblos_test:
         semillas = semillas[:pueblos_test]
     modos = config.get("evaluacion", {}).get("modos", ["greedy", "muestreada"])
+    sin_revisita = sin_revisita or config.get("evaluacion", {}).get("sin_revisita", False)
 
     metricas, _ = evaluar_politicas(crear, semillas, {n: (f, None) for n, f in referencias(manifiesto).items()})
     valores: list[dict] = []
     for ruta in sorted((corrida / "modelos").glob("*.pt")):
         metodo, normalizador, meta = cargar_modelo(ruta, "cpu")
-        politicas = politicas_de_modelo(meta["nombre"], meta["tipo"], metodo, normalizador, meta["semilla"], modos)
+        indice_memoria = None
+        if sin_revisita:
+            if "inspeccion_sin_hallazgo_reciente" not in meta["nombres_features"]:
+                raise ValueError("El historial no tiene la memoria de inspección; --sin-revisita no aplica.")
+            indice_memoria = list(meta["nombres_features"]).index("inspeccion_sin_hallazgo_reciente")
+        politicas = politicas_de_modelo(
+            meta["nombre"], meta["tipo"], metodo, normalizador, meta["semilla"], modos, indice_memoria
+        )
         m, v = evaluar_politicas(
             crear, semillas, politicas, {"semilla_modelo": meta["semilla"], "metodo": meta["nombre"]}
         )
@@ -154,7 +169,7 @@ def main(argv: list[str] | None = None) -> Path:
     if args.reevaluar:
         corrida = Path(args.reevaluar)
         manifiesto = yaml.safe_load((_ruta_historial(config) / "manifiesto.yaml").read_text(encoding="utf-8"))
-        evaluar_corrida(corrida, config, manifiesto, args.pueblos_test)
+        evaluar_corrida(corrida, config, manifiesto, args.pueblos_test, args.sin_revisita)
         return corrida
 
     ent = config["entrenamiento"]
@@ -210,7 +225,7 @@ def main(argv: list[str] | None = None) -> Path:
             resultados = list(pool.map(entrenar_uno, tareas))
     _escribir_csv(corrida / "entrenamiento.csv", [fila for r in resultados for fila in r["curvas"]])
 
-    evaluar_corrida(corrida, config, manifiesto, args.pueblos_test)
+    evaluar_corrida(corrida, config, manifiesto, args.pueblos_test, args.sin_revisita)
     if not args.sin_copia:
         destino = RAIZ / "outputs" / "results" / f"{nombre_corrida}.csv"
         destino.parent.mkdir(parents=True, exist_ok=True)

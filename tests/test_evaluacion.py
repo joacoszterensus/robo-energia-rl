@@ -211,6 +211,7 @@ def test_metricas_economicas_y_tramos_a_mano():
     assert metricas["semanas_hasta_encontrar"] == pytest.approx((2 + 2 + 0) / 3)
     assert metricas["semanas_hasta_encontrar_nuevos"] == 1  # la casa 0 vuelve a robar en la semana 6
     assert metricas["pct_tramos_encontrados"] == 75  # la casa 2 queda sin encontrar
+    assert metricas["semanas_hasta_encontrar_censurada"] == pytest.approx((2 + 2 + 0 + 104) / 4)
     assert metricas["cobro_kwh_total"] == 14
     assert metricas["perdida_kwh_total"] == 12
     assert metricas["energia_no_recuperada_kwh"] == -2
@@ -278,3 +279,20 @@ def test_resumir_ic95_de_student_y_demoras_indefinidas():
     assert math.isnan(modelo["semanas_hasta_encontrar_nuevos_media"])
     assert math.isnan(referencia["aciertos_pct_ic95"])
     assert math.isnan(referencia["semanas_hasta_encontrar_ic95"])
+
+
+def test_politicas_sin_revisita_se_suman_sin_cambiar_los_nombres_actuales(mundo):
+    carpeta, manifiesto = mundo
+    nombres = tuple(manifiesto["features"])
+    ds = DatasetHistorial(carpeta, "entrenamiento")
+    norm = Normalizador.ajustar(ds.matriz_features(), nombres, TIPOS_PUEBLO)
+    metodo = crear_metodo("iql", {}, len(nombres))
+    modos = ["greedy", "muestreada"]
+    base = politicas_de_modelo("iql", "iql", metodo, norm, 0, modos)
+    indice = nombres.index("inspeccion_sin_hallazgo_reciente")
+    con_regla = politicas_de_modelo("iql", "iql", metodo, norm, 0, modos, indice_memoria=indice)
+    assert list(con_regla)[: len(base)] == list(base)
+    assert set(con_regla) - set(base) == {f"{n}_sin_revisita" for n in base}
+    crear, semillas = pueblos_de_test(manifiesto)
+    metricas, _ = evaluar_politicas(crear, semillas[:1], con_regla, {"semilla_modelo": 0})
+    assert {f["politica"] for f in metricas} == set(con_regla)
