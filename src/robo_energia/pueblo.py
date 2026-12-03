@@ -131,7 +131,7 @@ NOMBRES_FEATURES = (
     "tasa_hallazgos_zona",
 )
 _NOMBRES_FEATURES_BALANCE = ("balance_transformador_kwh", "balance_disponible")
-_NOMBRE_FEATURE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
+NOMBRE_FEATURE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
 _NOMBRE_FEATURE_CAMBIO = "cambio_consumo_propio"
 
 _MESES_POR_ANIO = 12
@@ -286,7 +286,7 @@ class Pueblo:
         if self.configuracion.usar_balance:
             nombres += _NOMBRES_FEATURES_BALANCE
         if self.configuracion.usar_memoria_inspeccion:
-            nombres += (_NOMBRE_FEATURE_MEMORIA,)
+            nombres += (NOMBRE_FEATURE_MEMORIA,)
         if self.configuracion.usar_cambio_consumo:
             nombres += (_NOMBRE_FEATURE_CAMBIO,)
         return nombres
@@ -682,7 +682,7 @@ class PoliticaReglaFija:
     def __init__(self, nombres: tuple[str, ...] = NOMBRES_FEATURES) -> None:
         self._orden: NDArray[np.intp] | None = None
         self._memoria = (
-            nombres.index(_NOMBRE_FEATURE_MEMORIA) if _NOMBRE_FEATURE_MEMORIA in nombres else None
+            nombres.index(NOMBRE_FEATURE_MEMORIA) if NOMBRE_FEATURE_MEMORIA in nombres else None
         )
         self._denuncia = NOMBRES_FEATURES.index("denuncia_semana")
         self._antecedente = NOMBRES_FEATURES.index("antecedente_positivo")

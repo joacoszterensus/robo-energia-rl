@@ -6,7 +6,7 @@ import pytest
 from conftest import CRITERIO_CHICO, PARAMETROS_CHICO
 from robo_energia.historial import CriterioActual, cargar_pueblo, guardar_pueblo
 from robo_energia.pueblo import Pueblo
-from robo_energia.reglas import ConfigRegla, ReglaPuntaje, calcular_escala_balance
+from robo_energia.historial import ConfigRegla, ReglaPuntaje, calcular_escala_balance
 
 
 def test_regla_sin_terminos_nuevos_reproduce_el_criterio():

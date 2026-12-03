@@ -21,9 +21,10 @@ sys.path.insert(0, str(RAIZ / "src"))
 from robo_energia.evaluacion import (  # noqa: E402
     SEMILLA_AZAR, FabricaPolitica, evaluar_politicas, pueblos_de_test, referencias, resumir,
 )
-from robo_energia.historial import ConfigCriterio, CriterioActual  # noqa: E402
+from robo_energia.historial import (  # noqa: E402
+    PERCENTIL_BALANCE, ConfigCriterio, ConfigRegla, CriterioActual, ReglaPuntaje, calcular_escala_balance,
+)
 from robo_energia.registro import cargar_config, crear_corrida, guardar_metricas  # noqa: E402
-from robo_energia.reglas import PERCENTIL_BALANCE, ConfigRegla, ReglaPuntaje, calcular_escala_balance  # noqa: E402
 
 
 def fabrica_politica(config: ConfigCriterio, semilla_politica: int) -> FabricaPolitica:

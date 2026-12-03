@@ -1,4 +1,4 @@
-"""Historial offline de inspecciones generado con el criterio actual de la empresa (#7).
+"""Historial offline de inspecciones generado con el criterio actual de la empresa.
 
 El criterio actual puntúa cada casa disponible con las señales que ve hoy un
 inspector (denuncia, antecedente positivo, tasa de hallazgos de la zona y, si
@@ -26,12 +26,12 @@ from numpy.typing import NDArray
 
 from .datos import Lote
 from .ecd_uy import cargar_consumos
-from .pueblo import Observacion, Transicion
+from .pueblo import (
+    NOMBRE_FEATURE_MEMORIA, NOMBRES_FEATURES, ConfiguracionPueblo, Observacion, Pueblo, Transicion,
+)
 from .registro import cargar_config
-from .pueblo import NOMBRES_FEATURES, ConfiguracionPueblo, Pueblo
 
 RUTA_ECD_UY = Path(__file__).resolve().parents[2] / "data" / "processed" / "ecd_uy"
-_NOMBRE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
 _ESCALA_TASA_ZONA = 0.05  # tasa de hallazgos de la zona que equivale a un punto de puntaje
 _VISITADA = NOMBRES_FEATURES.index("visitada_esta_semana")
 # Claves del .npz: nada de la verdad del pueblo (quién roba) se guarda.
@@ -87,7 +87,7 @@ class CriterioActual:
         self._denuncia = NOMBRES_FEATURES.index("denuncia_semana")
         self._antecedente = NOMBRES_FEATURES.index("antecedente_positivo")
         self._zona = NOMBRES_FEATURES.index("tasa_hallazgos_zona")
-        self._memoria = nombres.index(_NOMBRE_MEMORIA) if _NOMBRE_MEMORIA in nombres else None
+        self._memoria = nombres.index(NOMBRE_FEATURE_MEMORIA) if NOMBRE_FEATURE_MEMORIA in nombres else None
         self.ultima_prob = float("nan")
 
     def _puntaje(self, features: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -122,6 +122,7 @@ class CriterioActual:
         return probabilidades / probabilidades.sum()
 
     def elegir(self, obs: Observacion) -> int:
+        """Sortea una casa disponible y guarda su propensión en `ultima_prob`."""
         probabilidades = self.probabilidades(obs)
         if self._rng.random() < self.config.epsilon:
             casa = int(self._rng.choice(np.flatnonzero(obs.disponibles)))
@@ -132,17 +133,87 @@ class CriterioActual:
         return casa
 
 
+_FACTURA = "consumo_facturado_kwh"
+_PROMEDIO_FACTURA = "consumo_facturado_promedio_transformador_kwh"
+_BALANCE = "balance_transformador_kwh"
+_BALANCE_DISPONIBLE = "balance_disponible"
+PERCENTIL_BALANCE = 90
+
+
+@dataclass(frozen=True, kw_only=True)
+class ConfigRegla(ConfigCriterio):
+    """Pesos del criterio más los de factura y balance, con su escala en kWh."""
+
+    peso_factura: float = 0.0
+    peso_balance: float = 0.0
+    escala_balance_kwh: float = 0.0
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if not np.isfinite([self.peso_factura, self.peso_balance]).all():
+            raise ValueError("Los pesos de factura y balance deben ser finitos.")
+        escala = self.escala_balance_kwh
+        if not np.isfinite(escala) or escala < 0 or (self.peso_balance != 0 and escala == 0):
+            raise ValueError("escala_balance_kwh debe ser finita y positiva si se usa el balance.")
+
+
+class ReglaPuntaje(CriterioActual):
+    """Suma al criterio los términos de factura baja y balance alto; sortea igual que él."""
+
+    config: ConfigRegla
+
+    def __init__(
+        self, nombres: tuple[str, ...], config: ConfigRegla, rng: np.random.Generator
+    ) -> None:
+        super().__init__(nombres, config, rng)
+        if config.peso_factura:
+            self._factura = nombres.index(_FACTURA)
+            self._promedio_factura = nombres.index(_PROMEDIO_FACTURA)
+        if config.peso_balance:
+            self._balance = nombres.index(_BALANCE)
+            self._balance_disponible = nombres.index(_BALANCE_DISPONIBLE)
+
+    def _puntaje(self, features: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Puntaje del criterio más los términos de factura y de balance."""
+        puntaje = super()._puntaje(features)
+        config = self.config
+        if config.peso_factura:
+            promedio = features[:, self._promedio_factura]
+            proporcion = np.divide(
+                features[:, self._factura], promedio, out=np.ones_like(promedio), where=promedio != 0,
+            )
+            puntaje += config.peso_factura * np.clip(1 - proporcion, 0, 1)
+        if config.peso_balance:
+            balance = np.clip(features[:, self._balance] / config.escala_balance_kwh, 0, 1)
+            puntaje += config.peso_balance * features[:, self._balance_disponible] * balance
+        return puntaje
+
+
+def calcular_escala_balance(historial: Path, manifiesto: Mapping[str, Any]) -> float:
+    """Percentil 90 de los balances disponibles en las fotos de entrenamiento."""
+    nombres = manifiesto["features"]
+    balance = nombres.index(_BALANCE)
+    disponible = nombres.index(_BALANCE_DISPONIBLE)
+    muestras = []
+    for semilla in manifiesto["splits"]["entrenamiento"]:
+        fotos = cargar_pueblo(historial / "entrenamiento" / f"pueblo_{semilla}.npz")["fotos"]
+        muestras.append(fotos[balance][fotos[disponible] == 1])
+    todas = np.concatenate(muestras)
+    if not todas.size:
+        raise ValueError("No hay balances disponibles en las fotos de entrenamiento.")
+    return float(np.percentile(todas, PERCENTIL_BALANCE))
+
+
 def semillas_split(config: Mapping[str, Any]) -> dict[str, list[int]]:
     """Semillas de los pueblos de entrenamiento y de test según `config["semillas"]`.
 
     Cada grupo es un rango `inicio, inicio + 1, ..., inicio + n − 1`. Lanza
     `ValueError` si los dos grupos comparten alguna semilla.
     """
-    semillas = config["semillas"]
-    split = {
-        nombre: list(range(int(semillas[nombre]["inicio"]), int(semillas[nombre]["inicio"]) + int(semillas[nombre]["n"])))
-        for nombre in ("entrenamiento", "test")
-    }
+    split = {}
+    for nombre in ("entrenamiento", "test"):
+        inicio = int(config["semillas"][nombre]["inicio"])
+        split[nombre] = list(range(inicio, inicio + int(config["semillas"][nombre]["n"])))
     if set(split["entrenamiento"]) & set(split["test"]):
         raise ValueError("Los pueblos de entrenamiento y de test comparten semillas.")
     return split
@@ -184,6 +255,7 @@ def _reconstruir(
 
 
 def _afirmar_igual(vivo: Observacion, reconstruido: Observacion, donde: str) -> None:
+    """Falla si la observación reconstruida no es idéntica a la viva."""
     if not (
         np.array_equal(vivo.features, reconstruido.features)
         and np.array_equal(vivo.disponibles, reconstruido.disponibles)
@@ -295,8 +367,11 @@ def guardar_pueblo(ruta: str | Path, arrays: Mapping[str, NDArray]) -> None:
         raise ValueError(f"El pueblo debe tener exactamente las claves {CLAVES_PUEBLO}.")
     ruta = Path(ruta)
     ruta.parent.mkdir(parents=True, exist_ok=True)
+    en_orden = {}
+    for clave in CLAVES_PUEBLO:
+        en_orden[clave] = arrays[clave]
     with ruta.open("wb") as archivo:
-        np.savez_compressed(archivo, **{clave: arrays[clave] for clave in CLAVES_PUEBLO})
+        np.savez_compressed(archivo, **en_orden)
 
 
 def cargar_pueblo(ruta: str | Path) -> dict[str, NDArray]:
@@ -305,7 +380,9 @@ def cargar_pueblo(ruta: str | Path) -> dict[str, NDArray]:
         claves = set(archivo.files)
         if claves not in (set(CLAVES_PUEBLO), set(_CLAVES_PUEBLO_ORIGINALES)):
             raise ValueError(f"{ruta} no tiene las claves del historial (cobro_kwh es opcional).")
-        pueblo = {clave: archivo[clave] for clave in archivo.files}
+        pueblo = {}
+        for clave in archivo.files:
+            pueblo[clave] = archivo[clave]
     if "cobro_kwh" not in pueblo:
         pueblo["cobro_kwh"] = np.full(pueblo["accion"].shape, np.nan)
     return pueblo
@@ -327,6 +404,11 @@ def crear_manifiesto(
         crear_pueblo(parametros, grupos["test"], fuente_consumos)
     pueblo = crear_pueblo(parametros, grupo_hogares_de_split(grupos, "entrenamiento"), fuente_consumos)
     config = pueblo.configuracion
+    splits_enteros = {}
+    for nombre, valores in splits.items():
+        splits_enteros[nombre] = []
+        for semilla in valores:
+            splits_enteros[nombre].append(int(semilla))
     return {
         "formato": 1,
         "features": list(pueblo.nombres_features),
@@ -336,13 +418,14 @@ def crear_manifiesto(
         "criterio": asdict(config_criterio),
         "parametros": dict(parametros),
         "semilla_criterio": int(semilla_criterio),
-        "splits": {nombre: [int(semilla) for semilla in valores] for nombre, valores in splits.items()},
+        "splits": splits_enteros,
         "grupo_hogares": grupos,
         "fuente_consumos": fuente_consumos,
     }
 
 
 def guardar_manifiesto(carpeta: str | Path, manifiesto: Mapping[str, Any]) -> None:
+    """Escribe `manifiesto.yaml` en la carpeta del historial."""
     carpeta = Path(carpeta)
     carpeta.mkdir(parents=True, exist_ok=True)
     (carpeta / "manifiesto.yaml").write_text(
@@ -382,35 +465,54 @@ class DatasetHistorial:
         manifiesto = yaml.safe_load((carpeta / "manifiesto.yaml").read_text(encoding="utf-8"))
         rutas = sorted((carpeta / split).glob("pueblo_*.npz"))
         if semillas is not None:
-            pedidas = {f"pueblo_{int(semilla)}.npz" for semilla in semillas}
-            rutas = [ruta for ruta in rutas if ruta.name in pedidas]
+            pedidas = set()
+            for semilla in semillas:
+                pedidas.add(f"pueblo_{int(semilla)}.npz")
+            elegidas = []
+            for ruta in rutas:
+                if ruta.name in pedidas:
+                    elegidas.append(ruta)
+            rutas = elegidas
             if len(rutas) != len(pedidas):
                 raise ValueError("Faltan pueblos pedidos en la carpeta del historial.")
         if not rutas:
             raise ValueError(f"No hay pueblos en {carpeta / split}.")
-        pueblos = [cargar_pueblo(ruta) for ruta in rutas]
+
+        fotos, accion, r_simple, r_economica = [], [], [], []
+        gamma, done, prob_accion, cobros = [], [], [], []
+        self.semillas = []
+        for ruta in rutas:
+            pueblo = cargar_pueblo(ruta)
+            self.semillas.append(int(pueblo["semilla_pueblo"]))
+            fotos.append(pueblo["fotos"].transpose(1, 2, 0))
+            accion.append(pueblo["accion"])
+            r_simple.append(pueblo["r_simple"])
+            r_economica.append(pueblo["r_economica"])
+            gamma.append(pueblo["gamma"])
+            done.append(pueblo["done"])
+            prob_accion.append(pueblo["prob_accion"])
+            cobros.append(pueblo["cobro_kwh"])
 
         self.manifiesto = manifiesto
         self.nombres_features = tuple(manifiesto["features"])
         self.n_features = len(self.nombres_features)
-        self.semillas = [int(pueblo["semilla_pueblo"]) for pueblo in pueblos]
         self._visitas_semana = int(manifiesto["visitas_por_semana"])
         self._semanas = int(manifiesto["semanas"])
         self._pasos = self._visitas_semana * self._semanas
         self._n_casas = int(manifiesto["n_casas"])
-        self._fotos = np.stack([pueblo["fotos"].transpose(1, 2, 0) for pueblo in pueblos])
+        self._fotos = np.stack(fotos)
         if self._fotos.shape[1:] != (self._semanas + 1, self._n_casas, self.n_features):
             raise ValueError("Las fotos no coinciden con el manifiesto.")
-        self._accion = np.stack([pueblo["accion"] for pueblo in pueblos]).astype(np.int64)
-        self._r_simple = np.stack([pueblo["r_simple"] for pueblo in pueblos])
-        self._r_economica = np.stack([pueblo["r_economica"] for pueblo in pueblos])
-        self._gamma = np.stack([pueblo["gamma"] for pueblo in pueblos])
-        self._done = np.stack([pueblo["done"] for pueblo in pueblos])
-        self._prob_accion = np.stack([pueblo["prob_accion"] for pueblo in pueblos])
+        self._accion = np.stack(accion).astype(np.int64)
+        self._r_simple = np.stack(r_simple)
+        self._r_economica = np.stack(r_economica)
+        self._gamma = np.stack(gamma)
+        self._done = np.stack(done)
+        self._prob_accion = np.stack(prob_accion)
         if recompensa == "economica" and np.isnan(self._r_economica).any():
             raise ValueError("Hay transiciones sin recompensa económica.")
         if recompensa == "cobro":
-            cobros = np.stack([pueblo["cobro_kwh"] for pueblo in pueblos])
+            cobros = np.stack(cobros)
             if not np.isfinite(cobros).all():
                 raise ValueError("La recompensa 'cobro' requiere cobro_kwh válido en todas las transiciones.")
             config = ConfiguracionPueblo(**manifiesto["parametros"])
@@ -432,6 +534,7 @@ class DatasetHistorial:
         self._recompensa = recompensas if self.escala_recompensa == 1 else recompensas * self.escala_recompensa
 
     def __len__(self) -> int:
+        """Cantidad de transiciones (pasos de todos los pueblos cargados)."""
         return self._accion.size
 
     def matriz_features(self) -> NDArray[np.float32]:
@@ -459,6 +562,7 @@ class DatasetHistorial:
         return casas, disponibles, visitas.astype(np.float32)
 
     def _lote_numpy(self, indices: NDArray[np.intp]) -> dict[str, NDArray]:
+        """Arrays de un lote: observaciones antes y después de cada paso, acción y recompensas."""
         visitas_semana = self._visitas_semana
         p, t = indices // self._pasos, indices % self._pasos
         semana, pos = t // visitas_semana, t % visitas_semana
@@ -569,13 +673,22 @@ def calibrar(
     Cada clave de `grilla` es un parámetro del pueblo o del criterio. Devuelve una
     fila por combinación y pueblo, con `aciertos_pct`, `visitas` y `prob_media`.
     """
-    campos_criterio = {campo.name for campo in fields(ConfigCriterio)}
+    campos_criterio = set()
+    for campo in fields(ConfigCriterio):
+        campos_criterio.add(campo.name)
     nombres = list(grilla)
+    opciones = []
+    for nombre in nombres:
+        opciones.append(grilla[nombre])
     tareas = []
-    for valores in product(*(grilla[nombre] for nombre in nombres)):
+    for valores in product(*opciones):
         etiqueta = dict(zip(nombres, valores))
-        del_pueblo = {k: v for k, v in etiqueta.items() if k not in campos_criterio}
-        del_criterio = {k: v for k, v in etiqueta.items() if k in campos_criterio}
+        del_pueblo, del_criterio = {}, {}
+        for clave, valor in etiqueta.items():
+            if clave in campos_criterio:
+                del_criterio[clave] = valor
+            else:
+                del_pueblo[clave] = valor
         for semilla in semillas:
             tareas.append((
                 {**parametros, **del_pueblo}, ConfigCriterio(**{**asdict(config_criterio), **del_criterio}),
@@ -584,7 +697,10 @@ def calibrar(
     if procesos > 1:
         with ProcessPoolExecutor(procesos) as pool:
             return list(pool.map(_episodio_calibracion, tareas, chunksize=4))
-    return [_episodio_calibracion(tarea) for tarea in tareas]
+    filas = []
+    for tarea in tareas:
+        filas.append(_episodio_calibracion(tarea))
+    return filas
 
 
 def resumir_calibracion(
@@ -595,7 +711,10 @@ def resumir_calibracion(
     grupos: dict[tuple, list[float]] = defaultdict(list)
     etiquetas: dict[tuple, dict[str, Any]] = {}
     for fila in filas:
-        etiqueta = {k: v for k, v in fila.items() if k not in metricas}
+        etiqueta = {}
+        for k, v in fila.items():
+            if k not in metricas:
+                etiqueta[k] = v
         clave = tuple(etiqueta.items())
         grupos[clave].append(fila["aciertos_pct"])
         etiquetas[clave] = etiqueta
@@ -633,24 +752,33 @@ def elegir_combinacion(
     """
     combinaciones: dict[tuple, list[Mapping[str, Any]]] = defaultdict(list)
     for fila in resumen:
-        clave = tuple((k, v) for k, v in fila.items() if k not in _COLUMNAS_RESUMEN and k != variantes)
-        combinaciones[clave].append(fila)
+        clave = []
+        for k, v in fila.items():
+            if k not in _COLUMNAS_RESUMEN and k != variantes:
+                clave.append((k, v))
+        combinaciones[tuple(clave)].append(fila)
     candidatas = []
     for clave, filas in combinaciones.items():
-        media = float(np.mean([f["media_aciertos"] for f in filas]))
-        cumple = all(
-            rango[0] <= f["media_aciertos"] <= rango[1] and f["pct_en_rango"] >= minimo_pct for f in filas
-        )
+        medias, cumple, min_pct = [], True, float("inf")
+        for f in filas:
+            medias.append(f["media_aciertos"])
+            if not (rango[0] <= f["media_aciertos"] <= rango[1] and f["pct_en_rango"] >= minimo_pct):
+                cumple = False
+            min_pct = min(min_pct, f["pct_en_rango"])
+        media = float(np.mean(medias))
         combinacion = dict(clave)
         candidatas.append({
             "combinacion": combinacion, "cumple": cumple, "media": media,
-            "min_pct": min(f["pct_en_rango"] for f in filas),
+            "min_pct": min_pct,
             "orden": (
                 abs(media - objetivo), combinacion.get("prob_denuncia_con_robo", 0.0),
                 -combinacion.get("peso_zona", 0.0),
             ),
         })
-    cumplen = [c for c in candidatas if c["cumple"]]
+    cumplen = []
+    for candidata in candidatas:
+        if candidata["cumple"]:
+            cumplen.append(candidata)
     if cumplen:
         return min(cumplen, key=lambda c: c["orden"])["combinacion"], True
     return min(candidatas, key=lambda c: (-c["min_pct"], *c["orden"]))["combinacion"], False
