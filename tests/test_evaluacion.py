@@ -133,9 +133,9 @@ def test_valores_e2(mundo, tipo):
         fila_metricas = _donde(metricas, "politica", nombre)[0]
         assert len(filas) == 72
         assert filas[0]["retorno_real_desde_t"] == pytest.approx(fila_metricas["retorno"])
-        for t, f in enumerate(filas[:-1]):
+        for paso, f in enumerate(filas[:-1]):
             assert f["retorno_real_desde_t"] == pytest.approx(
-                f["r_simple"] + f["gamma"] * filas[t + 1]["retorno_real_desde_t"]
+                f["r_simple"] + f["gamma"] * filas[paso + 1]["retorno_real_desde_t"]
             )
         assert filas[-1]["retorno_real_desde_t"] == pytest.approx(filas[-1]["r_simple"])
         if tipo == "bc":

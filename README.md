@@ -168,8 +168,10 @@ Deep Sets de [`redes.py`](src/robo_energia/redes.py):
 - [`dqn.py`](src/robo_energia/metodos/dqn.py): DQN offline sin correcciones.
 
 [`datos.py`](src/robo_energia/datos.py) apila una lista de `Transicion` en
-tensores y muestrea lotes; [`comun.py`](src/robo_energia/metodos/comun.py)
-tiene el loop de entrenamiento y la evaluación por episodios.
+tensores, muestrea lotes y normaliza las features;
+[`comun.py`](src/robo_energia/metodos/comun.py) tiene el loop de entrenamiento y
+la evaluación por episodios, y [`metodos/__init__.py`](src/robo_energia/metodos/__init__.py)
+crea los métodos y guarda y carga sus checkpoints.
 
 ```bash
 python scripts/validar_juguete.py --config configs/juguete.yaml
@@ -241,7 +243,7 @@ disponibles y las visitas restantes de la semana. Cada llamada a `step(casa)`
 devuelve también la recompensa, el descuento del paso, el indicador de fin y un
 diccionario de diagnóstico. La política recibe únicamente la observación. El
 contrato completo y los campos de una transición offline están en
-[`interfaces.py`](src/robo_energia/interfaces.py).
+[`pueblo.py`](src/robo_energia/pueblo.py).
 
 Desde la raíz del repo, `crear_corrida` guarda los parámetros, la semilla, el
 commit y si había cambios locales en `runs/<fecha>_<nombre>/config.yaml`.

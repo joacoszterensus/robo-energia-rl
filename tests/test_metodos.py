@@ -7,7 +7,7 @@ from robo_energia.historial import DatasetHistorial
 from robo_energia.juguete import generar_historial, PuebloJuguete
 from robo_energia.metodos import (
     cargar_modelo, crear_metodo, guardar_modelo, perdida_expectil, resolver_dispositivo, BC,
-    ConfigDQN, ConfigIQL, DQNOffline, IQL,
+    ConfigDQN, DQNOffline, IQL,
 )
 from robo_energia.metodos.comun import a_tensores, entrenar, PoliticaGreedy, PoliticaMuestreada
 from robo_energia.metodos.iql import pesos_awr
