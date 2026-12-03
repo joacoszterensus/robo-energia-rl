@@ -301,6 +301,14 @@ def correr_episodio(
     return metricas, pasos
 
 
+def sin_estimador(fabricas: Mapping[str, FabricaPolitica]) -> dict[str, tuple[FabricaPolitica, None]]:
+    """Arma el formato de `evaluar_politicas` para políticas que no estiman valor: (fábrica, None)."""
+    politicas = {}
+    for nombre, fabrica in fabricas.items():
+        politicas[nombre] = (fabrica, None)
+    return politicas
+
+
 def evaluar_politicas(
     crear_pueblo: Callable[[], Pueblo],
     semillas: Sequence[int],

@@ -1,4 +1,4 @@
-"""Entrenamiento y evaluación de BC, DQN e IQL offline en el pueblo grande (#15).
+"""Entrenamiento y evaluación de BC, DQN e IQL offline en el pueblo grande.
 
 Uso:
     python scripts/entrenar_pueblo.py --config configs/pueblo_e005.yaml
@@ -19,7 +19,6 @@ un `nombre` para ambos destinos y usar `escala_recompensa: null` para calcular l
 """
 
 import argparse
-import csv
 import multiprocessing
 import shutil
 import sys
@@ -27,23 +26,24 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-import numpy as np
 import torch
 import yaml
 
 RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ / "src"))
 
+from robo_energia.datos import DatasetNormalizado, Normalizador  # noqa: E402
 from robo_energia.evaluacion import (  # noqa: E402
-    evaluar_politicas, politicas_de_modelo, pueblos_de_test, referencias, resumir,
+    evaluar_politicas, politicas_de_modelo, pueblos_de_test, referencias, resumir, sin_estimador,
 )
 from robo_energia.historial import DatasetHistorial  # noqa: E402
-from robo_energia.metodos.comun import entrenar  # noqa: E402
 from robo_energia.metodos import (  # noqa: E402
     cargar_modelo, crear_metodo, guardar_modelo, resolver_dispositivo,
 )
-from robo_energia.datos import DatasetNormalizado, Normalizador  # noqa: E402
-from robo_energia.registro import cargar_config, crear_corrida, fijar_semilla, guardar_metricas  # noqa: E402
+from robo_energia.metodos.comun import entrenar  # noqa: E402
+from robo_energia.registro import (  # noqa: E402
+    cargar_config, crear_corrida, fijar_semilla, guardar_csv, guardar_metricas,
+)
 
 
 def construir_parser() -> argparse.ArgumentParser:
@@ -51,12 +51,10 @@ def construir_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", default=str(RAIZ / "configs" / "pueblo_e005.yaml"))
     parser.add_argument("--historial", help="carpeta del historial (pisa config.historial)")
     parser.add_argument("--pasos", type=int, help="pisa entrenamiento.pasos")
-    parser.add_argument("--tam-lote", type=int, help="pisa entrenamiento.tam_lote")
     parser.add_argument("--dispositivo", choices=["auto", "cpu", "mps", "cuda"], help="pisa dispositivo")
     parser.add_argument("--hilos", type=int, help="hilos de torch por proceso")
     parser.add_argument("--trabajos", type=int, help="procesos en paralelo (método × semilla)")
     parser.add_argument("--semillas", type=int, nargs="+", help="pisa semillas")
-    parser.add_argument("--metodos", nargs="+", help="nombres de la config a entrenar")
     parser.add_argument("--pueblos-test", type=int, help="solo los primeros K pueblos de test (pruebas)")
     parser.add_argument(
         "--sin-revisita", action="store_true",
@@ -66,10 +64,6 @@ def construir_parser() -> argparse.ArgumentParser:
     parser.add_argument("--raiz-runs", default=str(RAIZ / "runs"))
     parser.add_argument("--sin-copia", action="store_true", help="no copiar a outputs/results")
     return parser
-
-
-def _ruta_historial(config: dict) -> Path:
-    return RAIZ / config["historial"]  # una ruta absoluta se respeta tal cual
 
 
 def entrenar_uno(tarea: dict) -> dict:
@@ -83,13 +77,15 @@ def entrenar_uno(tarea: dict) -> dict:
     )
     normalizador = Normalizador.cargar(corrida / "normalizador.json")
     fijar_semilla(semilla)
-    params = {k: v for k, v in tarea["params"].items() if k != "tipo"}
-    metodo = crear_metodo(tarea["tipo"], params, dataset.n_features, dispositivo)
+    metodo = crear_metodo(tarea["tipo"], tarea["params"], dataset.n_features, dispositivo)
     pasos = tarea["pasos"]
 
     def mostrar(paso: int, fila: dict) -> None:
-        detalle = "  ".join(f"{k} {v:.4g}" for k, v in fila.items() if k != "paso")
-        print(f"[{nombre} s{semilla}] paso {paso}/{pasos}  {detalle}", flush=True)
+        detalle = []
+        for clave, valor in fila.items():
+            if clave != "paso":
+                detalle.append(f"{clave} {valor:.4g}")
+        print(f"[{nombre} s{semilla}] paso {paso}/{pasos}  {'  '.join(detalle)}", flush=True)
 
     inicio = time.perf_counter()
     historia = entrenar(
@@ -101,19 +97,30 @@ def entrenar_uno(tarea: dict) -> dict:
     print(f"[{nombre} s{semilla}] listo: {seg_por_paso * 1000:.1f} ms por paso", flush=True)
     ruta = corrida / "modelos" / f"{nombre}_s{semilla}.pt"
     guardar_modelo(
-        ruta, nombre=nombre, tipo=tarea["tipo"], params=params, metodo=metodo,
+        ruta, nombre=nombre, tipo=tarea["tipo"], params=tarea["params"], metodo=metodo,
         normalizador=normalizador, nombres_features=dataset.nombres_features, semilla=semilla, pasos=pasos,
     )
-    curvas = [{"metodo": nombre, "semilla": semilla, "seg_por_paso": seg_por_paso, **fila} for fila in historia]
+    curvas = []
+    for fila in historia:
+        curvas.append({"metodo": nombre, "semilla": semilla, "seg_por_paso": seg_por_paso, **fila})
     return {"curvas": curvas, "ruta": str(ruta), "seg_por_paso": seg_por_paso}
 
 
-def _escribir_csv(ruta: Path, filas: list[dict]) -> None:
-    columnas = list(dict.fromkeys(k for fila in filas for k in fila))
-    with ruta.open("w", newline="", encoding="utf-8") as archivo:
-        escritor = csv.DictWriter(archivo, fieldnames=columnas)
-        escritor.writeheader()
-        escritor.writerows(filas)
+def indice_de_memoria(nombres_features: list[str]) -> int:
+    """Columna de la memoria de inspección; la regla de no revisitar la necesita."""
+    if "inspeccion_sin_hallazgo_reciente" not in nombres_features:
+        raise ValueError("El historial no tiene la memoria de inspección; --sin-revisita no aplica.")
+    return list(nombres_features).index("inspeccion_sin_hallazgo_reciente")
+
+
+def mostrar_resumen(resumen: list[dict], n_pueblos: int) -> None:
+    print(f"\nEvaluación en {n_pueblos} pueblos de test (media ± desvío entre semillas):")
+    for fila in resumen:
+        print(
+            f"  {fila['politica']:<18} aciertos {fila['aciertos_pct_media']:5.1f} ± {fila['aciertos_pct_desvio_semillas']:4.1f} %"
+            f"   retorno {fila['retorno_media']:6.2f} ± {fila['retorno_desvio_semillas']:4.2f}"
+            f"   infractores {fila['infractores_distintos_media']:5.1f}"
+        )
 
 
 def evaluar_corrida(
@@ -127,15 +134,13 @@ def evaluar_corrida(
     modos = config.get("evaluacion", {}).get("modos", ["greedy", "muestreada"])
     sin_revisita = sin_revisita or config.get("evaluacion", {}).get("sin_revisita", False)
 
-    metricas, _ = evaluar_politicas(crear, semillas, {n: (f, None) for n, f in referencias(manifiesto).items()})
+    metricas, _ = evaluar_politicas(crear, semillas, sin_estimador(referencias(manifiesto)))
     valores: list[dict] = []
     for ruta in sorted((corrida / "modelos").glob("*.pt")):
         metodo, normalizador, meta = cargar_modelo(ruta, "cpu")
         indice_memoria = None
         if sin_revisita:
-            if "inspeccion_sin_hallazgo_reciente" not in meta["nombres_features"]:
-                raise ValueError("El historial no tiene la memoria de inspección; --sin-revisita no aplica.")
-            indice_memoria = list(meta["nombres_features"]).index("inspeccion_sin_hallazgo_reciente")
+            indice_memoria = indice_de_memoria(meta["nombres_features"])
         politicas = politicas_de_modelo(
             meta["nombre"], meta["tipo"], metodo, normalizador, meta["semilla"], modos, indice_memoria
         )
@@ -147,46 +152,65 @@ def evaluar_corrida(
         print(f"Evaluado {ruta.name}", flush=True)
 
     guardar_metricas(corrida, metricas)
-    _escribir_csv(corrida / "valores.csv", valores)
+    guardar_csv(corrida / "valores.csv", valores)
     resumen = resumir(metricas)
-    _escribir_csv(corrida / "resumen.csv", resumen)
-
-    print(f"\nEvaluación en {len(semillas)} pueblos de test (media ± desvío entre semillas):")
-    for fila in resumen:
-        print(
-            f"  {fila['politica']:<18} aciertos {fila['aciertos_pct_media']:5.1f} ± {fila['aciertos_pct_desvio_semillas']:4.1f} %"
-            f"   retorno {fila['retorno_media']:6.2f} ± {fila['retorno_desvio_semillas']:4.2f}"
-            f"   infractores {fila['infractores_distintos_media']:5.1f}"
-        )
+    guardar_csv(corrida / "resumen.csv", resumen)
+    mostrar_resumen(resumen, len(semillas))
     return resumen
+
+
+def aplicar_opciones(config: dict, args: argparse.Namespace) -> None:
+    """Pisa la config con las opciones de la línea de comandos."""
+    if args.historial:
+        config["historial"] = args.historial
+    if args.pasos:
+        config["entrenamiento"]["pasos"] = args.pasos
+    for clave in ("dispositivo", "hilos", "trabajos", "semillas"):
+        if getattr(args, clave):
+            config[clave] = getattr(args, clave)
+
+
+def armar_tareas(config: dict, historial: Path, corrida: Path, dispositivo: str) -> list[dict]:
+    """Una tarea de entrenamiento por (semilla, método)."""
+    ent = config["entrenamiento"]
+    tareas = []
+    for semilla in config["semillas"]:
+        for nombre, params in config["metodos"].items():
+            tareas.append({
+                "nombre": nombre, "tipo": params["tipo"], "params": params, "semilla": int(semilla),
+                "historial": str(historial), "recompensa": config["recompensa"], "corrida": str(corrida),
+                "escala_recompensa": config["escala_recompensa"],
+                "pasos": ent["pasos"], "tam_lote": ent["tam_lote"], "cada": ent["cada"],
+                "dispositivo": dispositivo, "hilos": config["hilos"],
+            })
+    return tareas
+
+
+def correr_tareas(tareas: list[dict], trabajos: int) -> list[dict]:
+    """Entrena las tareas de a una, o en `trabajos` procesos en paralelo."""
+    if trabajos == 1:
+        resultados = []
+        for tarea in tareas:
+            resultados.append(entrenar_uno(tarea))
+        return resultados
+    contexto = multiprocessing.get_context("spawn")  # necesario con CUDA y en macOS
+    with ProcessPoolExecutor(trabajos, mp_context=contexto) as pool:
+        return list(pool.map(entrenar_uno, tareas))
 
 
 def main(argv: list[str] | None = None) -> Path:
     args = construir_parser().parse_args(argv)
     config = cargar_config(Path(args.reevaluar) / "config.yaml" if args.reevaluar else args.config)
-    if args.historial:
-        config["historial"] = args.historial
+    aplicar_opciones(config, args)
+    historial = RAIZ / config["historial"]  # una ruta absoluta se respeta tal cual
+
     if args.reevaluar:
         corrida = Path(args.reevaluar)
-        manifiesto = yaml.safe_load((_ruta_historial(config) / "manifiesto.yaml").read_text(encoding="utf-8"))
+        manifiesto = yaml.safe_load((historial / "manifiesto.yaml").read_text(encoding="utf-8"))
         evaluar_corrida(corrida, config, manifiesto, args.pueblos_test, args.sin_revisita)
         return corrida
 
-    ent = config["entrenamiento"]
-    if args.pasos:
-        ent["pasos"] = args.pasos
-    if args.tam_lote:
-        ent["tam_lote"] = args.tam_lote
-    for clave in ("dispositivo", "hilos", "trabajos", "semillas"):
-        if getattr(args, clave):
-            config[clave] = getattr(args, clave)
-    if args.metodos:
-        desconocidos = set(args.metodos) - set(config["metodos"])
-        if desconocidos:
-            raise ValueError(f"Métodos que no están en la config: {sorted(desconocidos)}")
-        config["metodos"] = {n: config["metodos"][n] for n in args.metodos}
     dispositivo = resolver_dispositivo(config.get("dispositivo", "auto"))
-    historial = _ruta_historial(config)
     dataset = DatasetHistorial(
         historial, "entrenamiento", config["recompensa"],
         escala_recompensa=config.get("escala_recompensa", 1.0),
@@ -206,24 +230,12 @@ def main(argv: list[str] | None = None) -> Path:
     normalizador.guardar(corrida / "normalizador.json")
     del dataset
 
-    tareas = [
-        {
-            "nombre": nombre, "tipo": params["tipo"], "params": params, "semilla": int(semilla),
-            "historial": str(historial), "recompensa": config["recompensa"], "corrida": str(corrida),
-            "escala_recompensa": config["escala_recompensa"],
-            "pasos": ent["pasos"], "tam_lote": ent["tam_lote"], "cada": ent["cada"],
-            "dispositivo": dispositivo, "hilos": config["hilos"],
-        }
-        for semilla in config["semillas"]
-        for nombre, params in config["metodos"].items()
-    ]
-    if config.get("trabajos", 1) == 1:
-        resultados = [entrenar_uno(tarea) for tarea in tareas]
-    else:
-        contexto = multiprocessing.get_context("spawn")  # necesario con CUDA y en macOS
-        with ProcessPoolExecutor(config["trabajos"], mp_context=contexto) as pool:
-            resultados = list(pool.map(entrenar_uno, tareas))
-    _escribir_csv(corrida / "entrenamiento.csv", [fila for r in resultados for fila in r["curvas"]])
+    tareas = armar_tareas(config, historial, corrida, dispositivo)
+    resultados = correr_tareas(tareas, config.get("trabajos", 1))
+    curvas = []
+    for resultado in resultados:
+        curvas.extend(resultado["curvas"])
+    guardar_csv(corrida / "entrenamiento.csv", curvas)
 
     evaluar_corrida(corrida, config, manifiesto, args.pueblos_test, args.sin_revisita)
     if not args.sin_copia:

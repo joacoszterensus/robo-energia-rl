@@ -11,7 +11,7 @@ from robo_energia.datos import DatasetNormalizado, Normalizador, TIPOS_PUEBLO
 from robo_energia.evaluacion import (
     correr_episodio, diferencia_pareada, es_visita_de_memoria_sin_antecedente,
     evaluar_comportamiento, evaluar_politicas, media_por_pueblo, politicas_de_modelo,
-    pueblos_de_test, referencias, resumir, PoliticaConRegistro, SEMILLA_AZAR,
+    pueblos_de_test, referencias, resumir, sin_estimador, PoliticaConRegistro, SEMILLA_AZAR,
 )
 from robo_energia.historial import cargar_pueblo, DatasetHistorial
 from robo_energia.juguete import PuebloJuguete
@@ -481,3 +481,9 @@ def test_derivadas_usan_casas_disponibles_y_mediciones_definidas():
     assert fila["poblacion_balance"] == 6
     assert fila["cambio_consumo_propio"] == 1
     assert fila["poblacion_cambio_consumo_propio"] == 3
+
+
+def test_sin_estimador_agrega_none_a_cada_fabrica():
+    fabrica = object()
+
+    assert sin_estimador({"azar": fabrica}) == {"azar": (fabrica, None)}

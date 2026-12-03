@@ -22,7 +22,7 @@ RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ / "src"))
 
 from robo_energia.evaluacion import (  # noqa: E402
-    SEMILLA_AZAR, FabricaPolitica, evaluar_politicas, pueblos_de_test, referencias, resumir,
+    SEMILLA_AZAR, FabricaPolitica, evaluar_politicas, pueblos_de_test, referencias, resumir, sin_estimador,
 )
 from robo_energia.historial import (  # noqa: E402
     PERCENTIL_BALANCE, ConfigCriterio, ConfigRegla, CriterioActual, ReglaPuntaje, calcular_escala_balance,
@@ -35,14 +35,6 @@ def fabrica_politica(config: ConfigCriterio, semilla_politica: int) -> FabricaPo
     return lambda pueblo, semilla: clase(
         pueblo.nombres_features, config, np.random.default_rng([semilla_politica, semilla])
     )
-
-
-def sin_estimador(fabricas: dict) -> dict:
-    """Arma el formato que espera `evaluar_politicas`: (fábrica, estimador de valor)."""
-    politicas = {}
-    for nombre, fabrica in fabricas.items():
-        politicas[nombre] = (fabrica, None)
-    return politicas
 
 
 def armar_reglas(manifiesto: dict, escala_balance: float) -> dict:
