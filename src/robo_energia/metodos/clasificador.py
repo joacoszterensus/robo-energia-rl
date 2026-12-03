@@ -12,7 +12,7 @@ from sklearn.linear_model import LogisticRegression
 
 from ..historial import cargar_pueblo
 from ..pueblo import Observacion
-from ..normalizacion import Normalizador
+from ..datos import Normalizador
 from ..registro import cargar_config
 from .comun import PoliticaSinRevisita
 

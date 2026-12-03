@@ -42,7 +42,7 @@ from robo_energia.metodos.comun import entrenar  # noqa: E402
 from robo_energia.metodos.fabrica import (  # noqa: E402
     cargar_modelo, crear_metodo, guardar_modelo, resolver_dispositivo,
 )
-from robo_energia.normalizacion import DatasetNormalizado, Normalizador  # noqa: E402
+from robo_energia.datos import DatasetNormalizado, Normalizador  # noqa: E402
 from robo_energia.registro import cargar_config, crear_corrida, fijar_semilla, guardar_metricas  # noqa: E402
 
 

@@ -18,7 +18,7 @@ from scipy.stats import t
 from .historial import ConfigCriterio, CriterioActual, crear_pueblo, grupo_hogares_de_split
 from .pueblo import Observacion, Politica
 from .metodos.comun import PoliticaSinRevisita
-from .normalizacion import Normalizador, PoliticaNormalizada
+from .datos import Normalizador, PoliticaNormalizada
 from .pueblo import PoliticaAzar, PoliticaOraculo, Pueblo
 
 SEMILLA_AZAR = 20261124  # independiente de las semillas de entrenamiento ⇒ mismo azar en todos los barridos

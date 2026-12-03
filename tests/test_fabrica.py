@@ -7,7 +7,7 @@ from robo_energia.metodos.comun import a_tensores, entrenar
 from robo_energia.metodos.fabrica import (
     cargar_modelo, crear_metodo, guardar_modelo, resolver_dispositivo,
 )
-from robo_energia.normalizacion import DatasetNormalizado, Normalizador, TIPOS_PUEBLO
+from robo_energia.datos import DatasetNormalizado, Normalizador, TIPOS_PUEBLO
 
 _PARAMS = {"bc": {"tipo": "bc"}, "dqn": {"tipo": "dqn"}, "iql": {"tipo": "iql", "tau": 0.7, "beta": 10.0}}
 

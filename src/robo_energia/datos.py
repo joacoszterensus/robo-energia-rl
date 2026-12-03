@@ -1,14 +1,38 @@
-"""Dataset offline en tensores y muestreo de lotes para los métodos."""
+"""Dataset offline en tensores y normalización de las features.
 
-from collections.abc import Iterable
+Sin normalizar, las redes no aprenden en el pueblo grande: los kWh están en
+cientos o miles y las demás features en [0, 1]. La transformación es afín por
+feature, `y = (g(x) − centro) / escala`, con `g = log1p` para `log_z` y la
+identidad para `z`; para `identidad` el centro es 0 y la escala 1. Las
+estadísticas se calculan solo con las fotos del split de entrenamiento.
+"""
+
+import json
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields
-from typing import Protocol
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
+from numpy.typing import NDArray
 from torch import Tensor
 
-from .pueblo import Transicion
+from .pueblo import Observacion, Politica, Transicion
+
+TIPOS = ("identidad", "z", "log_z")
+TIPOS_PUEBLO: dict[str, str] = {
+    "consumo_facturado_kwh": "log_z",
+    "consumo_facturado_promedio_transformador_kwh": "log_z",
+    "visitada_esta_semana": "identidad",  # en las fotos vale siempre 0 (desvío 0)
+    "denuncia_semana": "identidad",
+    "antecedente_positivo": "identidad",
+    "tasa_hallazgos_zona": "z",
+    "balance_transformador_kwh": "z",
+    "balance_disponible": "identidad",
+    "inspeccion_sin_hallazgo_reciente": "identidad",
+}
+_DESVIO_MINIMO = 1e-8
 
 
 @dataclass
@@ -27,15 +51,11 @@ class Lote:
     done: Tensor  # [B] float (1.0 en el último paso del episodio)
 
     def a(self, dispositivo: torch.device | str) -> "Lote":
-        return Lote(**{c.name: getattr(self, c.name).to(dispositivo) for c in fields(self)})
-
-
-class DatasetEntrenamiento(Protocol):
-    """Lo que necesita `entrenar` de un dataset: el ancho de las features y el muestreo de lotes."""
-
-    n_features: int
-
-    def muestrear(self, n: int, generador: torch.Generator) -> Lote: ...
+        """Copia del lote en otro dispositivo."""
+        movidos = {}
+        for campo in fields(self):
+            movidos[campo.name] = getattr(self, campo.name).to(dispositivo)
+        return Lote(**movidos)
 
 
 class DatasetOffline:
@@ -51,31 +71,38 @@ class DatasetOffline:
             raise ValueError("El dataset no tiene transiciones.")
         if recompensa not in ("simple", "economica"):
             raise ValueError("recompensa debe ser 'simple' o 'economica'.")
-        if recompensa == "economica" and any(t.r_economica is None for t in transiciones):
-            raise ValueError("Hay transiciones sin recompensa económica.")
+
+        casas, disponibles, visitas, accion = [], [], [], []
+        recompensas, gamma, done = [], [], []
+        sig_casas, sig_disponibles, sig_visitas = [], [], []
+        for t in transiciones:
+            if recompensa == "economica" and t.r_economica is None:
+                raise ValueError("Hay transiciones sin recompensa económica.")
         for t in transiciones:
             if not t.obs.disponibles[t.accion]:
                 raise ValueError("Una acción del historial elige una casa no disponible.")
-
-        def apilar(valores, dtype):
-            return torch.from_numpy(np.stack(valores)).to(dtype)
+            casas.append(t.obs.features)
+            disponibles.append(t.obs.disponibles)
+            visitas.append(t.obs.visitas_restantes)
+            accion.append(t.accion)
+            recompensas.append(t.r_simple if recompensa == "simple" else t.r_economica)
+            gamma.append(t.gamma)
+            sig_casas.append(t.siguiente_obs.features)
+            sig_disponibles.append(t.siguiente_obs.disponibles)
+            sig_visitas.append(t.siguiente_obs.visitas_restantes)
+            done.append(t.done)
 
         self.datos = Lote(
-            casas=apilar([t.obs.features for t in transiciones], torch.float32),
-            disponibles=apilar([t.obs.disponibles for t in transiciones], torch.bool),
-            visitas=torch.tensor([t.obs.visitas_restantes for t in transiciones], dtype=torch.float32),
-            accion=torch.tensor([t.accion for t in transiciones], dtype=torch.long),
-            recompensa=torch.tensor(
-                [t.r_simple if recompensa == "simple" else t.r_economica for t in transiciones],
-                dtype=torch.float32,
-            ),
-            gamma=torch.tensor([t.gamma for t in transiciones], dtype=torch.float32),
-            sig_casas=apilar([t.siguiente_obs.features for t in transiciones], torch.float32),
-            sig_disponibles=apilar([t.siguiente_obs.disponibles for t in transiciones], torch.bool),
-            sig_visitas=torch.tensor(
-                [t.siguiente_obs.visitas_restantes for t in transiciones], dtype=torch.float32
-            ),
-            done=torch.tensor([t.done for t in transiciones], dtype=torch.float32),
+            casas=torch.from_numpy(np.stack(casas)).to(torch.float32),
+            disponibles=torch.from_numpy(np.stack(disponibles)).to(torch.bool),
+            visitas=torch.tensor(visitas, dtype=torch.float32),
+            accion=torch.tensor(accion, dtype=torch.long),
+            recompensa=torch.tensor(recompensas, dtype=torch.float32),
+            gamma=torch.tensor(gamma, dtype=torch.float32),
+            sig_casas=torch.from_numpy(np.stack(sig_casas)).to(torch.float32),
+            sig_disponibles=torch.from_numpy(np.stack(sig_disponibles)).to(torch.bool),
+            sig_visitas=torch.tensor(sig_visitas, dtype=torch.float32),
+            done=torch.tensor(done, dtype=torch.float32),
         )
         self.n_features = self.datos.casas.shape[2]
 
@@ -85,4 +112,142 @@ class DatasetOffline:
     def muestrear(self, n: int, generador: torch.Generator) -> Lote:
         """Lote de `n` transiciones con reposición."""
         indices = torch.randint(len(self), (n,), generator=generador)
-        return Lote(**{c.name: getattr(self.datos, c.name)[indices] for c in fields(Lote)})
+        elegidos = {}
+        for campo in fields(Lote):
+            elegidos[campo.name] = getattr(self.datos, campo.name)[indices]
+        return Lote(**elegidos)
+
+
+@dataclass(frozen=True)
+class Normalizador:
+    """Centro y escala por feature, ajustados con las fotos de entrenamiento."""
+
+    nombres: tuple[str, ...]
+    tipos: tuple[str, ...]
+    centro: tuple[float, ...]
+    escala: tuple[float, ...]
+
+    @classmethod
+    def ajustar(
+        cls, matriz: NDArray, nombres: Sequence[str], tipos: Mapping[str, str]
+    ) -> "Normalizador":
+        """Media y desvío (float64) de g(x) por columna; identidad ⇒ (0, 1); desvío < 1e-8 ⇒ escala 1.
+
+        Error si falta el tipo de alguna feature, si sobra alguno o si es desconocido,
+        y si hay valores < −1 en una columna `log_z` (log1p indefinido).
+        """
+        nombres = tuple(nombres)
+        if set(tipos) != set(nombres):
+            faltan, sobran = set(nombres) - set(tipos), set(tipos) - set(nombres)
+            raise ValueError(
+                f"Los tipos de normalización no coinciden con las features "
+                f"(faltan {sorted(faltan)}, sobran {sorted(sobran)})."
+            )
+        desconocidos = set()
+        for tipo in tipos.values():
+            if tipo not in TIPOS:
+                desconocidos.add(tipo)
+        if desconocidos:
+            raise ValueError(f"Tipo de normalización desconocido: {sorted(desconocidos)}; opciones: {TIPOS}.")
+        matriz = np.asarray(matriz)
+        if matriz.ndim != 2 or matriz.shape[1] != len(nombres):
+            raise ValueError("La matriz debe tener shape [filas, n_features].")
+
+        lista_tipos, centro, escala = [], [], []
+        for j, nombre in enumerate(nombres):
+            tipo = tipos[nombre]
+            lista_tipos.append(tipo)
+            if tipo == "identidad":
+                centro.append(0.0)
+                escala.append(1.0)
+                continue
+            columna = matriz[:, j].astype(np.float64)
+            if tipo == "log_z":
+                if (columna < -1).any():
+                    raise ValueError(f"'{nombre}' tiene valores < -1: log1p indefinido.")
+                columna = np.log1p(columna)
+            desvio = float(columna.std())
+            centro.append(float(columna.mean()))
+            escala.append(desvio if desvio >= _DESVIO_MINIMO else 1.0)
+        return cls(nombres, tuple(lista_tipos), tuple(centro), tuple(escala))
+
+    def aplicar(self, x: NDArray | Tensor) -> NDArray | Tensor:
+        """Normaliza `[..., F]` y devuelve el mismo tipo en float32, sin modificar la entrada."""
+        if x.shape[-1] != len(self.nombres):
+            raise ValueError(f"x debe tener {len(self.nombres)} features en la última dimensión.")
+        log = []
+        for j, tipo in enumerate(self.tipos):
+            if tipo == "log_z":
+                log.append(j)
+        if isinstance(x, Tensor):
+            centro = torch.tensor(self.centro, dtype=torch.float64, device=x.device)
+            escala = torch.tensor(self.escala, dtype=torch.float64, device=x.device)
+            y = x.to(torch.float64)
+            if log:
+                y = y.clone()
+                y[..., log] = torch.log1p(y[..., log])
+            return ((y - centro) / escala).to(torch.float32)
+        y = np.array(x, dtype=np.float64)
+        if log:
+            y[..., log] = np.log1p(y[..., log])
+        return ((y - np.array(self.centro)) / np.array(self.escala)).astype(np.float32)
+
+    def a_dict(self) -> dict[str, list]:
+        """Versión serializable para guardar en JSON o en un checkpoint."""
+        return {
+            "nombres": list(self.nombres),
+            "tipos": list(self.tipos),
+            "centro": list(self.centro),
+            "escala": list(self.escala),
+        }
+
+    @classmethod
+    def desde_dict(cls, d: Mapping[str, Any]) -> "Normalizador":
+        """Inversa de `a_dict`."""
+        centro, escala = [], []
+        for c in d["centro"]:
+            centro.append(float(c))
+        for e in d["escala"]:
+            escala.append(float(e))
+        return cls(tuple(d["nombres"]), tuple(d["tipos"]), tuple(centro), tuple(escala))
+
+    def guardar(self, ruta: Path) -> None:
+        """Escribe el normalizador como JSON."""
+        Path(ruta).write_text(
+            json.dumps(self.a_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+
+    @classmethod
+    def cargar(cls, ruta: Path) -> "Normalizador":
+        """Lee un normalizador guardado con `guardar`."""
+        return cls.desde_dict(json.loads(Path(ruta).read_text(encoding="utf-8")))
+
+
+class DatasetNormalizado:
+    """Envuelve un dataset y normaliza `casas` y `sig_casas` de cada lote."""
+
+    def __init__(self, dataset, normalizador: Normalizador) -> None:
+        self._dataset = dataset
+        self._normalizador = normalizador
+        self.n_features = dataset.n_features
+
+    def muestrear(self, n: int, generador: torch.Generator) -> Lote:
+        """Lote de `n` transiciones del dataset interno, ya normalizado."""
+        lote = self._dataset.muestrear(n, generador)
+        lote.casas = self._normalizador.aplicar(lote.casas)
+        lote.sig_casas = self._normalizador.aplicar(lote.sig_casas)
+        return lote
+
+
+class PoliticaNormalizada:
+    """Normaliza `obs.features` antes de delegar en la política interna."""
+
+    def __init__(self, politica: Politica, normalizador: Normalizador) -> None:
+        self._politica = politica
+        self._normalizador = normalizador
+
+    def elegir(self, obs: Observacion) -> int:
+        """Elige con la política interna sobre las features normalizadas."""
+        return self._politica.elegir(
+            Observacion(self._normalizador.aplicar(obs.features), obs.disponibles, obs.visitas_restantes)
+        )

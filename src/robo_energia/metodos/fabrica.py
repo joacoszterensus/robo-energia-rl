@@ -6,7 +6,7 @@ from typing import Any
 
 import torch
 
-from ..normalizacion import Normalizador
+from ..datos import Normalizador
 from .bc import BC, ConfigBC
 from .dqn import ConfigDQN, DQNOffline
 from .iql import IQL, ConfigIQL

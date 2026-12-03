@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from robo_energia.historial import DatasetHistorial, guardar_pueblo, generar_pueblo
-from robo_energia.normalizacion import (
+from robo_energia.datos import (
     DatasetNormalizado, Normalizador, PoliticaNormalizada, TIPOS_PUEBLO,
 )
 from robo_energia.pueblo import Observacion
@@ -40,17 +40,16 @@ def test_estadisticas_solo_de_entrenamiento(historial):
     assert norm_despues == norm
 
 
-def test_ida_y_vuelta(historial):
+def test_aplicar_numpy_y_tensor_coinciden_y_no_modifican_la_entrada(historial):
     carpeta, nombres = historial
     matriz, norm = _ajustar(carpeta, nombres)
     x = matriz[:500]
-    np.testing.assert_allclose(norm.invertir(norm.aplicar(x)), x, rtol=1e-5, atol=1e-5)
     t = torch.from_numpy(x.copy())
     antes = t.clone()
     y = norm.aplicar(t)
     assert isinstance(y, torch.Tensor) and y.dtype == torch.float32
     assert torch.equal(t, antes)
-    torch.testing.assert_close(norm.invertir(y), t, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(y.numpy(), norm.aplicar(x), rtol=1e-5, atol=1e-5)
 
 
 def test_binarias_y_visitada_no_se_desplazan(historial):

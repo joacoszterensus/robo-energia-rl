@@ -28,7 +28,7 @@ from robo_energia.evaluacion import evaluar_politicas, pueblos_de_test, referenc
 from robo_energia.metodos.clasificador import (  # noqa: E402
     VARIANTES, PoliticaTopK, armar_dataset, entrenar_clasificador, entrenar_regresor,
 )
-from robo_energia.normalizacion import Normalizador  # noqa: E402
+from robo_energia.datos import Normalizador  # noqa: E402
 from robo_energia.registro import cargar_config, crear_corrida, guardar_metricas  # noqa: E402
 
 

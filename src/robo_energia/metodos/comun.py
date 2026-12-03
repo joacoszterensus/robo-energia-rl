@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 
-from ..datos import DatasetEntrenamiento, Lote
+from ..datos import Lote
 from ..pueblo import Observacion, Politica
 from ..redes import RedPolitica
 
@@ -126,7 +126,7 @@ def evaluar(
 
 def entrenar(
     metodo: MetodoOffline,
-    dataset: DatasetEntrenamiento,
+    dataset,
     pasos: int,
     tam_lote: int,
     generador: torch.Generator,
