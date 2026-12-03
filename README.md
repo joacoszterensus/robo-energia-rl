@@ -232,7 +232,8 @@ PYTHONPATH=src python scripts/generar_historial.py --config configs/historial.ya
 PYTHONPATH=src python scripts/evaluar_reglas.py --historial data/processed/historial/e005
 ```
 
-Copia el resumen a `outputs/results/reglas_<variante>.csv`. Ninguna regla supera al criterio sin
+Copia el resumen a `outputs/results/reglas_<variante>.csv`. Con `--solo-referencias` evalúa solo azar,
+criterio y oráculo y deja `outputs/results/referencias_<variante>.csv`. Ninguna regla supera al criterio sin
 exploración (20,2 %); IQL muestreada acierta 30,1 %.
 
 ## Contrato y registro de corridas
