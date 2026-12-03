@@ -36,8 +36,10 @@ def test_dataset_usa_solo_las_visitas_y_sus_features_previas(tmp_path, escribir_
     dataset = armar_dataset(tmp_path, "test")
     assert dataset.features.shape == (len(historial), historial.n_features)
     assert dataset.nombres_features == historial.nombres_features
-    transiciones = [historial.transicion(i) for i in range(len(historial))]
-    esperadas = [t.obs.features[t.accion] for t in transiciones]
+    esperadas = []
+    for i in range(len(historial)):
+        transicion = historial.transicion(i)
+        esperadas.append(transicion.obs.features[transicion.accion])
     np.testing.assert_array_equal(dataset.features, esperadas)
     np.testing.assert_array_equal(dataset.hallazgo, guardado["hallazgo"])
     np.testing.assert_array_equal(dataset.cobro_kwh, guardado["cobro_kwh"])
@@ -49,7 +51,9 @@ def test_cobro_guardado_coincide_con_la_visita(usar_balance):
     arrays = generar_pueblo(parametros, CRITERIO_CHICO, 5, SEMILLA_CRITERIO_CHICO)
     pueblo = Pueblo(**parametros)
     pueblo.reset(5)
-    cobros = [pueblo.step(casa)[-1].get("cobro_kwh", np.nan) for casa in arrays["accion"]]
+    cobros = []
+    for casa in arrays["accion"]:
+        cobros.append(pueblo.step(casa)[-1].get("cobro_kwh", np.nan))
     np.testing.assert_array_equal(arrays["cobro_kwh"], cobros)
     if usar_balance:
         assert (arrays["cobro_kwh"] > 0).any()
@@ -145,23 +149,33 @@ def test_script_clasificador_punta_a_punta(tmp_path, escribir_historial):
         assert guardadas["prob"].clasificador.random_state == 2
 
     metricas = _leer(corrida / "metricas.csv")
-    por_politica = {fila["politica"]: fila for fila in metricas}
+    por_politica = {}
+    pueblos = set()
+    for fila in metricas:
+        por_politica[fila["politica"]] = fila
+        pueblos.add(fila["semilla_pueblo"])
     variantes = ("prob", "valor", "prob_sin_revisita", "valor_sin_revisita")
-    nombres = {f"clf_{tipo}_{variante}" for tipo in ("logistica", "gbm") for variante in variantes}
-    assert set(por_politica) == nombres | {"azar", "criterio", "oraculo"}
-    assert len(metricas) == 11 and {f["semilla_pueblo"] for f in metricas} == {"99"}
+    nombres = {"azar", "criterio", "oraculo"}
+    for tipo in ("logistica", "gbm"):
+        for variante in variantes:
+            nombres.add(f"clf_{tipo}_{variante}")
+    assert set(por_politica) == nombres
+    assert len(metricas) == 11 and pueblos == {"99"}
     y = armar_dataset(historial, "test", [99]).hallazgo
     assert int(por_politica["criterio"]["hallazgos"]) == y.sum()
 
     resumen = _leer(corrida / "resumen.csv")
-    columnas = ["politica", "n_semillas", "n_pueblos"] + [
-        f"{metrica}_{estadistico}" for metrica in METRICAS_RESUMEN
-        for estadistico in ("media", "desvio_semillas", "desvio_pueblos")
-    ]
-    # Mismas columnas que entrenar_pueblo.py, en el mismo orden; #14 puede agregar otras (p. ej. IC) al final.
+    columnas = ["politica", "n_semillas", "n_pueblos"]
+    for metrica in METRICAS_RESUMEN:
+        for estadistico in ("media", "desvio_semillas", "desvio_pueblos"):
+            columnas.append(f"{metrica}_{estadistico}")
+    # Mismas columnas que entrenar_pueblo.py, en el mismo orden; puede haber otras (p. ej. IC) al final.
     assert list(resumen[0])[:len(columnas)] == columnas
     filas = _leer(corrida / "clasificacion.csv")
-    assert len(filas) == 4 and {f["split"] for f in filas} == {"test", "validacion"}
+    splits = set()
+    for fila in filas:
+        splits.add(fila["split"])
+    assert len(filas) == 4 and splits == {"test", "validacion"}
     for fila in filas:
         assert int(fila["n_visitas_historial"]) == 72
         assert 0 <= float(fila["auc"]) <= 1 and np.isfinite(float(fila["log_loss"]))

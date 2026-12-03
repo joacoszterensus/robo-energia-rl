@@ -7,14 +7,18 @@ import pytest
 import yaml
 
 from robo_energia import analisis
+from robo_energia.evaluacion import correr_episodio, evaluar_comportamiento, pueblos_de_test, referencias
 
 METODOS = {"bc": {"tipo": "bc"}, "iql": {"tipo": "iql"}, "iql_t05": {"tipo": "iql", "tau": 0.5}}
 
 
 def _resumen(politicas):
+    medias = []
+    for i in range(len(politicas)):
+        medias.append(10.0 + i)
     return pd.DataFrame({
         "politica": politicas,
-        "aciertos_pct_media": [10.0 + i for i in range(len(politicas))],
+        "aciertos_pct_media": medias,
         "aciertos_pct_desvio_semillas": [0.5] * len(politicas),
     })
 
@@ -90,7 +94,9 @@ def test_tabla_se_queda_con_la_ultima_corrida_del_mismo_historial(tmp_path):
 
 
 def test_formatear_tabla(tmp_path):
-    corridas = [analisis.cargar_corrida(_corrida(tmp_path, h)) for h in ("e005", "e020")]
+    corridas = []
+    for historial in ("e005", "e020"):
+        corridas.append(analisis.cargar_corrida(_corrida(tmp_path, historial)))
     pivote = analisis.formatear_tabla(analisis.tabla_resultados(corridas))
     assert list(pivote.index) == ["azar", "criterio", "bc_greedy"]
     assert pivote.loc["azar", "e005"] == "10.0 ± 0.5"
@@ -125,3 +131,23 @@ def test_main_crea_salidas(tmp_path):
         assert (salida / "results" / nombre).exists()
     assert (salida / "figures" / "aciertos_e005.png").exists()
     assert (salida / "figures" / "e2_valor_corrida_e005.png").exists()
+
+
+def test_neto_semanal_acumula_la_recompensa_economica_del_episodio(tmp_path, escribir_historial):
+    manifiesto = escribir_historial(tmp_path, test=(99, 100))
+    crear, semillas = pueblos_de_test(manifiesto)
+    fabrica = referencias(manifiesto)["criterio"]
+    filas = pd.DataFrame(evaluar_comportamiento(crear, semillas, {"criterio": fabrica}))
+    config = crear().configuracion
+    semanas = config.visitas_por_episodio // config.visitas_por_semana
+    assert sorted(filas["semana"].unique()) == list(range(1, semanas + 1))
+
+    resumen = analisis.neto_semanal(filas)
+    assert len(resumen) == semanas
+    totales = []
+    for semilla in semillas:
+        metricas, _ = correr_episodio(crear(), semilla, fabrica)
+        totales.append(metricas["recompensa_economica_total"])
+    assert np.isfinite(totales).all()
+    ultimo = resumen.loc[resumen["semana"] == semanas, "neto_acumulado_ars_media"].item()
+    assert ultimo == pytest.approx(np.mean(totales))

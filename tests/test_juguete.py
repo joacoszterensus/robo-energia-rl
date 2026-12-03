@@ -63,15 +63,15 @@ def test_cantidad_de_ladrones_estable_y_encontrado_no_vuelve_a_robar():
 
 def test_orden_de_referencias():
     semillas = range(100, 130)
-    ret = {
-        nombre: evaluar(PuebloJuguete, crear, semillas)["aciertos_pct"]
-        for nombre, crear in {
-            "azar": lambda a: _azar(np.random.default_rng(0)),
-            "comportamiento": lambda a: PoliticaComportamientoJuguete(0.1, np.random.default_rng(0)),
-            "optima": lambda a: PoliticaOptimaObservable(np.random.default_rng(0)),
-            "oraculo": PoliticaOraculoJuguete,
-        }.items()
+    creadores = {
+        "azar": lambda a: _azar(np.random.default_rng(0)),
+        "comportamiento": lambda a: PoliticaComportamientoJuguete(0.1, np.random.default_rng(0)),
+        "optima": lambda a: PoliticaOptimaObservable(np.random.default_rng(0)),
+        "oraculo": PoliticaOraculoJuguete,
     }
+    ret = {}
+    for nombre, crear in creadores.items():
+        ret[nombre] = evaluar(PuebloJuguete, crear, semillas)["aciertos_pct"]
     assert ret["azar"] < ret["comportamiento"] < ret["optima"] < ret["oraculo"] == 100
 
 
@@ -88,8 +88,13 @@ def test_prob_accion_del_comportamiento():
 def test_historial_es_reproducible():
     a, b = generar_historial(3, 0.1, 5), generar_historial(3, 0.1, 5)
     assert len(a) == 90
-    assert [t.accion for t in a] == [t.accion for t in b]
-    assert sum(t.done for t in a) == 3
+    acciones_a, acciones_b, terminos = [], [], 0
+    for ta, tb in zip(a, b):
+        acciones_a.append(ta.accion)
+        acciones_b.append(tb.accion)
+        terminos += ta.done
+    assert acciones_a == acciones_b
+    assert terminos == 3
 
 
 def test_inspeccion_sin_hallazgo_queda_registrada():

@@ -2,12 +2,16 @@ import numpy as np
 import pytest
 import torch
 
-from robo_energia.datos import DatasetOffline
-from robo_energia.pueblo import Observacion, Transicion
-from robo_energia.juguete import PuebloJuguete, generar_historial
-from robo_energia.metodos import BC, IQL, ConfigDQN, ConfigIQL, DQNOffline, perdida_expectil
+from robo_energia.datos import DatasetNormalizado, DatasetOffline, Normalizador, TIPOS_PUEBLO
+from robo_energia.historial import DatasetHistorial
+from robo_energia.juguete import generar_historial, PuebloJuguete
+from robo_energia.metodos import (
+    cargar_modelo, crear_metodo, guardar_modelo, perdida_expectil, resolver_dispositivo, BC,
+    ConfigDQN, ConfigIQL, DQNOffline, IQL,
+)
+from robo_energia.metodos.comun import a_tensores, entrenar, PoliticaGreedy, PoliticaMuestreada
 from robo_energia.metodos.iql import pesos_awr
-from robo_energia.metodos.comun import PoliticaGreedy, PoliticaMuestreada, entrenar
+from robo_energia.pueblo import Observacion, Transicion
 from robo_energia.redes import RedPolitica
 
 
@@ -61,7 +65,9 @@ def test_metodos_entrenan_sin_nan_y_eligen_casas_validas(dataset, crear):
     metodo = crear()
     historia = entrenar(metodo, dataset, 20, 32, torch.Generator().manual_seed(0), cada=10)
     assert len(historia) == 2
-    assert all(np.isfinite(v) for fila in historia for v in fila.values())
+    for fila in historia:
+        for valor in fila.values():
+            assert np.isfinite(valor)
     ambiente = PuebloJuguete()
     obs, politica, done = ambiente.reset(0), metodo.politica(), False
     while not done:
@@ -113,10 +119,13 @@ def test_politica_muestreada_respeta_mascara_y_es_reproducible():
     )
     a = PoliticaMuestreada(red, np.random.default_rng(7))
     b = PoliticaMuestreada(red, np.random.default_rng(7))
-    sec_a = [a.elegir(obs) for _ in range(100)]
-    sec_b = [b.elegir(obs) for _ in range(100)]
+    sec_a, sec_b = [], []
+    for _ in range(100):
+        sec_a.append(a.elegir(obs))
+        sec_b.append(b.elegir(obs))
     assert sec_a == sec_b
-    assert all(obs.disponibles[c] for c in sec_a)
+    for casa in sec_a:
+        assert obs.disponibles[casa]
     assert len(set(sec_a)) > 1
 
 
@@ -127,7 +136,8 @@ def test_politica_muestreada_con_logit_enorme_elige_siempre_esa_casa():
 
     obs = Observacion(np.zeros((4, 1), np.float32), np.array([True, True, True, True]), 1)
     politica = PoliticaMuestreada(RedFalsa(), np.random.default_rng(0))
-    assert all(politica.elegir(obs) == 2 for _ in range(30))
+    for _ in range(30):
+        assert politica.elegir(obs) == 2
 
 
 def test_dqn_doble_ignora_siguiente_estado_terminal():
@@ -158,3 +168,75 @@ def test_sin_revisita_nunca_elige_casa_con_memoria_si_hay_otra():
     assert politica.elegir(obs_una) == 1
     # No modifica la observación original.
     assert obs.disponibles.all()
+
+
+_PARAMS = {"bc": {"tipo": "bc"}, "dqn": {"tipo": "dqn"}, "iql": {"tipo": "iql", "tau": 0.7, "beta": 10.0}}
+
+
+@pytest.mark.parametrize("tipo", ["bc", "dqn", "iql"])
+def test_guardar_cargar_da_la_misma_politica(tipo, tmp_path, escribir_historial):
+    manifiesto = escribir_historial(tmp_path / "hist")
+    nombres = tuple(manifiesto["features"])
+    ds = DatasetHistorial(tmp_path / "hist", "entrenamiento")
+    norm = Normalizador.ajustar(ds.matriz_features(), nombres, TIPOS_PUEBLO)
+
+    torch.manual_seed(0)
+    metodo = crear_metodo(tipo, _PARAMS[tipo], len(nombres))
+    entrenar(metodo, DatasetNormalizado(ds, norm), 3, 16, torch.Generator().manual_seed(0))
+    ruta = tmp_path / "modelos" / f"{tipo}_s0.pt"
+    guardar_modelo(
+        ruta, nombre=tipo, tipo=tipo, params=_PARAMS[tipo], metodo=metodo, normalizador=norm,
+        nombres_features=nombres, semilla=0, pasos=3,
+    )
+    cargado, norm2, meta = cargar_modelo(ruta)
+    assert norm2 == norm
+    assert meta["tipo"] == tipo and meta["semilla"] == 0 and meta["pasos"] == 3
+
+    observaciones = []
+    for i in (0, 10, 40, 100, 140):
+        observaciones.append(ds.transicion(i).obs)
+    for obs in observaciones:
+        obs = type(obs)(norm.aplicar(obs.features), obs.disponibles, obs.visitas_restantes)
+        casas, visitas, _ = a_tensores(obs)
+        for nombre, red in metodo.modulos().items():
+            red.eval()
+            a = red.red_puntajes(casas, visitas) if nombre == "pi" else red(casas, visitas)
+            otra = cargado.modulos()[nombre]
+            b = otra.red_puntajes(casas, visitas) if nombre == "pi" else otra(casas, visitas)
+            assert torch.equal(a, b)
+        assert metodo.politica().elegir(obs) == cargado.politica().elegir(obs)
+        if tipo == "iql":
+            assert metodo.politica_q().elegir(obs) == cargado.politica_q().elegir(obs)
+        if tipo != "bc":
+            casas, visitas, _ = a_tensores(obs)
+            accion = torch.tensor([metodo.politica().elegir(obs)])
+            va, vb = metodo.estimar_valor(casas, visitas, accion), cargado.estimar_valor(casas, visitas, accion)
+            assert set(va) == set(vb)
+            for clave in va:
+                assert torch.equal(va[clave], vb[clave])
+        if tipo != "dqn":
+            pa = metodo.politica_muestreada(np.random.default_rng(1))
+            pb = cargado.politica_muestreada(np.random.default_rng(1))
+            sec_a, sec_b = [], []
+            for _ in range(5):
+                sec_a.append(pa.elegir(obs))
+                sec_b.append(pb.elegir(obs))
+            assert sec_a == sec_b
+
+
+def test_tipo_desconocido_es_error():
+    with pytest.raises(ValueError):
+        crear_metodo("clasificador", {}, 9)
+    with pytest.raises(ValueError):
+        crear_metodo("raro", {}, 9)
+
+
+def test_resolver_dispositivo():
+    assert resolver_dispositivo("auto") in ("cpu", "cuda")
+    assert resolver_dispositivo("cpu") == "cpu"
+
+
+@pytest.mark.skipif(torch.cuda.is_available(), reason="hay CUDA")
+def test_cuda_sin_cuda_es_error():
+    with pytest.raises(ValueError):
+        resolver_dispositivo("cuda")

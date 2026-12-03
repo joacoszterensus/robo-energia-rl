@@ -2,12 +2,10 @@ import numpy as np
 import pytest
 import torch
 
-from robo_energia.historial import DatasetHistorial, guardar_pueblo, generar_pueblo
-from robo_energia.datos import (
-    DatasetNormalizado, Normalizador, PoliticaNormalizada, TIPOS_PUEBLO,
-)
+from conftest import CRITERIO_CHICO, PARAMETROS_CHICO, SEMILLA_CRITERIO_CHICO
+from robo_energia.datos import DatasetNormalizado, Normalizador, PoliticaNormalizada, TIPOS_PUEBLO
+from robo_energia.historial import generar_pueblo, guardar_pueblo, DatasetHistorial
 from robo_energia.pueblo import Observacion
-from conftest import CRITERIO_CHICO, PARAMETROS_CHICO, SEMILLA_CRITERIO_CHICO  # noqa: E402
 
 
 @pytest.fixture

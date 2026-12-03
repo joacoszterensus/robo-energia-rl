@@ -1,4 +1,4 @@
-"""Fixtures compartidas: un historial chico en disco con la misma forma que el real (#15)."""
+"""Fixtures compartidas: un historial chico en disco con la misma forma que el real."""
 
 import numpy as np
 import pytest
