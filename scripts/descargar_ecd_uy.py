@@ -1,4 +1,16 @@
-"""Descarga y agregación mensual del consumo residencial de ECD-UY (#2)."""
+"""Descarga y agregación mensual del consumo residencial de ECD-UY.
+
+Uso:
+    PYTHONPATH=src python scripts/descargar_ecd_uy.py --listar        # mes, bytes y MD5, sin bajar nada
+    PYTHONPATH=src python scripts/descargar_ecd_uy.py                 # baja y agrega todos los meses
+    PYTHONPATH=src python scripts/descargar_ecd_uy.py --meses 201901  # solo ese mes
+    PYTHONPATH=src python scripts/descargar_ecd_uy.py --consolidar    # arma la muestra con los agregados locales
+
+Cada mes se descarga de Figshare, se verifica por MD5, se agrega por hogar y mes de Montevideo y se borra
+el crudo. `--consolidar` filtra los hogares con cobertura suficiente, sortea la muestra de entrenamiento y
+test y deja `consumo_mensual.parquet`, `hogares.parquet` y `estadisticas.csv` en `data/processed/ecd_uy/`.
+Necesita `pyarrow` y red; cada paso queda registrado en `runs/`.
+"""
 
 import argparse
 import calendar
@@ -73,7 +85,9 @@ def _archivo_de(articulo: dict, nombre: str) -> dict | None:
 
 
 def _archivos_mensuales(articulos: list[dict], meses: tuple[int, ...]):
-    por_titulo = {articulo["title"]: articulo for articulo in articulos}
+    por_titulo = {}
+    for articulo in articulos:
+        por_titulo[articulo["title"]] = articulo
     for mes in meses:
         titulo = f"{PREFIJO_THC}{mes}.csv.tar.gz"
         articulo = por_titulo.get(titulo)
@@ -85,7 +99,10 @@ def _archivos_mensuales(articulos: list[dict], meses: tuple[int, ...]):
 
 
 def _archivo_clientes(articulos: list[dict]) -> dict:
-    candidatos = [a for a in articulos if not a["title"].startswith((PREFIJO_THC, "THC-REDUCED-"))]
+    candidatos = []
+    for articulo in articulos:
+        if not articulo["title"].startswith((PREFIJO_THC, "THC-REDUCED-")):
+            candidatos.append(articulo)
     for articulo in sorted(candidatos, key=lambda a: "customer" not in a["title"].lower()):
         archivo = _archivo_de(articulo, "customers.csv")
         if archivo is not None:
@@ -121,9 +138,10 @@ def descargar(archivo: dict, destino: Path) -> None:
 
 
 def _sumar(tabla: pa.Table) -> pa.Table:
-    return tabla.group_by(["id", "mes"], use_threads=False).aggregate(
-        [(columna, "sum") for columna in MEDIDAS]
-    ).rename_columns(["id", "mes", *MEDIDAS])
+    sumas = []
+    for columna in MEDIDAS:
+        sumas.append((columna, "sum"))
+    return tabla.group_by(["id", "mes"], use_threads=False).aggregate(sumas).rename_columns(["id", "mes", *MEDIDAS])
 
 
 def _agregar_lote(lote: pa.RecordBatch) -> pa.Table:
@@ -255,10 +273,9 @@ def _leer_mensuales(rutas: list[Path]) -> tuple[pd.DataFrame, dict, dict]:
 
 
 def _seleccionar_hogares(consumo: pd.DataFrame, clientes: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
-    minimos = {
-        mes: (COBERTURA_PCT * 96 * calendar.monthrange(*divmod(mes, 100))[1] + 99) // 100
-        for mes in MESES_COMPLETOS
-    }
+    minimos = {}
+    for mes in MESES_COMPLETOS:
+        minimos[mes] = (COBERTURA_PCT * 96 * calendar.monthrange(*divmod(mes, 100))[1] + 99) // 100
     cobertura = consumo["n_registros"] - consumo["n_outliers"]
     meses_validos = consumo.loc[cobertura >= consumo["mes"].map(minimos)].groupby("id").size()
     suficientes = meses_validos.index[meses_validos == len(MESES_COMPLETOS)]
@@ -286,7 +303,9 @@ def _estadisticas(consumo: pd.DataFrame, conteos: dict) -> list[dict]:
         "meses_en_cero_pct": 100 * consumo["kwh"].eq(0).mean(),
         "registros_outliers_muestra": consumo["n_outliers"].sum(),
     }
-    filas = [{"metrica": metrica, "mes_calendario": "", "valor": valor} for metrica, valor in valores.items()]
+    filas = []
+    for metrica, valor in valores.items():
+        filas.append({"metrica": metrica, "mes_calendario": "", "valor": valor})
     for mes, media in consumo.groupby(consumo["mes"] % 100)["kwh"].mean().items():
         filas.append({"metrica": "estacionalidad_kwh", "mes_calendario": mes, "valor": media})
     return filas
@@ -295,8 +314,13 @@ def _estadisticas(consumo: pd.DataFrame, conteos: dict) -> list[dict]:
 def consolidar() -> Path:
     """Filtra, sortea hogares y guarda consumos de los meses completos."""
     clientes_csv = CRUDOS / "customers.csv"
-    rutas = [_ruta_mensual(mes) for mes in MESES_FUENTE]
-    faltantes = [ruta.name for ruta in [clientes_csv, *rutas] if not ruta.is_file()]
+    rutas = []
+    for mes in MESES_FUENTE:
+        rutas.append(_ruta_mensual(mes))
+    faltantes = []
+    for ruta in [clientes_csv, *rutas]:
+        if not ruta.is_file():
+            faltantes.append(ruta.name)
     if faltantes:
         raise ValueError(f"Faltan archivos para consolidar. Corré primero la descarga: {', '.join(faltantes)}")
     consumo, md5_fuentes, md5_mensuales = _leer_mensuales(rutas)
