@@ -53,7 +53,10 @@ def test_sorteo_reproducible_sin_reposicion_y_meses_ciclicos(series_ecd):
     consumo = pueblo._consumo_base.copy()
     hogares = consumo[0].astype(int)
     assert len(set(hogares)) == 2
-    serie = np.column_stack([series_ecd["entrenamiento"][id_hogar] for id_hogar in hogares])
+    columnas = []
+    for id_hogar in hogares:
+        columnas.append(series_ecd["entrenamiento"][id_hogar])
+    serie = np.column_stack(columnas)
     np.testing.assert_array_equal(consumo[:22], serie)
     np.testing.assert_array_equal(consumo[22:], serie[:2])
     np.testing.assert_array_equal(consumo[1], 0)
@@ -137,6 +140,9 @@ def test_historial_y_evaluacion_usan_grupos_disjuntos(series_ecd, tmp_path, monk
         pueblo = crear()
         np.testing.assert_array_equal(pueblo.reset(semilla).features[:, 0], arrays["fotos"][0, 0])
         _, pasos = correr_episodio(pueblo, semilla, referencias(manifiesto)["criterio"])
-        assert [paso["accion"] for paso in pasos] == arrays["accion"].tolist()
+        acciones = []
+        for paso in pasos:
+            acciones.append(paso["accion"])
+        assert acciones == arrays["accion"].tolist()
         crear_anterior, _ = pueblos_de_test(dict(manifiesto, grupo_hogares="test"))
         np.testing.assert_array_equal(crear_anterior().reset(semilla).features, pueblo.reset(semilla).features)

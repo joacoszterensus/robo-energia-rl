@@ -25,7 +25,9 @@ def _epoch(mes, dia, hora=0):
 
 
 def _escribir_tar(ruta, filas):
-    contenido = "datetime,id,value\n" + "".join(f"{fecha},{id_hogar},{valor}\n" for fecha, id_hogar, valor in filas)
+    contenido = "datetime,id,value\n"
+    for fecha, id_hogar, valor in filas:
+        contenido += f"{fecha},{id_hogar},{valor}\n"
     datos = contenido.encode("utf-8")
     with tarfile.open(ruta, "w:gz") as tar:
         miembro = tarfile.TarInfo("mediciones/consumo.csv")
@@ -88,8 +90,9 @@ def _preparar_sintetico(tmp_path, monkeypatch, raiz_runs):
             fecha = _epoch(2, 1, 3) + intervalo * 900
             valor = 11 if (id_hogar, intervalo) == ("003", 0) else kwh_febrero
             febrero.append((fecha, id_hogar, valor))
-    archivos = [_escribir_tar(tmp_path / f"{ecd.PREFIJO_THC}{mes}.csv.tar.gz", filas)
-                for mes, filas in zip(ecd.MESES_FUENTE, (enero, febrero))]
+    archivos = []
+    for mes, filas in zip(ecd.MESES_FUENTE, (enero, febrero)):
+        archivos.append(_escribir_tar(tmp_path / f"{ecd.PREFIJO_THC}{mes}.csv.tar.gz", filas))
     clientes = tmp_path / "customers.csv"
     clientes.write_text(
         "customer_id,tariff,department\n001,TCBT,Montevideo\n002,TRS,Canelones\n003,TCB,Salto\n004,TCB,Rocha\n",
@@ -124,9 +127,10 @@ def test_cada_grupo_alcanza_para_un_pueblo_sin_reposicion():
 
 def test_cuenta_lecturas_invalidas_sin_sumarlas(tmp_path):
     fecha = _epoch(1, 2)
-    ruta = _escribir_tar(tmp_path / "consumo.tar.gz", [
-        (fecha + intervalo * 900, "001", valor) for intervalo, valor in enumerate(("", -1, "inf", 0, 2))
-    ])
+    filas = []
+    for intervalo, valor in enumerate(("", -1, "inf", 0, 2)):
+        filas.append((fecha + intervalo * 900, "001", valor))
+    ruta = _escribir_tar(tmp_path / "consumo.tar.gz", filas)
     assert ecd.agregar_tar(ruta).to_pylist() == [
         {"id": "001", "mes": 201901, "kwh": 2.0, "n_registros": 5, "n_ceros": 1, "n_outliers": 3},
     ]
@@ -137,10 +141,10 @@ def test_listar_muestra_metadatos_sin_bajar_archivos(tmp_path, monkeypatch, caps
     ecd.main(["--listar"])
     assert not descargas
     assert not ecd.CRUDOS.exists()
-    assert capsys.readouterr().out.splitlines() == ["mes\tbytes\tmd5", *[
-        f"{mes}\t{ruta.stat().st_size}\t{hashlib.md5(ruta.read_bytes()).hexdigest()}"
-        for mes, ruta in zip(ecd.MESES_FUENTE, archivos[:2])
-    ]]
+    esperadas = ["mes\tbytes\tmd5"]
+    for mes, ruta in zip(ecd.MESES_FUENTE, archivos[:2]):
+        esperadas.append(f"{mes}\t{ruta.stat().st_size}\t{hashlib.md5(ruta.read_bytes()).hexdigest()}")
+    assert capsys.readouterr().out.splitlines() == esperadas
 
 
 def test_descarga_rechaza_md5_incorrecto(tmp_path, monkeypatch):
@@ -166,10 +170,14 @@ def test_reanuda_y_consolida_con_hogares_disjuntos(tmp_path, monkeypatch):
     config = yaml.safe_load((corrida / "config.yaml").read_text(encoding="utf-8"))
     assert config["semilla"] == ecd.SEMILLA
     assert config["commit"]
-    assert config["md5_fuentes"] == {ruta.name: hashlib.md5(ruta.read_bytes()).hexdigest() for ruta in archivos}
-    assert config["md5_agregados_mensuales"] == {
-        ruta.name: hashlib.md5(ruta.read_bytes()).hexdigest() for ruta in ecd.PROCESADOS.glob("mensual_*.parquet")
-    }
+    md5_fuentes = {}
+    for ruta in archivos:
+        md5_fuentes[ruta.name] = hashlib.md5(ruta.read_bytes()).hexdigest()
+    assert config["md5_fuentes"] == md5_fuentes
+    md5_agregados = {}
+    for ruta in ecd.PROCESADOS.glob("mensual_*.parquet"):
+        md5_agregados[ruta.name] = hashlib.md5(ruta.read_bytes()).hexdigest()
+    assert config["md5_agregados_mensuales"] == md5_agregados
 
     hogares = pd.read_parquet(ecd.PROCESADOS / "hogares.parquet")
     entrenamiento = set(hogares.loc[hogares["grupo"] == "entrenamiento", "id"])
