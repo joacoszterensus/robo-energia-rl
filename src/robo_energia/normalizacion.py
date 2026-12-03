@@ -19,7 +19,7 @@ from numpy.typing import NDArray
 from torch import Tensor
 
 from .datos import DatasetEntrenamiento, Lote
-from .interfaces import Observacion, Politica
+from .pueblo import Observacion, Politica
 
 TIPOS = ("identidad", "z", "log_z")
 TIPOS_PUEBLO: dict[str, str] = {

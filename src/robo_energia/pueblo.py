@@ -1,13 +1,126 @@
-"""Pueblo con consumos sintéticos o reales e inspecciones semanales."""
+"""Simulador del pueblo: observaciones, recetas de robo, el pueblo y las políticas de referencia."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Protocol
 
 import numpy as np
 from numpy.typing import NDArray
 
-from .interfaces import Observacion
-from .robos import sortear_tramo
+
+@dataclass
+class Observacion:
+    """Información disponible para elegir la próxima visita.
+
+    `features` tiene forma `[n_casas, n_features]` y dtype `float32`.
+    `disponibles` es una máscara booleana de forma `[n_casas]`; `True`
+    indica que se puede visitar esa casa. El índice de cada casa empieza
+    en cero y corresponde a su fila durante todo el episodio.
+    `visitas_restantes` cuenta las visitas pendientes de la semana actual.
+    """
+
+    features: NDArray[np.float32]
+    disponibles: NDArray[np.bool_]
+    visitas_restantes: int
+
+
+class Politica(Protocol):
+    """Regla de decisión que recibe la observación del ambiente."""
+
+    def elegir(self, obs: Observacion) -> int:
+        """Devolver el índice de una casa disponible en `obs`."""
+        ...
+
+
+@dataclass
+class Transicion:
+    """Una visita del historial: la observación antes y después de elegir `accion`.
+
+    `r_simple` es la recompensa de detección y `r_economica`, la económica
+    (`None` si no se puede calcular). `prob_accion` es la probabilidad con la
+    que el criterio de la empresa eligió esa casa (`None` si se desconoce).
+    """
+
+    obs: Observacion
+    accion: int
+    r_simple: float
+    r_economica: float | None
+    gamma: float
+    siguiente_obs: Observacion
+    done: bool
+    prob_accion: float | None
+
+
+_FACTOR = (0.1, 0.8)
+_PROB_CORTE = 0.5
+_DURACION_CORTE = (0.1, 0.6)
+_FRECUENCIAS = np.array([51_083, 22_973, 44_349, 41_460])  # filas Theft1..Theft4 de df.csv
+_PESOS = _FRECUENCIAS / _FRECUENCIAS.sum()
+
+
+def h1(
+    consumo: NDArray, rng: np.random.Generator, *, alfa: float | None = None,
+) -> NDArray[np.float64]:
+    """TDD2022 usa un único factor U(0,1; 0,8) para todo el tramo."""
+    if alfa is None:
+        alfa = rng.uniform(*_FACTOR)
+    elif not _FACTOR[0] <= alfa <= _FACTOR[1]:
+        raise ValueError("alfa debe estar entre 0,1 y 0,8.")
+    return consumo * alfa
+
+
+def h2(
+    consumo: NDArray, rng: np.random.Generator, *,
+    p_corte: float = _PROB_CORTE, duracion: tuple[float, float] = _DURACION_CORTE,
+) -> NDArray[np.float64]:
+    """TDD2022 usa cortes horarios; suponemos p=0,5 y d~U(0,1; 0,6) por mes.
+
+    Suponemos que la fracción de energía omitida es la fracción de tiempo d.
+    Con d=1 se omite todo el consumo del mes si hay corte.
+    """
+    desde, hasta = duracion
+    if not 0 <= p_corte <= 1 or not 0 <= desde <= hasta <= 1:
+        raise ValueError("La probabilidad y las duraciones de corte deben estar entre 0 y 1.")
+    corte = rng.random(consumo.shape) < p_corte
+    fraccion_omitida = rng.uniform(desde, hasta, size=consumo.shape)
+    return consumo * (1 - fraccion_omitida * corte)
+
+
+def h3(consumo: NDArray, rng: np.random.Generator) -> NDArray[np.float64]:
+    """TDD2022 sortea U(0,1; 0,8) por hora; acá lo sorteamos por mes.
+
+    Con sorteos horarios la suma mensual se concentraría cerca de 0,45 del total.
+    """
+    return consumo * rng.uniform(*_FACTOR, size=consumo.shape)
+
+
+def h4(
+    consumo: NDArray, consumo_tipico: float, rng: np.random.Generator,
+) -> NDArray[np.float64]:
+    """TDD2022 aplica U(0,1; 0,8) al promedio; acá usamos el típico de la casa.
+
+    Sorteamos por mes y limitamos el resultado al consumo real de ese mes.
+    """
+    factura = consumo_tipico * rng.uniform(*_FACTOR, size=consumo.shape)
+    return np.minimum(consumo, factura)
+
+
+def sortear_tramo(
+    consumo: NDArray, consumo_tipico: float, rng: np.random.Generator,
+) -> tuple[NDArray[np.float64], float]:
+    """Sortea la receta y devuelve facturas y fracción esperada en un mes típico."""
+    receta = rng.choice(len(_PESOS), p=_PESOS)
+    if receta == 0:
+        alfa = rng.uniform(*_FACTOR)
+        return h1(consumo, rng, alfa=alfa), alfa
+    if receta == 1:
+        fraccion_esperada = 1 - _PROB_CORTE * (sum(_DURACION_CORTE) / 2)
+        return h2(consumo, rng), fraccion_esperada
+    if receta == 2:
+        return h3(consumo, rng), sum(_FACTOR) / 2
+    # En el mes típico el tope de h4 nunca entra porque el factor es menor que 1.
+    return h4(consumo, consumo_tipico, rng), sum(_FACTOR) / 2
+
 
 NOMBRES_FEATURES = (
     "consumo_facturado_kwh",
@@ -114,22 +227,22 @@ class ConfiguracionPueblo:
 
     @property
     def n_casas(self) -> int:
+        """Casas del pueblo."""
         return self.n_transformadores * self.casas_por_transformador
 
     @property
-    def visitas_por_anio(self) -> int:
-        return self.visitas_por_semana * self.semanas_por_anio
-
-    @property
     def semanas_por_episodio(self) -> int:
+        """Semanas que dura un episodio."""
         return self.semanas_por_anio * self.anios
 
     @property
     def meses_por_episodio(self) -> int:
+        """Meses que dura un episodio."""
         return _MESES_POR_ANIO * self.anios
 
     @property
     def visitas_por_episodio(self) -> int:
+        """Visitas (pasos) que dura un episodio."""
         return self.visitas_por_semana * self.semanas_por_episodio
 
     @property
@@ -168,6 +281,7 @@ class Pueblo:
 
     @property
     def nombres_features(self) -> tuple[str, ...]:
+        """Nombres de las columnas de `features`, en orden."""
         nombres = NOMBRES_FEATURES
         if self.configuracion.usar_balance:
             nombres += _NOMBRES_FEATURES_BALANCE
@@ -308,15 +422,13 @@ class Pueblo:
         recompensa = r_simple
         if config.usar_balance:
             info["balances_cerrados_kwh"] = {}
-            if fin_semana:
-                info["balances_cerrados_kwh"] = {
-                    mes_cerrado + 1: self._balances[mes_cerrado].copy()
-                    for mes_cerrado in range(mes, self._mes(semana + 1))
-                }
             # La energía perdida de los meses que cierra la visita se le imputa a ella.
-            perdida_kwh = sum(
-                float(balance.sum()) for balance in info["balances_cerrados_kwh"].values()
-            )
+            perdida_kwh = 0.0
+            if fin_semana:
+                for mes_cerrado in range(mes, self._mes(semana + 1)):
+                    balance = self._balances[mes_cerrado].copy()
+                    info["balances_cerrados_kwh"][mes_cerrado + 1] = balance
+                    perdida_kwh += float(balance.sum())
             r_economica = (
                 config.tarifa_kwh * cobro_kwh - config.costo_visita
                 - config.tarifa_kwh * perdida_kwh
@@ -348,6 +460,7 @@ class Pueblo:
         return float(config.fraccion_cobro * robo_kwh)
 
     def _mes(self, semana: int) -> int:
+        """Mes del calendario (desde cero) al que pertenece la semana."""
         return semana * _MESES_POR_ANIO // self.configuracion.semanas_por_anio
 
     def _asignar_recetas(self, casas: NDArray[np.intp]) -> None:
@@ -481,6 +594,7 @@ class Pueblo:
         self._refrescar_denuncias()
 
     def _refrescar_denuncias(self) -> None:
+        """Sortea las denuncias de la semana: más probables en las casas que roban."""
         config = self.configuracion
         probabilidades = np.where(
             self._robando, config.prob_denuncia_con_robo, config.prob_denuncia_sin_robo
@@ -488,6 +602,7 @@ class Pueblo:
         self._denuncias = self._rng_denuncias.random(config.n_casas) < probabilidades
 
     def _actualizar_historial(self) -> None:
+        """Suma las inspecciones de la semana a los antecedentes y a la tasa de hallazgos de la zona."""
         config = self.configuracion
         forma = (config.n_transformadores, config.casas_por_transformador)
         self._antecedentes_positivos |= self._hallazgos_semana
@@ -517,6 +632,7 @@ class Pueblo:
         return cambio
 
     def _observacion(self, semana: int, done: bool = False) -> Observacion:
+        """Arma lo que ve el inspector al comenzar la visita siguiente."""
         config = self.configuracion
         mes = self._mes(semana)
         meses_cerrados = config.meses_por_episodio if done else mes
@@ -556,6 +672,7 @@ class PoliticaAzar:
         self._rng = rng
 
     def elegir(self, obs: Observacion) -> int:
+        """Sortea una casa entre las disponibles."""
         return int(self._rng.choice(np.flatnonzero(obs.disponibles)))
 
 
@@ -572,6 +689,7 @@ class PoliticaReglaFija:
         self._tasa_zona = NOMBRES_FEATURES.index("tasa_hallazgos_zona")
 
     def elegir(self, obs: Observacion) -> int:
+        """Elige la casa disponible de mayor puntaje; desempata con un orden fijo."""
         if self._orden is None or self._orden.size != obs.disponibles.size:
             self._orden = np.random.default_rng(0).permutation(obs.disponibles.size)
 
@@ -596,65 +714,8 @@ class PoliticaOraculo:
         self._verdad = verdad if callable(verdad) else verdad.copy()
 
     def elegir(self, obs: Observacion) -> int:
+        """Elige un robo disponible, o la primera casa disponible si no queda ninguno."""
         verdad = self._verdad() if callable(self._verdad) else self._verdad
         robos_disponibles = verdad & obs.disponibles
         candidatas = robos_disponibles if robos_disponibles.any() else obs.disponibles
         return int(np.flatnonzero(candidatas)[0])
-
-
-def comparar_politicas(semilla: int, **parametros: int | float) -> list[dict]:
-    """Evalúa azar, regla fija y oráculo un año cada uno en el mismo pueblo.
-
-    `retorno` aplica el descuento acumulado de las transiciones previas.
-    `recompensa_total` suma las recompensas sin descuento.
-    `aciertos_pct` es el porcentaje de visitas con hallazgo. Con `usar_balance`
-    se agregan `recompensa_economica_total` y `retorno_economico`.
-    """
-    pueblo = Pueblo(**parametros)
-    semilla_azar = np.random.SeedSequence(semilla).spawn(1)[0]
-    resultados = []
-    for nombre in ("azar", "regla_fija", "oraculo"):
-        obs = pueblo.reset(semilla)
-        if nombre == "azar":
-            politica = PoliticaAzar(np.random.default_rng(semilla_azar))
-        elif nombre == "regla_fija":
-            politica = PoliticaReglaFija(pueblo.nombres_features)
-        else:
-            politica = PoliticaOraculo(pueblo.verdad_oraculo)
-        visitas = hallazgos = 0
-        casas_visitadas: set[int] = set()
-        infractores_visitados: set[int] = set()
-        retorno = recompensa_total = 0.0
-        retorno_economico = recompensa_economica_total = 0.0
-        descuento = 1.0
-        done = False
-        while not done:
-            obs, recompensa, gamma, done, info = pueblo.step(politica.elegir(obs))
-            visitas += 1
-            casas_visitadas.add(info["casa"])
-            if info["hallazgo"]:
-                hallazgos += 1
-                infractores_visitados.add(info["casa"])
-            recompensa_total += recompensa
-            retorno += descuento * recompensa
-            if pueblo.configuracion.usar_balance:
-                recompensa_economica_total += info["r_economica"]
-                retorno_economico += descuento * info["r_economica"]
-            descuento *= gamma
-
-        fila = {
-            "politica": nombre,
-            "semilla": semilla,
-            "visitas": visitas,
-            "hallazgos": hallazgos,
-            "casas_distintas": len(casas_visitadas),
-            "infractores_distintos": len(infractores_visitados),
-            "aciertos_pct": 100 * hallazgos / visitas,
-            "retorno": retorno,
-            "recompensa_total": recompensa_total,
-        }
-        if pueblo.configuracion.usar_balance:
-            fila["recompensa_economica_total"] = recompensa_economica_total
-            fila["retorno_economico"] = retorno_economico
-        resultados.append(fila)
-    return resultados

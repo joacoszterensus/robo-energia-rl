@@ -3,7 +3,7 @@ from functools import partial
 import numpy as np
 import pytest
 
-from robo_energia.robos import h1, h2, h3, h4, sortear_tramo
+from robo_energia.pueblo import h1, h2, h3, h4, sortear_tramo
 
 
 @pytest.mark.parametrize("receta", [h1, h2, h3, partial(h4, consumo_tipico=250)])

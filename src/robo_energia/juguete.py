@@ -26,7 +26,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from .interfaces import Observacion, Transicion
+from .pueblo import Observacion, Transicion
 
 NOMBRES_FEATURES_JUGUETE = (
     "senal", "denuncia", "visitada_esta_semana", "ya_encontrada", "inspeccionada_limpia"
@@ -59,7 +59,7 @@ class ConfiguracionJuguete:
 
 
 class PuebloJuguete:
-    """Implementa el contrato `Ambiente` de `interfaces.py`."""
+    """Implementa el contrato contrato de ambiente de `pueblo.py` (`reset` y `step`)."""
 
     nombres_features = NOMBRES_FEATURES_JUGUETE
 

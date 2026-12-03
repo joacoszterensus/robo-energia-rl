@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from robo_energia.interfaces import Observacion
-from robo_energia.pueblo import NOMBRES_FEATURES, PoliticaReglaFija, Pueblo, comparar_politicas
+from conftest import comparar_politicas
+from robo_energia.pueblo import NOMBRES_FEATURES, Observacion, PoliticaReglaFija, Pueblo
 
 
 def test_casas_disponibles_y_visitas_restantes():

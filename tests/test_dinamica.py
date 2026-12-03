@@ -5,9 +5,8 @@ import numpy as np
 import pytest
 import yaml
 
-from robo_energia.pueblo import (
-    NOMBRES_FEATURES, PoliticaOraculo, PoliticaReglaFija, Pueblo, comparar_politicas,
-)
+from conftest import comparar_politicas
+from robo_energia.pueblo import NOMBRES_FEATURES, PoliticaOraculo, PoliticaReglaFija, Pueblo
 
 _NOMBRE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
 _CHICO = dict(n_transformadores=4, casas_por_transformador=25, visitas_por_semana=3)

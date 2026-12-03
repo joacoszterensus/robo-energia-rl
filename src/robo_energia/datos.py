@@ -8,7 +8,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from .interfaces import Transicion
+from .pueblo import Transicion
 
 
 @dataclass

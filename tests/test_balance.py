@@ -6,7 +6,7 @@ from robo_energia.pueblo import NOMBRES_FEATURES, Pueblo
 
 def _transiciones(pueblo, semilla):
     obs = pueblo.reset(semilla)
-    for visita in range(pueblo.configuracion.visitas_por_anio):
+    for visita in range(pueblo.configuracion.visitas_por_episodio):
         casa = visita % pueblo.configuracion.visitas_por_semana
         siguiente, _, _, done, info = pueblo.step(casa)
         yield obs, siguiente, done, info

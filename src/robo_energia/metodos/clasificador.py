@@ -11,7 +11,7 @@ from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostin
 from sklearn.linear_model import LogisticRegression
 
 from ..historial import cargar_pueblo
-from ..interfaces import Observacion
+from ..pueblo import Observacion
 from ..normalizacion import Normalizador
 from ..registro import cargar_config
 from .comun import PoliticaSinRevisita

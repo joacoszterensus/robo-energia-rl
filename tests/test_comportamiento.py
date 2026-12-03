@@ -5,7 +5,7 @@ import pandas as pd
 
 from robo_energia.comportamiento import PoliticaConRegistro, evaluar_comportamiento, neto_semanal
 from robo_energia.evaluacion import correr_episodio, pueblos_de_test, referencias
-from robo_energia.interfaces import Observacion
+from robo_energia.pueblo import Observacion
 
 
 @pytest.fixture

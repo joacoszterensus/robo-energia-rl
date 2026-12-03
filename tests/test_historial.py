@@ -13,7 +13,7 @@ from robo_energia.historial import (
 )
 from robo_energia.metodos import BC, ConfigBC
 from robo_energia.metodos.comun import entrenar
-from robo_energia.interfaces import Observacion
+from robo_energia.pueblo import Observacion
 from robo_energia.pueblo import NOMBRES_FEATURES, PoliticaAzar, Pueblo
 from robo_energia.registro import cargar_config
 

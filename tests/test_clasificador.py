@@ -10,7 +10,7 @@ import yaml
 from conftest import CRITERIO_CHICO, PARAMETROS_CHICO, SEMILLA_CRITERIO_CHICO
 from robo_energia.evaluacion import METRICAS_RESUMEN
 from robo_energia.historial import DatasetHistorial, cargar_pueblo, generar_pueblo
-from robo_energia.interfaces import Observacion
+from robo_energia.pueblo import Observacion
 from robo_energia.metodos.clasificador import (
     DatasetSupervisado, PoliticaTopK, armar_dataset, entrenar_regresor,
 )

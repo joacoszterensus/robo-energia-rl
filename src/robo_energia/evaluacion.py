@@ -16,7 +16,7 @@ import torch
 from scipy.stats import t
 
 from .historial import ConfigCriterio, CriterioActual, crear_pueblo, grupo_hogares_de_split
-from .interfaces import Observacion, Politica
+from .pueblo import Observacion, Politica
 from .metodos.comun import PoliticaSinRevisita
 from .normalizacion import Normalizador, PoliticaNormalizada
 from .pueblo import PoliticaAzar, PoliticaOraculo, Pueblo

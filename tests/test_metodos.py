@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from robo_energia.datos import DatasetOffline
-from robo_energia.interfaces import Observacion, Transicion
+from robo_energia.pueblo import Observacion, Transicion
 from robo_energia.juguete import PuebloJuguete, generar_historial
 from robo_energia.metodos import BC, IQL, ConfigDQN, ConfigIQL, DQNOffline, perdida_expectil
 from robo_energia.metodos.iql import pesos_awr

@@ -6,7 +6,7 @@ from robo_energia.historial import DatasetHistorial, guardar_pueblo, generar_pue
 from robo_energia.normalizacion import (
     DatasetNormalizado, Normalizador, PoliticaNormalizada, TIPOS_PUEBLO,
 )
-from robo_energia.interfaces import Observacion
+from robo_energia.pueblo import Observacion
 from conftest import CRITERIO_CHICO, PARAMETROS_CHICO, SEMILLA_CRITERIO_CHICO  # noqa: E402
 
 

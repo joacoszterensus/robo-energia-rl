@@ -6,7 +6,7 @@ import matplotlib
 import numpy as np
 
 from robo_energia.registro import crear_corrida
-from robo_energia.robos import h1, h2, h3, h4
+from robo_energia.pueblo import h1, h2, h3, h4
 
 matplotlib.use("Agg")
 from matplotlib import pyplot as plt  # noqa: E402

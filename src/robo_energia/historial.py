@@ -26,7 +26,7 @@ from numpy.typing import NDArray
 
 from .datos import Lote
 from .ecd_uy import cargar_consumos
-from .interfaces import Observacion, Transicion
+from .pueblo import Observacion, Transicion
 from .registro import cargar_config
 from .pueblo import NOMBRES_FEATURES, ConfiguracionPueblo, Pueblo
 

@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 import numpy as np
 
 from .evaluacion import FabricaPolitica
-from .interfaces import Observacion, Politica
+from .pueblo import Observacion, Politica
 from .pueblo import Pueblo
 
 _FACTURA = "consumo_facturado_kwh"

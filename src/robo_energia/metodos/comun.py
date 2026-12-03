@@ -8,7 +8,7 @@ import torch
 from torch import Tensor, nn
 
 from ..datos import DatasetEntrenamiento, Lote
-from ..interfaces import Ambiente, Observacion, Politica
+from ..pueblo import Observacion, Politica
 from ..redes import RedPolitica
 
 
@@ -99,8 +99,8 @@ def q_de_accion(q: Tensor, accion: Tensor) -> Tensor:
 
 
 def evaluar(
-    crear_ambiente: Callable[[], Ambiente],
-    crear_politica: Callable[[Ambiente], Politica],
+    crear_ambiente: Callable[[], Any],
+    crear_politica: Callable[[Any], Politica],
     semillas: Iterable[int],
 ) -> dict[str, float]:
     """Corre un episodio por semilla y promedia retorno descontado y aciertos."""

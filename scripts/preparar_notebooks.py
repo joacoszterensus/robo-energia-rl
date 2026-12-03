@@ -39,7 +39,7 @@ from robo_energia.historial import (  # noqa: E402
 )
 from robo_energia.pueblo import Pueblo  # noqa: E402
 from robo_energia.registro import cargar_config, crear_corrida, guardar_metricas  # noqa: E402
-from robo_energia.robos import h1, h2, h3, h4  # noqa: E402
+from robo_energia.pueblo import h1, h2, h3, h4  # noqa: E402
 
 RESULTADOS = RAIZ / "outputs" / "results"
 SEMILLA_PREP = 20261130
