@@ -17,12 +17,12 @@ from threadpoolctl import threadpool_limits
 RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ / "src"))
 
-from robo_energia.comportamiento import evaluar_comportamiento, neto_semanal  # noqa: E402
+from robo_energia.analisis import neto_semanal  # noqa: E402
+from robo_energia.datos import Normalizador  # noqa: E402
 from robo_energia.evaluacion import (  # noqa: E402
-    SEMILLA_AZAR, SEMILLA_MUESTREO, politicas_de_modelo, pueblos_de_test, referencias,
+    SEMILLA_AZAR, SEMILLA_MUESTREO, evaluar_comportamiento, politicas_de_modelo, pueblos_de_test, referencias,
 )
 from robo_energia.metodos import cargar_modelo  # noqa: E402
-from robo_energia.datos import Normalizador  # noqa: E402
 from robo_energia.registro import cargar_config, crear_corrida  # noqa: E402
 
 _VARIANTES_GBM = ("prob", "prob_sin_revisita")

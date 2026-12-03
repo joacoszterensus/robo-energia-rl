@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 from scipy.stats import t
 
-from robo_energia.pareado import diferencia_pareada, media_por_pueblo
+from robo_energia.evaluacion import diferencia_pareada, media_por_pueblo
 
 
 def _metricas():

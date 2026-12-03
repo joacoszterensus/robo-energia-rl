@@ -22,7 +22,7 @@ import pandas as pd
 RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ / "src"))
 
-from robo_energia.pareado import diferencia_pareada, media_por_pueblo  # noqa: E402
+from robo_energia.evaluacion import diferencia_pareada, media_por_pueblo  # noqa: E402
 
 METRICAS = {
     "aciertos_pct": ("Aciertos (%)", "puntos"),

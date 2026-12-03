@@ -1,25 +1,27 @@
-"""Evaluación en vivo en los pueblos de test del historial (#15).
+"""Evaluación en vivo en los pueblos de test del historial.
 
 Los pueblos de test se recrean con los parámetros del manifiesto y se corre cada
 política un episodio completo. Ojo: con la recompensa económica configurada, el
 `r` que devuelve `step` es el económico; las métricas de recompensa simple salen
 de `info["r_simple"]`. En el juguete `step` devuelve la simple directamente.
+También registra las features de cada visita (comportamiento) y compara
+políticas pueblo a pueblo (diferencia pareada).
 """
 
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import torch
 from scipy.stats import t
 
-from .historial import ConfigCriterio, CriterioActual, crear_pueblo, grupo_hogares_de_split
-from .pueblo import Observacion, Politica
-from .metodos.comun import PoliticaSinRevisita
 from .datos import Normalizador, PoliticaNormalizada
-from .pueblo import PoliticaAzar, PoliticaOraculo, Pueblo
+from .historial import ConfigCriterio, CriterioActual, crear_pueblo, grupo_hogares_de_split
+from .metodos.comun import PoliticaSinRevisita
+from .pueblo import NOMBRE_FEATURE_MEMORIA, Observacion, Politica, PoliticaAzar, PoliticaOraculo, Pueblo
 
 SEMILLA_AZAR = 20261124  # independiente de las semillas de entrenamiento ⇒ mismo azar en todos los barridos
 SEMILLA_MUESTREO = 20261125
@@ -34,6 +36,13 @@ METRICAS_RESUMEN = _METRICAS_ANTERIORES + (
 )
 SEMANAS_CENSURA = 104  # demora que se le asigna a un tramo que nunca se encontró (dos años)
 
+_FACTURA = "consumo_facturado_kwh"
+_FACTURA_ZONA = "consumo_facturado_promedio_transformador_kwh"
+_BALANCE = "balance_transformador_kwh"
+
+
+# --- Políticas a evaluar -------------------------------------------------------------------------
+
 
 def es_visita_de_memoria_sin_antecedente(
     obs: Observacion, accion: int, nombres: Sequence[str]
@@ -42,9 +51,9 @@ def es_visita_de_memoria_sin_antecedente(
 
     Es la zona donde argmax Q extrapola mal (bucle visita negativa → memoria 1 → Q la vuelve a elegir).
     """
-    if "inspeccion_sin_hallazgo_reciente" not in nombres:
+    if NOMBRE_FEATURE_MEMORIA not in nombres:
         return False
-    memoria = obs.features[accion, list(nombres).index("inspeccion_sin_hallazgo_reciente")]
+    memoria = obs.features[accion, list(nombres).index(NOMBRE_FEATURE_MEMORIA)]
     antecedente = obs.features[accion, list(nombres).index("antecedente_positivo")]
     return bool(memoria > 0.5 and antecedente == 0)
 
@@ -56,7 +65,10 @@ def pueblos_de_test(manifiesto: Mapping[str, Any]) -> tuple[Callable[[], Pueblo]
     def crear() -> Pueblo:
         return crear_pueblo(manifiesto["parametros"], grupo, manifiesto["fuente_consumos"])
 
-    return crear, [int(s) for s in manifiesto["splits"]["test"]]
+    semillas = []
+    for semilla in manifiesto["splits"]["test"]:
+        semillas.append(int(semilla))
+    return crear, semillas
 
 
 def referencias(manifiesto: Mapping[str, Any]) -> dict[str, FabricaPolitica]:
@@ -77,6 +89,7 @@ def referencias(manifiesto: Mapping[str, Any]) -> dict[str, FabricaPolitica]:
 
 
 def _estimador(metodo, normalizador: Normalizador) -> Estimador | None:
+    """Función que estima V y Q de una acción con las redes del método (None si no tiene)."""
     if not hasattr(metodo, "estimar_valor"):
         return None
 
@@ -84,7 +97,10 @@ def _estimador(metodo, normalizador: Normalizador) -> Estimador | None:
         casas = torch.from_numpy(normalizador.aplicar(obs.features)).unsqueeze(0)
         visitas = torch.tensor([float(obs.visitas_restantes)])
         valores = metodo.estimar_valor(casas, visitas, torch.tensor([accion], dtype=torch.long))
-        return {clave: float(v.item()) for clave, v in valores.items()}
+        estimado = {}
+        for clave, valor in valores.items():
+            estimado[clave] = float(valor.item())
+        return estimado
 
     return estimar
 
@@ -96,19 +112,20 @@ def politicas_de_modelo(
     """Políticas a evaluar de un método entrenado, ya envueltas en PoliticaNormalizada.
 
     bc: `<nombre>_greedy`, `<nombre>_muestreada`; iql: además `<nombre>_argmax_q` (diagnóstico);
-    dqn: `<nombre>_greedy`. Las de IQL y DQN llevan estimador de valor (E2).
+    dqn: `<nombre>_greedy`. Las de IQL y DQN llevan estimador de valor.
     Con `indice_memoria` (columna de la memoria de inspección), agrega de cada una la versión
     `<nombre>_<modo>_sin_revisita`, envuelta en `PoliticaSinRevisita` (sin reentrenar).
     El clasificador arma sus políticas en su propio script y llama a `evaluar_politicas`.
     """
+    if tipo not in ("bc", "dqn", "iql"):
+        raise NotImplementedError(f"tipo '{tipo}' sin política de evaluación para métodos de torch")
+
     estimador = _estimador(metodo, normalizador)
 
     def envolver(politica: Politica) -> Politica:
         return PoliticaNormalizada(politica, normalizador)
 
     politicas: dict[str, tuple[FabricaPolitica, Estimador | None]] = {}
-    if tipo not in ("bc", "dqn", "iql"):
-        raise NotImplementedError(f"tipo '{tipo}' sin política de evaluación para métodos de torch")
     if "greedy" in modos:
         politicas[f"{nombre}_greedy"] = (lambda pueblo, semilla: envolver(metodo.politica()), estimador)
     if "muestreada" in modos and tipo in ("bc", "iql"):
@@ -129,6 +146,9 @@ def politicas_de_modelo(
     return politicas
 
 
+# --- Un episodio ----------------------------------------------------------------------------------
+
+
 class _TramosRobo:
     """Sigue los tramos semana a semana y registra el primer hallazgo de cada uno."""
 
@@ -141,16 +161,19 @@ class _TramosRobo:
         self._demoras_nuevos: list[int] = []
 
     def registrar(self, info: Mapping[str, Any]) -> None:
+        """Actualiza los tramos con lo que pasó en una visita."""
         if "semana" not in info or "verdad" not in info:
             self._completo = False
             return
 
         semana = info["semana"]
         if semana != self._semana:
-            self._activos = {
-                casa: self._activos.get(casa, semana) for casa in np.flatnonzero(info["verdad"])
-            }
-            self._total += sum(inicio == semana for inicio in self._activos.values())
+            activos = {}
+            for casa in np.flatnonzero(info["verdad"]):
+                activos[casa] = self._activos.get(casa, semana)
+            self._activos = activos
+            for inicio in activos.values():
+                self._total += inicio == semana
             self._semana = semana
 
         if info["hallazgo"]:
@@ -163,6 +186,7 @@ class _TramosRobo:
                     self._demoras_nuevos.append(semana - inicio)
 
     def metricas(self) -> dict[str, float]:
+        """Demora media en encontrar los tramos y porcentaje encontrado (NaN si faltan datos)."""
         return {
             "semanas_hasta_encontrar": (
                 float(np.mean(self._demoras)) if self._completo and self._demoras else np.nan
@@ -219,8 +243,10 @@ def correr_episodio(
         if "cobro_kwh" in info:
             cobros.append(float(info["cobro_kwh"]))
         if "balances_cerrados_kwh" in info:
-            balances = info["balances_cerrados_kwh"].values()
-            perdidas.append(sum((float(np.sum(balance)) for balance in balances), 0.0))
+            perdida = 0.0
+            for balance in info["balances_cerrados_kwh"].values():
+                perdida += float(np.sum(balance))
+            perdidas.append(perdida)
         tramos.registrar(info)
         pasos.append({
             "paso": len(pasos),
@@ -242,6 +268,9 @@ def correr_episodio(
         for fila, r in zip(pasos, r_economicas):
             retorno_economico += descuento * r
             descuento *= fila["gamma"]
+    recompensa_total = 0.0
+    for fila in pasos:
+        recompensa_total += fila["r_simple"]
     cobro_kwh = sum(cobros) if cobros else np.nan
     perdida_kwh = sum(perdidas) if perdidas else np.nan
     config = getattr(pueblo, "configuracion", None)
@@ -252,7 +281,7 @@ def correr_episodio(
         "hallazgos": hallazgos,
         "aciertos_pct": 100 * hallazgos / visitas,
         "retorno": pasos[0]["retorno_real_desde_t"],
-        "recompensa_total": float(sum(f["r_simple"] for f in pasos)),
+        "recompensa_total": float(recompensa_total),
         "infractores_distintos": len(infractores),
         "casas_distintas": len(casas),
         "frac_visitas_memoria_sin_antecedente": trampa / visitas,
@@ -290,8 +319,12 @@ def evaluar_politicas(
             base = {"politica": nombre, **etiqueta, "semilla_pueblo": int(semilla)}
             fila, pasos = correr_episodio(pueblo, int(semilla), politica_de, estimador)
             metricas.append({**base, **fila})
-            valores.extend({**base, **paso} for paso in pasos)
+            for paso in pasos:
+                valores.append({**base, **paso})
     return metricas, valores
+
+
+# --- Resumen entre semillas y pueblos --------------------------------------------------------------
 
 
 def resumir(metricas: Sequence[Mapping]) -> list[dict]:
@@ -306,8 +339,11 @@ def resumir(metricas: Sequence[Mapping]) -> list[dict]:
         por_politica[fila["politica"]].append(fila)
     resumen = []
     for politica, filas in por_politica.items():
-        semillas = sorted({f.get("semilla_modelo", -1) for f in filas})
-        pueblos = sorted({f["semilla_pueblo"] for f in filas})
+        conjunto_semillas, conjunto_pueblos = set(), set()
+        for f in filas:
+            conjunto_semillas.add(f.get("semilla_modelo", -1))
+            conjunto_pueblos.add(f["semilla_pueblo"])
+        semillas, pueblos = sorted(conjunto_semillas), sorted(conjunto_pueblos)
         fila_resumen: dict[str, Any] = {
             "politica": politica, "n_semillas": len(semillas), "n_pueblos": len(pueblos),
         }
@@ -334,3 +370,144 @@ def resumir(metricas: Sequence[Mapping]) -> list[dict]:
         fila_resumen.update(intervalos)
         resumen.append(fila_resumen)
     return resumen
+
+
+# --- Diferencia pareada por pueblo ------------------------------------------------------------------
+# Todas las políticas se evalúan en los mismos pueblos de test, así que la unidad de análisis es el
+# pueblo: se promedian las semillas de modelo dentro de cada pueblo y se compara pueblo a pueblo. El
+# intervalo refleja la variación entre pueblos (n − 1 grados de libertad), mucho mayor que la que hay
+# entre semillas.
+
+
+def media_por_pueblo(
+    metricas: pd.DataFrame | Sequence[Mapping[str, Any]], politica: str, metrica: str
+) -> dict[int, float]:
+    """Valor de `metrica` de `politica` en cada pueblo, promediando las semillas de modelo."""
+    filas = metricas.to_dict("records") if isinstance(metricas, pd.DataFrame) else metricas
+    valores: dict[int, list[float]] = defaultdict(list)
+    for fila in filas:
+        if fila["politica"] == politica and np.isfinite(fila.get(metrica, np.nan)):
+            valores[int(fila["semilla_pueblo"])].append(float(fila[metrica]))
+    medias = {}
+    for pueblo, v in valores.items():
+        medias[pueblo] = float(np.mean(v))
+    return medias
+
+
+def diferencia_pareada(
+    metricas: pd.DataFrame | Sequence[Mapping[str, Any]], politica_a: str, politica_b: str, metrica: str
+) -> dict[str, float]:
+    """Diferencia `a − b` de `metrica` sobre los pueblos comunes, con su IC95.
+
+    Devuelve `media`, `ic95` (margen ±: t(0,975; n−1)·desvío/√n), `desvio` (muestral, ddof=1)
+    y `n_pueblos`. Con un solo pueblo común, `desvio` e `ic95` son NaN.
+    """
+    a = media_por_pueblo(metricas, politica_a, metrica)
+    b = media_por_pueblo(metricas, politica_b, metrica)
+    comunes = sorted(set(a) & set(b))
+    if not comunes:
+        raise ValueError(f"No hay pueblos comunes entre '{politica_a}' y '{politica_b}' para '{metrica}'.")
+    diferencias = []
+    for pueblo in comunes:
+        diferencias.append(a[pueblo] - b[pueblo])
+    d = np.array(diferencias)
+    n = len(d)
+    desvio = float(d.std(ddof=1)) if n > 1 else float("nan")
+    ic95 = float(t.ppf(0.975, n - 1) * desvio / np.sqrt(n)) if n > 1 else float("nan")
+    return {"media": float(d.mean()), "ic95": ic95, "n_pueblos": n, "desvio": desvio}
+
+
+# --- Comportamiento: features de las casas visitadas -------------------------------------------------
+
+
+def _features_derivadas(columnas: dict) -> dict:
+    """Indicadores sencillos (denuncia, antecedente, factura relativa, balance) a partir de las columnas."""
+    derivadas = {}
+    if _FACTURA in columnas and _FACTURA_ZONA in columnas:
+        zona = columnas[_FACTURA_ZONA]
+        derivadas["factura_relativa_zona"] = np.divide(
+            columnas[_FACTURA], zona, out=np.full(zona.shape, np.nan), where=zona > 0,
+        )
+    if "denuncia_semana" in columnas:
+        derivadas["denuncia"] = columnas["denuncia_semana"] > 0
+    if "antecedente_positivo" in columnas:
+        derivadas["antecedente"] = columnas["antecedente_positivo"] > 0
+        if NOMBRE_FEATURE_MEMORIA in columnas:
+            derivadas["memoria_sin_antecedente"] = (
+                (columnas[NOMBRE_FEATURE_MEMORIA] > 0.5) & (columnas["antecedente_positivo"] == 0)
+            )
+    if _BALANCE in columnas:
+        disponible = columnas.get("balance_disponible", True)
+        derivadas["balance"] = np.where(disponible, columnas[_BALANCE], np.nan)
+    return derivadas
+
+
+def _media_disponible(columna: np.ndarray, disponibles: np.ndarray) -> float:
+    """Media de la columna entre las casas disponibles con valor finito."""
+    valores = columna[disponibles & np.isfinite(columna)]
+    return float(valores.mean(dtype=np.float64)) if valores.size else np.nan
+
+
+class PoliticaConRegistro:
+    """Delega la elección y guarda la observación cruda de cada visita de un episodio."""
+
+    def __init__(self, politica: Politica, nombres_features: Sequence[str]) -> None:
+        self._politica = politica
+        self._nombres_features = tuple(nombres_features)
+        self._visitas_por_casa: Counter[int] = Counter()
+        self.visitas: list[dict] = []
+
+    def elegir(self, obs: Observacion) -> int:
+        """Elige con la política interna y registra las features de la casa y de la población disponible."""
+        accion = self._politica.elegir(obs)
+        casa = int(accion)
+        anteriores = self._visitas_por_casa[casa]
+        columnas = dict(zip(self._nombres_features, obs.features.T, strict=True))
+        columnas.update(_features_derivadas(columnas))
+        visita = {
+            "paso": len(self.visitas),
+            "casa": casa,
+            "revisita": anteriores > 0,
+            "visitas_previas": anteriores,
+        }
+        for nombre, valores in columnas.items():
+            visita[nombre] = valores[casa].item()
+        for nombre, valores in columnas.items():
+            visita[f"poblacion_{nombre}"] = _media_disponible(valores, obs.disponibles)
+        self.visitas.append(visita)
+        self._visitas_por_casa[casa] += 1
+        return accion
+
+
+def evaluar_comportamiento(
+    crear_pueblo: Callable[[], Pueblo],
+    semillas_pueblo: Sequence[int],
+    politicas: Mapping[str, FabricaPolitica],
+    semilla_modelo: int | None = None,
+) -> list[dict]:
+    """Corre un episodio por política y pueblo, y devuelve una fila por visita.
+
+    Además de las features, cada fila guarda la semana, el hallazgo, la recompensa económica y el cobro
+    de esa visita, para poder acumular el resultado neto semana a semana.
+    """
+    pueblo = crear_pueblo()
+    filas = []
+    for nombre, fabrica in politicas.items():
+        for semilla in semillas_pueblo:
+            semilla = int(semilla)
+            obs = pueblo.reset(semilla)
+            politica = PoliticaConRegistro(fabrica(pueblo, semilla), pueblo.nombres_features)
+            terminado = False
+            while not terminado:
+                casa = politica.elegir(obs)
+                obs, _, _, terminado, info = pueblo.step(casa)
+                visita = politica.visitas[-1]
+                visita["hallazgo"] = bool(info["hallazgo"])
+                visita["semana"] = int(info["semana"])
+                # Sin balance el pueblo no calcula la recompensa económica: quedan en NaN.
+                visita["r_economica"] = float(info.get("r_economica", np.nan))
+                visita["cobro_kwh"] = float(info.get("cobro_kwh", np.nan))
+            etiqueta = {"politica": nombre, "semilla_modelo": semilla_modelo, "semilla_pueblo": semilla}
+            for visita in politica.visitas:
+                filas.append({**etiqueta, **visita})
+    return filas

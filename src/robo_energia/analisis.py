@@ -1,4 +1,4 @@
-"""Funciones puras para analizar las corridas del pueblo grande (E1-E4)."""
+"""Funciones puras para leer y resumir las corridas del pueblo grande."""
 
 import re
 from pathlib import Path
@@ -56,7 +56,10 @@ def tabla_resultados(corridas: list[dict]) -> pd.DataFrame:
     partes = []
     for corrida in corridas:
         tabla = corrida["resumen"].copy()
-        info = pd.DataFrame([info_politica(p, corrida["metodos"]) for p in tabla["politica"]], index=tabla.index)
+        filas_info = []
+        for politica in tabla["politica"]:
+            filas_info.append(info_politica(politica, corrida["metodos"]))
+        info = pd.DataFrame(filas_info, index=tabla.index)
         tabla = pd.concat([tabla, info], axis=1)
         tabla.insert(0, "vecinos", corrida["vecinos"])
         tabla.insert(0, "epsilon", corrida["epsilon"])
@@ -75,8 +78,13 @@ def tabla_resultados(corridas: list[dict]) -> pd.DataFrame:
 
 
 def _orden_politicas(politicas) -> list[str]:
-    refs = [p for p in REFERENCIAS if p in set(politicas)]
-    return refs + sorted(set(politicas) - set(REFERENCIAS))
+    """Primero las referencias que estén, después el resto en orden alfabético."""
+    presentes = set(politicas)
+    refs = []
+    for referencia in REFERENCIAS:
+        if referencia in presentes:
+            refs.append(referencia)
+    return refs + sorted(presentes - set(REFERENCIAS))
 
 
 def formatear_tabla(tabla: pd.DataFrame, metrica: str = "aciertos_pct") -> pd.DataFrame:
@@ -112,3 +120,22 @@ def sobreestimacion(valores: pd.DataFrame) -> pd.DataFrame:
             fila["sesgo_v"] = grupo["sesgo_v"].mean()
         filas.append(fila)
     return pd.DataFrame(filas)
+
+
+def neto_semanal(visitas: pd.DataFrame) -> pd.DataFrame:
+    """Resultado neto acumulado por semana: media entre pueblos de cada semilla y después entre semillas.
+
+    `visitas` es la tabla que devuelve `evaluar_comportamiento` (como DataFrame).
+    """
+    datos = visitas.copy()
+    datos["semilla_modelo"] = datos["semilla_modelo"].astype("Int64").fillna(-1)
+    claves = ["politica", "semilla_modelo", "semilla_pueblo"]
+    por_semana = datos.groupby(claves + ["semana"], sort=False)["r_economica"].sum().reset_index()
+    por_semana["neto_acumulado"] = por_semana.groupby(claves, sort=False)["r_economica"].cumsum()
+    por_semilla = por_semana.groupby(["politica", "semilla_modelo", "semana"], sort=False)["neto_acumulado"].mean()
+    resumen = por_semilla.groupby(["politica", "semana"], sort=False).agg(["mean", "std", "count"]).reset_index()
+    resumen.columns = [
+        "politica", "semana", "neto_acumulado_ars_media", "neto_acumulado_ars_desvio_semillas", "n_semillas",
+    ]
+    resumen["neto_acumulado_ars_desvio_semillas"] = resumen["neto_acumulado_ars_desvio_semillas"].fillna(0.0)
+    return resumen
