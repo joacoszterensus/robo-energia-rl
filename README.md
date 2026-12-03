@@ -61,7 +61,7 @@ docs/bitacora.md  bitácora para el caso de diagnóstico del informe
 outputs/results/  tablas consolidadas que se muestran en los notebooks
 outputs/figures/  figuras de los experimentos
 runs/             configuración y métricas por corrida (no se versionan)
-scripts/          utilidades (crear issues, descargar datos, correr experimentos)
+scripts/          un script por paso del pipeline (historial, entrenamiento, evaluación, análisis)
 src/robo_energia/ código del proyecto
 tests/            tests con pytest
 ```
@@ -78,8 +78,7 @@ y evalúa va en `src/robo_energia/`. [Plantilla de organización de TP2](docs/fo
 | Datos, clasificador y evaluación | #2, #3, #8, #9, #14 |
 | Joaquin (setup) | #1, con el contrato de interfaces acordado entre los tres el primer día |
 
-Los issues son la fuente de verdad del trabajo; su texto vive en `scripts/issues.json` y se
-sincroniza con `python scripts/crear_issues.py --repo joacoszterensus/robo-energia-rl`.
+Los issues de GitHub son la fuente de verdad del trabajo.
 
 ## Cómo trabajamos
 
