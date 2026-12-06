@@ -125,8 +125,8 @@ def convertir(md: str) -> str:
             cerrar_parrafo(); cerrar_lista()
             m = re.match(r"!\[(.*)\]\((.*)\)", l)
             ruta = m.group(2).replace("../../", "../../")
-            out.append("\\begin{figure}[htbp]\\centering\n"
-                       f"\\includegraphics[width=\\linewidth,height=0.32\\textheight,keepaspectratio]{{{ruta}}}\n"
+            out.append("\\begin{figure}[H]\\centering\n"
+                       f"\\includegraphics[width=\\linewidth,height=0.24\\textheight,keepaspectratio]{{{ruta}}}\n"
                        f"\\caption{{{inline(m.group(1))}}}\n\\end{{figure}}\n")
         elif re.match(r"^\s*- ", l) or re.match(r"^\s*\d+\. ", l):
             cerrar_parrafo()
@@ -165,7 +165,7 @@ PREAMBULO = r"""\documentclass[11pt,a4paper]{article}
 \usepackage{caption}
 \usepackage{titlesec}
 \usepackage{enumitem}
-\usepackage[section]{placeins}
+\usepackage{float}
 \usepackage[hidelinks]{hyperref}
 
 \titlespacing*{\section}{0pt}{8pt}{3pt}
