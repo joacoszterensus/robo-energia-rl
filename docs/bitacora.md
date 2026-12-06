@@ -185,7 +185,7 @@ pasadas"). Con 3.000 pasos y semilla 0, el argmax de Q de IQL subió a 64,9 % y
 DQN a 61,8 %, ambos cerca de la nueva óptima observable (62,7 %). Los números
 idénticos entre BC e IQL se explican porque las features son binarias: dos
 políticas que ordenan igual las 32 combinaciones eligen las mismas casas.
-Barridos en commit `126d191`.
+Barridos en commit `126d191` (PR #23, en `main` como `382102a`).
 
 **Lección.** Antes de tocar hiperparámetros, verificar que la mejor política
 posible con *esas* observaciones rinde lo que creemos, evaluándola con el mismo
@@ -208,7 +208,7 @@ quedarse dentro del soporte del historial; E4 (ε = 0/5/20 %) debería mostrarla
 Tres semillas (historial y entrenamiento), 300 episodios de historial con
 ε = 10 % (9.000 transiciones), 3.000 pasos de entrenamiento con lotes de 256,
 50 episodios de test con semillas distintas a las del historial. Corrida
-`runs/20261120T214417Z_juguete`, código `126d191` con el árbol limpio.
+`runs/20261120T214417Z_juguete`, código `126d191` (en `main` como `382102a`) con el árbol limpio.
 [Tabla](../outputs/results/juguete.csv).
 
 | Política | Aciertos cada 100 visitas | Retorno descontado |
@@ -330,7 +330,7 @@ los meses siguen de 1 a 24.
 **Calibración.** Regla fijada antes de mirar los resultados: en ambas variantes de vecinos, media de
 aciertos en [13, 25] y al menos 90 % de los pueblos en [13, 25]. Gana la media (promedio de las dos
 variantes) más cercana a 19; empate, menor `prob_denuncia_con_robo` y luego mayor `peso_zona`. Grilla
-de 32 combinaciones con ε = 0, 2 años y los 50 pueblos de entrenamiento (`scripts/calibrar_criterio.py`,
+de 32 combinaciones con ε = 0, 2 años y los 50 pueblos de entrenamiento (`scripts/calibrar_criterio.py`, hoy `generar_historial.py --calibrar`,
 tabla completa en `outputs/results/calibracion_criterio.csv`).
 
 `peso_antecedente` quedó fijo en 1 como **corrección de diseño**, no como reajuste a posteriori: la
@@ -401,7 +401,7 @@ Se agregó `scripts/entrenar_pueblo.py` con `configs/pueblo_e005.yaml`: entrena 
 
 **Greedy vs muestreada.** Misma lección que el 20/11: la política greedy pierde mucho frente a muestrear de π (BC a 1.000 pasos: 9,7 a 13,4 greedy vs 19,7 muestreada en 3 pueblos). Se reportan los dos modos; DQN solo tiene greedy.
 
-**Prueba corta** (1.000 pasos, semilla 0, lote 64, CPU, 10 pueblos de test; corrida `runs/20261125T012127Z_pueblo_e005`, commit `f6dac96`, árbol limpio):
+**Prueba corta** (1.000 pasos, semilla 0, lote 64, CPU, 10 pueblos de test; corrida `runs/20261125T012127Z_pueblo_e005`, commit `f6dac96` del PR #27, en `main` como `52b41aa`, árbol limpio):
 
 | Política | Aciertos cada 100 visitas | Retorno | Infractores distintos |
 |---|---|---|---|
@@ -712,7 +712,7 @@ inspecciones, el resultado neto y la cobertura de tramos.
 
 Las tres corridas usan configs gemelas (`configs/e6_recompensa_{simple,cobro,economica}.yaml`),
 que solo cambian la recompensa y su escala, en la misma máquina. Las comparó
-`scripts/comparar_recompensas.py`.
+`scripts/comparar_recompensas.py` (hoy `analizar_resultados.py recompensas`).
 
 Para la tercera hipótesis no fijamos de antemano un margen de "casi todo el valor", así que esa
 parte queda descriptiva. Los hallazgos también cambian la pérdida futura del pueblo, así que la

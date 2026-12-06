@@ -101,8 +101,9 @@ no están en el historial. **BC** maximiza la verosimilitud de las acciones del 
 offline** usa el objetivo `r + γ·max Q(s', ·)` sobre todas las casas, sin corrección. Entrenamos
 10.000 pasos con lotes de 64 y 3 semillas.
 
-**Clasificador + top-k.** Regresión logística y gradient boosting (scikit-learn) que predicen si una
-casa visitada tenía robo, entrenados con las visitas del historial. La política va siempre a la casa
+**Clasificador + top-k.** El enfoque habitual en detección de robo es supervisado (Jokar, Arianpoo y
+Leung, 2016). Usamos regresión logística y gradient boosting (scikit-learn) que predicen si una casa
+visitada tenía robo, entrenados con las visitas del historial. La política va siempre a la casa
 de mayor probabilidad (`prob`) o de mayor probabilidad × energía esperada a cobrar (`valor`). Se ajustan
 con 40 pueblos del historial y los otros 10 quedan de validación (IQL, BC y DQN usan los 50). La regla
 práctica de **no volver a una casa inspeccionada sin hallazgo en las últimas 26 semanas** (`sin revisita`)
@@ -315,9 +316,13 @@ una cota optimista y E7 como el número más parecido a un pueblo real.
 ## 6. Caso de diagnóstico: el argmax de Q elige peor que el azar
 
 **Síntoma.** En la prueba corta del pueblo grande (corrida `20261125T012127Z_pueblo_e005`, commit
-`f6dac96`), la política que elige la casa de mayor Q acertó 2,9 % (DQN) y 3,7 % (IQL), contra 5,2 % del
+`f6dac96` del PR #27, que entró a `main` como `52b41aa`), la política que elige la casa de mayor Q acertó 2,9 % (DQN) y 3,7 % (IQL), contra 5,2 % del
 azar. Con más entrenamiento empeoraba: DQN pasó de 2,5 % a 1.000 pasos a 0,6 % a 6.000, mientras el Q
-medio subía de 1,2 a 25 sin cota y las casas distintas visitadas bajaban de 20 a 6.
+medio subía de 1,2 a 25 sin cota y las casas distintas visitadas bajaban de 20 a 6. En la corrida
+completa la curva es la misma: el Q medio de DQN crece sin cota hasta ≈ 70 a los 10.000 pasos, mientras
+el de IQL queda cerca de 6.
+
+![Curvas de entrenamiento de la corrida completa: el Q medio de DQN crece sin cota](../../outputs/figures/curvas_20261125T143946Z_pueblo_e005_2.png)
 
 **Hipótesis.** (1) Un bug en la red o en la normalización. (2) Sobreestimación de Q fuera de la
 distribución del historial, que se realimenta. (3) Falta de entrenamiento.
