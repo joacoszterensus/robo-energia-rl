@@ -18,14 +18,13 @@ se conectan a la red sin pasar por él. Para encontrarlos mandan cuadrillas a in
 solo pueden revisar una fracción chica por año (entre 5 y 10 %), y hoy eligen a dónde ir por zona,
 denuncias y reincidencia. Con ese criterio aciertan entre 13 y 25 de cada 100 visitas (Tabla 1).
 
-La forma habitual de mejorar esa elección es entrenar un clasificador con las inspecciones pasadas
-(Jokar, Arianpoo y Leung, 2016) y mandar las cuadrillas a las casas de mayor probabilidad. El problema
+La forma habitual de mejorar esa elección es entrenar un clasificador con las inspecciones pasadas [1] y mandar las cuadrillas a las casas de mayor probabilidad. El problema
 es que las etiquetas solo existen donde la cooperativa ya decidió ir: el historial está sesgado por su
 propio criterio, y un modelo puede ordenar bien esas casas y equivocarse con las que nunca se visitaron.
 Tampoco se pueden probar estrategias nuevas en la calle para ver cuál funciona.
 
 Por eso planteamos el problema como aprendizaje por refuerzo offline: aprender una política de
-inspección solo a partir del historial, sin salir a probar. Usamos IQL (Kostrikov, Nair y Levine, 2021),
+inspección solo a partir del historial, sin salir a probar. Usamos IQL [2],
 que mejora la política del historial sin evaluar acciones que el historial no contiene. Como no hay
 datos públicos que digan quién roba, construimos un simulador calibrado para medir cada política contra
 la verdad.
@@ -34,7 +33,7 @@ la verdad.
 
 Nos propusimos:
 
-1. Implementar desde cero, en PyTorch y sin librerías de RL, **IQL** (Kostrikov, Nair y Levine, 2021),
+1. Implementar desde cero, en PyTorch y sin librerías de RL, **IQL** [2],
    un método de RL offline, y compararlo con imitar el historial (BC), con Q-learning offline sin
    correcciones (DQN) y con la alternativa estándar: un **clasificador supervisado que manda a las
    casas de mayor probabilidad** (top-k), como pidió la cátedra.
@@ -76,13 +75,13 @@ calibrado.
 | Visitas por año | 7,8 % de las casas | **Dato aproximado.** Las cooperativas revisan entre 5 y 10 % por año |
 | Pérdidas técnicas | 7 % de la energía que entra | **Dato de una distribuidora** (DESA declara 7,6 %) |
 | Casas que roban | 5 % | **Supuesto**, ajustado en la calibración |
-| Robo con medidor | Por defecto factura el 65 % de lo que consume. Con `recetas_robo: tdd2022`, cada tramo de robo sortea una de 4 recetas de TDD2022 llevadas al mes | **Dato** (rango 0,1–0,8 de TDD2022, Zidi et al. 2023) **+ supuesto** (cómo se pasa de horas a meses) |
+| Robo con medidor | Por defecto factura el 65 % de lo que consume. Con `recetas_robo: tdd2022`, cada tramo de robo sortea una de 4 recetas de TDD2022 llevadas al mes | **Dato** (rango 0,1–0,8 de TDD2022 [3]) **+ supuesto** (cómo se pasa de horas a meses) |
 | Robo sin medidor | 30 % de la energía robada | **Supuesto.** En Misiones 75 de cada 100 actas fueron sin medidor (cuenta actas, no energía) |
-| Efecto sobre los vecinos | 3 hallazgos ⇒ 1 vecino deja 8 semanas | **Dato de otro servicio** (Rincke y Traxler 2011, licencia de TV); la duración es supuesto |
+| Efecto sobre los vecinos | 3 hallazgos ⇒ 1 vecino deja 8 semanas | **Dato de otro servicio** (licencia de TV [4]); la duración es supuesto |
 | Infractor encontrado | Deja de robar 26 semanas y vuelve con prob. 0,5 | **Supuesto**; no hay datos publicados de reincidencia |
 | Cobro hacia atrás | Mitad de hasta 12 meses | **Supuesto** dentro del rango de los reglamentos (Córdoba y Entre Ríos: 1 año; Bariloche: 4) |
 | Denuncias | Por semana, 0,30 si roba y 0,05 si no | **Calibrado** para que el criterio actual acierte ≈ 19 % |
-| Consumos | Sintéticos (lognormal, estacionalidad ±18 %). Con `fuente_consumos: ecd_uy`, hogares reales de Uruguay | **Supuesto** / **Dato** (ECD-UY, Chavat et al. 2022) |
+| Consumos | Sintéticos (lognormal, estacionalidad ±18 %). Con `fuente_consumos: ecd_uy`, hogares reales de Uruguay | **Supuesto** / **Dato** (ECD-UY [5]) |
 | Tarifa y costo de visita | 150 ARS/kWh y 30.000 ARS | **Supuesto.** Una cooperativa cordobesa recuperó 36,5 M ARS por 117.787 kWh en 2025/26 (≈ 310 ARS/kWh) |
 
 Las conclusiones valen para este simulador y bajo estos supuestos.
@@ -127,8 +126,7 @@ no están en el historial. **BC** maximiza la verosimilitud de las acciones del 
 offline** usa el objetivo `r + γ·max Q(s', ·)` sobre todas las casas, sin corrección. Entrenamos
 10.000 pasos con lotes de 64 y 3 semillas.
 
-**Clasificador + top-k.** El enfoque habitual en detección de robo es supervisado (Jokar, Arianpoo y
-Leung, 2016). Usamos regresión logística y gradient boosting (scikit-learn) que predicen si una casa
+**Clasificador + top-k.** El enfoque habitual en detección de robo es supervisado [1]. Usamos regresión logística y gradient boosting (scikit-learn) que predicen si una casa
 visitada tenía robo, entrenados con las visitas del historial. La política va siempre a la casa
 de mayor probabilidad (`prob`) o de mayor probabilidad × energía esperada a cobrar (`valor`). Se ajustan
 con 40 pueblos del historial y los otros 10 quedan de validación (IQL, BC y DQN usan los 50). La regla
@@ -466,8 +464,17 @@ casas distintas (159 y 161). La diferencia está en el acierto de las primeras v
 
 ## Referencias
 
-- Kostrikov, I., Nair, A. y Levine, S. (2021). Offline Reinforcement Learning with Implicit Q-Learning. arXiv:2110.06169.
-- Zidi, S. et al. (2023). Theft detection dataset for benchmarking and machine learning based classification in a smart grid environment. J. King Saud Univ. – Comput. Inf. Sci. doi:10.1016/j.jksuci.2022.05.007. Datos: Mendeley Data c3c7329tjj v3.
-- Jokar, P., Arianpoo, N. y Leung, V. (2016). Electricity theft detection in AMI using customers' consumption patterns. IEEE Trans. Smart Grid 7(1). doi:10.1109/TSG.2015.2425222.
-- Chavat, J. P., Nesmachnow, S., Graneri, J. y Alvez, G. (2022). ECD-UY, detailed household electricity consumption dataset of Uruguay. Scientific Data 9, 21.
-- Rincke, J. y Traxler, C. (2011). Enforcement spillovers. Review of Economics and Statistics 93(4).
+[1] P. Jokar, N. Arianpoo y V. Leung, "Electricity theft detection in AMI using customers' consumption
+patterns", *IEEE Trans. Smart Grid*, vol. 7, n.º 1, 2016, doi: 10.1109/TSG.2015.2425222.
+
+[2] I. Kostrikov, A. Nair y S. Levine, "Offline reinforcement learning with implicit Q-learning",
+arXiv:2110.06169, 2021.
+
+[3] S. Zidi et al., "Theft detection dataset for benchmarking and machine learning based classification
+in a smart grid environment", *J. King Saud Univ. – Comput. Inf. Sci.*, 2023,
+doi: 10.1016/j.jksuci.2022.05.007. Datos: Mendeley Data c3c7329tjj, v3.
+
+[4] J. Rincke y C. Traxler, "Enforcement spillovers", *Rev. Econ. Stat.*, vol. 93, n.º 4, 2011.
+
+[5] J. P. Chavat, S. Nesmachnow, J. Graneri y G. Alvez, "ECD-UY, detailed household electricity
+consumption dataset of Uruguay", *Sci. Data*, vol. 9, art. 21, 2022.

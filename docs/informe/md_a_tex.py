@@ -38,6 +38,7 @@ def inline(t: str) -> str:
         p = re.sub(r"\*\*(.+?)\*\*", r"\\textbf{\1}", p)
         p = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"\\emph{\1}", p)
         p = re.sub(r'(^|[\s(])"', r"\1``", p)
+        p = re.sub(r"arXiv:(\S+?)([,.]?)(\s|$)", r"\\mbox{arXiv:\1}\2\3", p)
         p = p.replace('"', "''")
         out.append(p)
     return "".join(out)
