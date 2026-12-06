@@ -174,8 +174,8 @@ pareado.
 
 IQL muestreada encuentra 23,5 ± 1,9 infractores distintos más que el criterio actual con las mismas
 visitas (+67 %) y acierta 11,5 ± 1,2 puntos más. BC lo imita, como se espera: su diferencia no se
-distingue de cero. DQN, el argmax de Q y el clasificador sin reglas extra quedan **por debajo del azar**
-(sección 6). Con la regla de no volver a una casa limpia, los que eligen por el máximo se recuperan: el
+distingue de cero. DQN, el argmax de Q y la logística sin reglas extra quedan **por debajo del azar**, y el
+GBM, por debajo del criterio (sección 6). Con la regla de no volver a una casa limpia, los que eligen por el máximo se recuperan: el
 clasificador acierta 24–27 % y el argmax de Q de IQL, 23,7 %. IQL muestreada casi no cambia con la regla
 (30,1 → 30,9 %) porque ya no iba a casas limpias (sección 7): lo aprendió del historial, mientras que al
 clasificador hubo que escribírselo. Los modelos supervisados son deterministas, así que las 3 semillas
@@ -394,7 +394,7 @@ casas distintas (159 y 161). La diferencia está en el acierto de las primeras v
 - Si el objetivo es la caja y no los aciertos, un clasificador que ordena por energía esperada con la
   regla de no revisitar es tan bueno o mejor que IQL, incluso entrenado para cobrar.
 - Los métodos que eligen por el máximo de una estimación aprendida del historial (DQN, el argmax de Q y
-  el clasificador top-k) caen por debajo del azar por extrapolar en una zona sin datos. La causa es el
+  la logística top-k) caen por debajo del azar por extrapolar en una zona sin datos. La causa es el
   sesgo de selección del historial, no la red: con la regla de no revisitar, el argmax de Q de IQL pasa
   de 1,3 a 23,7 %.
 - La recompensa tiene que medir lo que la acción controla: pagar por kWh cobrados mejora la caja; cargar la pérdida del pueblo la empeora.
