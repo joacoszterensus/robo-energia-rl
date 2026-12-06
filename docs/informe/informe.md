@@ -405,13 +405,6 @@ casas distintas (159 y 161). La diferencia está en el acierto de las primeras v
   pueden cambiar el ranking económico. Un paso siguiente sería probarlo con el historial real de una
   cooperativa, comparando contra lo que ya encontraron con el mismo número de visitas.
 
-## Declaración de uso de IA (fuera del límite de páginas)
-
-<<COMPLETAR con la lista de la bitácora: herramienta, versión y para qué. Hasta ahora: Codex
-(GPT-6.2 Sol) para implementar el contrato, el simulador, el clasificador, las métricas, las recetas y la
-descarga de ECD-UY; Claude Code (Claude Opus 5.5 y Claude Sonnet 5.5) para planificar, revisar e
-implementar IQL, BC, DQN, la dinámica y el historial; Gemini para investigar TDD2022 y ECD-UY.>>
-
 ## Referencias
 
 - Kostrikov, I., Nair, A. y Levine, S. (2021). Offline Reinforcement Learning with Implicit Q-Learning. arXiv:2110.06169.

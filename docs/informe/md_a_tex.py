@@ -111,7 +111,7 @@ def convertir(md: str) -> str:
             if m:
                 out.append(rf"\{nivel}{{{inline(m.group(2))}}}" + "\n")
             else:
-                if texto.startswith("Declaración"):
+                if texto.startswith("Referencias"):
                     out.append(r"\clearpage" + "\n")
                 out.append(rf"\{nivel}*{{{inline(texto)}}}" + "\n")
         elif l.startswith("|"):
