@@ -14,7 +14,7 @@ contra otras políticas en un simulador propio.
 
 | Tema | Decisión |
 |---|---|
-| Pueblo | 2.000 casas, 20 transformadores de 100 casas, 3 inspecciones por semana (7,8 % del pueblo por año) |
+| Pueblo | 2.000 casas, 100 transformadores de 20 casas, 3 inspecciones por semana (7,8 % del pueblo por año) |
 | Paso / año | Un paso = una visita; un año = 156 pasos |
 | Consumos | Sintéticos por defecto (lognormal con estacionalidad). Con `fuente_consumos: ecd_uy`, series mensuales reales de [ECD-UY](https://www.nature.com/articles/s41597-022-01122-x): 10.000 hogares con datos completos (6.000 de entrenamiento, 4.000 de test), de enero de 2019 a octubre de 2020 |
 | Robos con medidor | Por defecto, fracción fija de 0,65 del consumo base (si se activa el balance, solo la parte adulterada del robo reduce la factura). Con `recetas_robo: tdd2022`, cada tramo sortea una de las cuatro recetas de [TDD2022](https://data.mendeley.com/datasets/c3c7329tjj/3) que pueden reducir el total mensual. |
@@ -22,11 +22,11 @@ contra otras políticas en un simulador propio.
 | Dinámica | 5 % roba al inicio. Al encontrado lo frenamos 26 semanas y vuelve con prob. 0,5. Por cada 3 robos encontrados, 1 vecino del transformador deja de robar 8 semanas (Rincke y Traxler, 2011). Se reponen ladrones para que la cantidad quede estable. Cobro hacia atrás: hasta 12 meses, se cobra la mitad |
 | Historial | 2 años de visitas con el criterio actual (zona + reincidencia + denuncias con ruido) + fracción ε al azar. 50 pueblos de entrenamiento, 10 de test (hogares distintos) |
 | Calibración | El criterio actual acierta entre 13 y 25 de cada 100 visitas |
-| Estado (POMDP) | Por casa: cambio de consumo vs su historia y su zona, meses en cero, balance del transformador, resultados de inspecciones pasadas, si ya fue elegida esta semana |
+| Estado (POMDP) | Por casa (9 features): factura del último mes cerrado, promedio de su transformador, denuncia de la semana, antecedente positivo, tasa de hallazgos de la zona, balance del transformador y si ya está disponible, si ya fue elegida esta semana y memoria de inspección sin hallazgo (se apaga en 26 semanas). Con `usar_cambio_consumo`, además el cambio de consumo propio (E5, E7) |
 | Acción | Elegir las 3 casas de la semana de a una, sin repetir |
 | Descuento | 1 dentro de la semana, 0,98 entre semanas |
 | Red | Deep Sets: Q(s,i) = f(casa i, resumen del pueblo); V(s) = g(resumen); política = softmax sobre casas no elegidas |
-| Recompensa | Económica: cobrado − costo de visita − energía perdida. Simple (para depurar): +1 por robo encontrado, −0,1 por visita vacía |
+| Recompensa | Entrenamos con la simple: +1 por robo encontrado, −0,1 por visita vacía. El simulador también calcula la económica (cobrado − costo de visita − energía perdida) y E6 compara las dos con el cobro por visita |
 
 **Métodos:** IQL, behavioral cloning, DQN offline sin correcciones, clasificador + top-k
 (logística y gradient boosting, variante prob × energía esperada), criterio actual, azar, oráculo.
@@ -35,7 +35,9 @@ contra otras políticas en un simulador propio.
 E3 τ = 0,5/0,7/0,9 × con/sin efecto vecinos. E4 ε = 0/5/20 % para IQL e imitación.
 Medimos el resultado neto y el saldo de las inspecciones por año, los robos cada 100 visitas,
 la demora y el porcentaje de tramos encontrados, y la energía no recuperada por año.
-Para los modelos reportamos media e IC del 95 % entre 3 semillas.
+Reportamos la diferencia de cada política contra el criterio con IC del 95 % pareado por pueblo (t con 9 gl
+sobre los 10 pueblos de test, semillas promediadas dentro de cada pueblo; [`e1_pareado.md`](outputs/results/e1_pareado.md)).
+El desvío entre semillas va aparte.
 
 ## Fechas
 
@@ -45,7 +47,7 @@ Para los modelos reportamos media e IC del 95 % entre 3 semillas.
 | 19/11 | Métodos andando |
 | 22/11 | Corte para extensiones |
 | 24/11 | Experimentos E1–E4 |
-| ~~29/11~~ 07/12 | Entrega en Campus (se postergó) |
+| ~~29/11~~ 06/12, 23:59 | Entrega en Campus (se postergó) |
 | a confirmar | Defensa oral |
 
 ## Estructura
