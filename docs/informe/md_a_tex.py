@@ -38,7 +38,6 @@ def inline(t: str) -> str:
         p = re.sub(r"\*\*(.+?)\*\*", r"\\textbf{\1}", p)
         p = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"\\emph{\1}", p)
         p = re.sub(r'(^|[\s(])"', r"\1``", p)
-        p = re.sub(r"arXiv:(\S+?)([,.]?)(\s|$)", r"\\mbox{arXiv:\1}\2\3", p)
         p = p.replace('"', "''")
         out.append(p)
     return "".join(out)
@@ -50,7 +49,7 @@ def tabla(filas: list[str], titulo: str | None = None) -> str:
     largos = [max(len(r[i]) if i < len(r) else 0 for r in [cab] + cuerpo) for i in range(len(cab))]
     # Solo las tablas con celdas de texto largo (párrafos) se parten entre páginas; el resto son
     # bloques flotantes que LaTeX ubica enteros (longtable con flotantes pendientes desborda la página).
-    ancha = max(largos) > 45
+    ancha = max(largos) > 60
     cols = []
     for i, s in enumerate(sep):
         if ancha and largos[i] > 30:
@@ -125,6 +124,8 @@ def convertir(md: str) -> str:
                 if texto.startswith("Referencias"):
                     out.append(r"\clearpage" + "\n")
                 out.append(rf"\{nivel}*{{{inline(texto)}}}" + "\n")
+                if texto.startswith("Referencias"):
+                    out.append(r"\raggedright" + "\n")
         elif l.startswith("|"):
             cerrar_parrafo(); cerrar_lista()
             titulo_tabla = None
@@ -192,6 +193,7 @@ PREAMBULO = r"""\documentclass[11pt,a4paper]{article}
 \setlength{\parindent}{0pt}
 \renewcommand{\arraystretch}{1.1}
 \setlength{\emergencystretch}{2em}
+\hyphenation{arXiv}
 \renewcommand{\topfraction}{0.85}
 \renewcommand{\bottomfraction}{0.7}
 \renewcommand{\textfraction}{0.1}
