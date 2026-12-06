@@ -1,6 +1,6 @@
 # A qué casas mandar a inspeccionar por robo de energía: RL offline con un historial sesgado
 
-**I404 Aprendizaje por Refuerzo — Proyecto final, primavera 2026**
+**I404 Aprendizaje por Refuerzo — Proyecto final, 2026**
 Martin Bianchi, Joaquin Szterensus, Matias Lein — Código: github.com/joacoszterensus/robo-energia-rl
 
 ## 1. Objetivos
