@@ -32,7 +32,7 @@ def inline(t: str) -> str:
     out = []
     for p in partes:
         if p.startswith("`") and p.endswith("`") and len(p) > 1:
-            out.append(r"\texttt{" + escapar(p[1:-1]) + "}")
+            out.append(r"\texttt{" + escapar(p[1:-1]).replace(r"\_", r"\_\allowbreak{}") + "}")
             continue
         p = escapar(p)
         p = re.sub(r"\*\*(.+?)\*\*", r"\\textbf{\1}", p)
@@ -43,11 +43,13 @@ def inline(t: str) -> str:
     return "".join(out)
 
 
-def tabla(filas: list[str]) -> str:
+def tabla(filas: list[str], titulo: str | None = None) -> str:
     celdas = [[c.strip() for c in f.strip().strip("|").split("|")] for f in filas]
     cab, sep, cuerpo = celdas[0], celdas[1], celdas[2:]
     largos = [max(len(r[i]) if i < len(r) else 0 for r in [cab] + cuerpo) for i in range(len(cab))]
-    ancha = sum(largos) > 95
+    # Solo las tablas con celdas de texto largo (párrafos) se parten entre páginas; el resto son
+    # bloques flotantes que LaTeX ubica enteros (longtable con flotantes pendientes desborda la página).
+    ancha = max(largos) > 45
     cols = []
     for i, s in enumerate(sep):
         if ancha and largos[i] > 30:
@@ -57,13 +59,21 @@ def tabla(filas: list[str]) -> str:
     lineas = []
     entorno = "xltabular" if ancha else "tabular"
     ancho = r"{\linewidth}" if ancha else ""
-    lineas.append(r"{\small" if ancha else r"\begin{center}\small")
-    lineas.append(rf"\begin{{{entorno}}}{ancho}{{{''.join(cols)}}}")
-    lineas.append(r"\toprule")
-    lineas.append(" & ".join(inline(c) for c in cab) + r" \\")
-    lineas.append(r"\midrule")
+    encabezado = [r"\toprule", " & ".join(inline(c) for c in cab) + r" \\", r"\midrule"]
     if ancha:
-        lineas.append(r"\endhead")
+        lineas.append(r"{\small")
+        lineas.append(rf"\begin{{{entorno}}}{ancho}{{{''.join(cols)}}}")
+        if titulo:
+            lineas.append(rf"\multicolumn{{{len(cab)}}}{{@{{}}l}}{{\normalsize {titulo}}} \\[2pt]")
+            lineas += encabezado + [r"\endfirsthead"]
+        lineas += encabezado + [r"\endhead"]
+    else:
+        lineas.append(r"\begin{table}[htbp]\centering")
+        if titulo:
+            lineas.append(titulo + r"\par\vspace{3pt}")
+        lineas.append(r"\small")
+        lineas.append(rf"\begin{{{entorno}}}{ancho}{{{''.join(cols)}}}")
+        lineas += encabezado
     for r in cuerpo:
         r = r + [""] * (len(cab) - len(r))
         if r[0].startswith("*") and not r[0].startswith("**") and all(not c for c in r[1:]):
@@ -73,7 +83,7 @@ def tabla(filas: list[str]) -> str:
         lineas.append(" & ".join(inline(c) for c in r) + r" \\")
     lineas.append(r"\bottomrule")
     lineas.append(rf"\end{{{entorno}}}")
-    lineas.append("}" if ancha else r"\end{center}")
+    lineas.append("}" if ancha else r"\end{table}")
     return "\n".join(lineas)
 
 
@@ -116,17 +126,20 @@ def convertir(md: str) -> str:
                 out.append(rf"\{nivel}*{{{inline(texto)}}}" + "\n")
         elif l.startswith("|"):
             cerrar_parrafo(); cerrar_lista()
+            titulo_tabla = None
+            if out and out[-1].startswith(r"\textbf{Tabla"):
+                titulo_tabla = out.pop().strip()
             filas = []
             while i < len(lineas) and lineas[i].startswith("|"):
                 filas.append(lineas[i]); i += 1
-            out.append(tabla(filas) + "\n")
+            out.append(tabla(filas, titulo_tabla) + "\n")
             continue
         elif l.startswith("!["):
             cerrar_parrafo(); cerrar_lista()
             m = re.match(r"!\[(.*)\]\((.*)\)", l)
             ruta = m.group(2).replace("../../", "../../")
-            out.append("\\begin{figure}[H]\\centering\n"
-                       f"\\includegraphics[width=\\linewidth,height=0.24\\textheight,keepaspectratio]{{{ruta}}}\n"
+            out.append("\\begin{figure}[htbp]\\centering\n"
+                       f"\\includegraphics[width=\\linewidth,height=0.22\\textheight,keepaspectratio]{{{ruta}}}\n"
                        f"\\caption{{{inline(m.group(1))}}}\n\\end{{figure}}\n")
         elif re.match(r"^\s*- ", l) or re.match(r"^\s*\d+\. ", l):
             cerrar_parrafo()
@@ -174,9 +187,10 @@ PREAMBULO = r"""\documentclass[11pt,a4paper]{article}
 \titleformat{\subsection}{\normalfont\normalsize\bfseries}{\thesubsection}{0.5em}{}
 \captionsetup{font=small,labelfont=bf,skip=2pt}
 \setlist{nosep,leftmargin=*}
-\setlength{\parskip}{4pt}
+\setlength{\parskip}{3pt}
 \setlength{\parindent}{0pt}
 \renewcommand{\arraystretch}{1.1}
+\setlength{\emergencystretch}{2em}
 
 \title{\vspace{-1.5cm}\Large\bfseries @TITULO@}
 \author{@CURSO@\\ @AUTORES@\\ \small Código: \url{https://@CODIGO@}}
