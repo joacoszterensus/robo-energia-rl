@@ -1122,3 +1122,31 @@ que es la mejor en plata en E1.
 
 **Lectura.** Las ventajas crecen parejo: no se ve un efecto de largo plazo (vecinos, reincidencia) que
 haga despegar a IQL en el segundo año. Figura en el notebook 3.
+
+### 2026-12-06 — Evaluación pareada en el informe y versión LaTeX (#42, #45, #21)  (Matias)
+
+#50 dejó la evaluación pareada y la regla de no revisitar para cualquier política, pero el informe
+seguía con la tabla del 30/11 (media ± desvío entre semillas). Con `outputs/results/e1_pareado.md`
+(reevaluación de `runs/20261125T143946Z_pueblo_e005_2` y del clasificador `e005`, sin reentrenar):
+
+- **§3:** una sola convención de intervalo: IC95 de la diferencia pareada contra el criterio (semillas
+  promediadas por pueblo, t con 9 gl). El clasificador se ajusta con 40 pueblos y 10 de validación.
+- **§5.1:** tabla de E1 con diferencias pareadas, % de tramos encontrados y las filas con la regla de no
+  revisitar. Párrafo nuevo: IQL muestreada acierta más que el clasificador con la regla (+3,0 ± 2,6
+  contra la logística) pero encuentra igual o menos infractores distintos (−3,2 ± 6,3 y −16,7 ± 6,0 contra
+  el GBM), porque vuelve a los reincidentes.
+- **§6:** el argmax de Q con la regla (1,3 → 23,7 %; DQN 1,0 → 14,4 %) como experimento discriminante: Q
+  aprendió dentro del soporte del historial; lo que falla es tomar el máximo fuera de él.
+- **README (#45):** 100 transformadores de 20 casas, las 9 features reales, la recompensa con la que se
+  entrena, la convención de IC y la entrega del 06/12.
+
+**Callejón chico.** Al revisar cada número del informe contra los CSV apareció un error del borrador
+nuevo: decía que todos los que eligen por el máximo sin la regla quedaban debajo del azar. El GBM top-k
+acierta 13,0 % (azar 5,2 %): queda debajo del criterio, no del azar. Solo DQN, el argmax de Q y la
+logística caen debajo del azar. Corregido en §5.1 y §8. El resto de los números (E2–E7, plata, §6 y §7)
+coincide con `outputs/results/` y con esta bitácora.
+
+**LaTeX.** `docs/informe/md_a_tex.py` genera `informe.tex` desde el `.md`, que sigue siendo la fuente, y
+se compila con tectonic (XeLaTeX). A4, 11 pt: 9 páginas de cuerpo y las referencias en la 10.
+
+Se hizo con asistencia de un asistente de código con IA.
