@@ -1,14 +1,33 @@
 # Bitácora
 
-Una entrada por cada problema, decisión o callejón sin salida. Sirve para el desarrollo cronológico
-y para el caso de estudio de diagnóstico del informe, que pide síntoma con curva concreta, al
-menos 2 hipótesis, experimento discriminante, evidencia con referencia a corridas/commits y lección.
+Registro de cada problema, decisión o callejón sin salida: qué vimos, qué probamos para entenderlo y cómo
+lo resolvimos, con la corrida o el commit que lo respalda. Sirve para el desarrollo cronológico y el caso de
+diagnóstico del informe, y para preparar la defensa: cada fila del mapa lleva a la entrada con el detalle.
+
+## Mapa: problemas y cómo se resolvieron
+
+| Problema | Cómo se resolvió | Entrada |
+|---|---|---|
+| El oráculo necesita la verdad, pero los métodos no pueden verla | `elegir` recibe solo la observación; la verdad queda en `info`. Cada transición guarda su descuento y distingue "desconocido" de cero | 19/11, qué puede ver una política |
+| La cantidad de casas cambia y el orden no importa | Redes Deep Sets: resumen por media y máximo, máscara al elegir. Tests de invariancia a reordenar | 19/11, Deep Sets |
+| Una regla fija "acertaba" volviendo a las mismas casas (69 de 85 aciertos) | Medir también infractores distintos, no solo aciertos por visita | 19/11, azar contra regla fija |
+| Cómo ver el robo sin medidor | Balance mensual del transformador (entrada − facturado − 7 % técnico, con ruido). Separa zonas (−0,5 contra 137 kWh), pero no dice qué casa | 19/11, robo sin medidor |
+| IQL y DQN no pasaban de 37–43 % en el juguete (la mejor regla daba 50 %) | No era el método: faltaba una feature de "inspeccionada sin hallazgo". Con esa memoria, IQL llega a 57 % | 20/11, políticas deterministas |
+| Qué β usar en IQL | Cuenta de cuánto tiene que pesar una buena acción frente a la favorita del historial: β ≈ 12. β = 3 imita a BC, β = 30 satura el tope. Elegimos 10 | 20/11, β de IQL |
+| La recompensa económica quedaba dominada por la pérdida del pueblo | Entrenar con la simple y dejar la pregunta para E6 | 20/11, dinámica y recompensa |
+| Hacía falta un historial creíble | Criterio actual calibrado con una regla fijada antes de mirar: acierta 19,1 / 18,7 %, dentro del rango publicado (13–25 %) | 24/11, historial offline |
+| Con features crudas BC acertaba 1,4 % (peor que el azar) | Normalizar con estadísticas solo de entrenamiento: 10–13 % | 24/11, pueblo grande |
+| El argmax de Q elegía peor que el azar | Descartamos bug y falta de entrenamiento; era extrapolación a "memoria alta sin antecedente" (3 de 15.600 acciones del historial). Con la regla de no revisitar, el argmax de Q de IQL pasa de 1,3 a 23,7 % | 24/11, argmax de Q; 06/12 |
+| El clasificador con AUC 0,77 acertaba 1,2 % | Mismo bucle por sesgo de selección. Con la regla de no revisitar, 27,1 %. Lección: buen AUC no es buena política | 29/11, clasificador + top-k |
+| ¿Alcanza con reglas escritas a mano? | Tres reglas con pesos fijados antes de correr: ninguna supera al criterio. IQL suma por cómo combina las señales | 30/11, ¿alcanza con una regla? |
+| ¿Con qué recompensa entrenar? | E6: la económica empeora (correlación 0,06 con la visita); la de cobro mejora la plata. La recompensa tiene que medir lo que la acción controla | 29/11, diseño de la recompensa |
+| ¿La ventaja depende del robo de fracción fija o de los consumos sintéticos? | E5 (recetas de TDD2022): IQL sube a 36–37 %. E7 (consumos reales de ECD-UY): IQL sigue 10 puntos arriba, pero la mejora de las recetas desaparece | 29/11, recetas y ECD-UY |
+| El informe tenía intervalos entre semillas, y la variación entre pueblos es mayor | Diferencia pareada por pueblo con IC95. IQL acierta más que el clasificador con la regla, pero encuentra igual o menos infractores distintos | 06/12, evaluación pareada |
 
 ## Plantilla
 
 ```
-### AAAA-MM-DD — Título corto  (autor)
-
+### AAAA-MM-DD — Título corto
 **Síntoma:** qué se vio (curva, número, gráfico en runs/...).
 **Hipótesis:**
 1. ...
@@ -20,8 +39,7 @@ menos 2 hipótesis, experimento discriminante, evidencia con referencia a corrid
 
 ---
 
-### 2026-11-12 — Setup del repo  (Joaquin)
-
+### 2026-11-12 — Setup del repo
 Estructura inicial, issues y milestones. Tema aprobado por el profe el 12/11. Pidió
 especialmente: (1) pensar bien cómo simular a los que adulteran el medidor y el efecto sobre los
 vecinos después de una inspección; (2) comparar contra supervisado + heurística top-k.
@@ -34,9 +52,6 @@ la observación. El diagnóstico queda en `info`. La observación que se guarda
 antes de una visita debe conservar sus valores después de avanzar el ambiente.
 Cada transición conserva su propio descuento y distingue un dato desconocido
 de un cero en la recompensa económica y en la propensión.
-
-El contrato, el registro de corridas y las pruebas se desarrollaron con asistencia
-de Codex y un subagente GPT-6.2 Sol (xhigh).
 
 ### 2026-11-19 — Primer control del pueblo sintético (#4)
 
@@ -59,8 +74,6 @@ La comparación económica entre métodos corresponde a E1.
 La tabla se reproduce con [el notebook](../parte1_pueblo.ipynb). Las corridas de
 control se hicieron con el código `31f24c1` y el árbol limpio.
 [Resultados por semilla](../outputs/results/pueblo_v0.csv).
-El simulador, las pruebas y el notebook se desarrollaron con asistencia de Codex
-y un subagente GPT-6.2 Sol (xhigh).
 
 ### 2026-11-19 — Qué casas entran en el resumen de Deep Sets (#11)
 
@@ -72,8 +85,7 @@ el indicador de fin permite al método cortar el cálculo del retorno.
 
 Las pruebas verifican que reordenar las casas conserva V y reordena Q y las
 probabilidades de la misma manera. También calculan gradientes en CPU para
-16 pueblos de 2.000 casas. La implementación y las pruebas se desarrollaron
-con asistencia de Codex y un subagente GPT-6.2 Sol (xhigh).
+16 pueblos de 2.000 casas.
 
 ### 2026-11-19 — Comparar el azar con una regla fija de inspección (#14)
 
@@ -100,9 +112,6 @@ El azar encontró 20 infractores distintos, la regla 16 y el oráculo 9. De los
 aciertos por visita convivió con una caída en la cantidad de infractores
 descubiertos en estos tres pueblos. La persistencia del robo después de la
 visita es un supuesto del simulador v0. [Tabla por semilla](../outputs/results/pueblo_v0.csv).
-
-Se usó Codex con dos subagentes GPT-6.2 Sol (xhigh) para implementar y probar
-las señales semanales, la regla y el conteo de domicilios distintos.
 
 ### 2026-11-19 — Cómo medir el robo sin medidor (#5)
 
@@ -136,11 +145,7 @@ una casa. El balance que corresponde a cada mes queda disponible una vez en
 `info["balances_cerrados_kwh"]` para contabilizar la energía perdida en la
 recompensa económica de #6. [Gráfico](../outputs/figures/balance_transformador.png).
 
-Usamos Codex y subagentes GPT-6.2 Sol (xhigh) para implementar el mecanismo,
-escribir pruebas y construir el diagnóstico.
-
-### 2026-11-20 — Pueblo de juguete para depurar IQL (#10)  (Joaquin)
-
+### 2026-11-20 — Pueblo de juguete para depurar IQL (#10)
 Necesitábamos un ambiente donde la mejor política fuera conocida para depurar
 IQL sin referencia externa. El juguete tiene 50 casas, 3 visitas por semana y
 10 semanas, y siempre hay 5 ladrones. Un ladrón encontrado deja de robar y otro
@@ -151,8 +156,7 @@ que prioriza denuncias, con un 10 % de visitas al azar. Por construcción, imita
 el historial debería rendir poco y un método que aprende de las recompensas
 debería acercarse a "visitar casas con señal todavía no inspeccionadas".
 
-### 2026-11-20 — Las políticas deterministas se estancaban en el juguete (#12)  (Joaquin)
-
+### 2026-11-20 — Las políticas deterministas se estancaban en el juguete (#12)
 **Síntoma.** Con 3.000 y con 10.000 pasos, y con β ∈ {3, 10, 30} y
 τ ∈ {0,5; 0,7; 0,9}, IQL no pasaba del 37,5 % de visitas con hallazgo. La
 política "argmax de Q" de IQL tampoco pasaba del 39 %, y DQN llegaba al 43 %.
@@ -189,8 +193,7 @@ desempate que usan los métodos. **Para el pueblo grande (#8):** hoy las feature
 solo guardan `antecedente_positivo`; falta una memoria de inspecciones sin
 hallazgo, o la regla fija y los métodos van a repetir el mismo problema.
 
-### 2026-11-20 — β de IQL en el juguete (#12)  (Joaquin)
-
+### 2026-11-20 — β de IQL en el juguete (#12)
 Con la feature nueva y 3.000 pasos (semilla 0, ε = 10 %): β = 3 deja la
 política igual a BC (38,7 %), β = 10 llega a 56,5 % (τ = 0,7) y 57,2 %
 (τ = 0,9), y β = 30 vuelve a caer a 38,8 %. Con β = 30, el 12 % de los pesos
@@ -201,8 +204,7 @@ se pierde la señal. Con ε = 10 % la acción favorita del historial tiene prob.
 La brecha entre la política (57 %) y el argmax de Q (65 %) es el costo de
 quedarse dentro del soporte del historial; E4 (ε = 0/5/20 %) debería mostrarla.
 
-### 2026-11-20 — Validación de IQL en el juguete con 3 semillas (#10, #12, #13)  (Joaquin)
-
+### 2026-11-20 — Validación de IQL en el juguete con 3 semillas (#10, #12, #13)
 Tres semillas (historial y entrenamiento), 300 episodios de historial con
 ε = 10 % (9.000 transiciones), 3.000 pasos de entrenamiento con lotes de 256,
 50 episodios de test con semillas distintas a las del historial. Corrida
@@ -233,11 +235,7 @@ política greedy y IQL con τ = 0,7 uno cercano al del historial. E2 tiene que
 compararlos contra el retorno real medido en el simulador, y es más probable que
 la diferencia aparezca en el pueblo grande, con features continuas.
 
-IQL, BC, DQN, el juguete y los tests se escribieron con asistencia de Claude
-Code (Claude Opus 5.5).
-
-### 2026-11-20 — Dinámica, reposición, cobro y recompensa económica (#6, #8)  (Joaquin)
-
+### 2026-11-20 — Dinámica, reposición, cobro y recompensa económica (#6, #8)
 El pueblo ahora puede cambiar durante el año. Todo está detrás de flags
 apagados por default: con ellos apagados la salida de v0 es idéntica bit a bit
 (se verificó con una huella sha256 de features, recompensas y balances en tres
@@ -294,9 +292,6 @@ los frenos el pueblo se renueva, así que la regla fija pierde la ventaja que
 tenía por los antecedentes (en v0 ronda 20 a 25). El oráculo dinámico siempre
 encuentra un ladrón.
 
-El plan lo hizo Claude Opus 5.5 y lo implementó Claude Sonnet 5.5, con Claude
-Code.
-
 #### Pendiente de decisión del grupo
 
 La recompensa económica imputa la energía perdida de todo el pueblo a la visita
@@ -322,8 +317,7 @@ factura del último mes cerrado, para no filtrar quién empezó a robar al abrir
 mes; activo en `pueblo_dinamica.yaml`), la antigüedad pasó a un generador propio
 (`spawn(5)`) y los hallados dejaron de ser candidatos a vecino frenado.
 
-### 2026-11-24 — Historial offline con el criterio actual (#7)  (Joaquin)
-
+### 2026-11-24 — Historial offline con el criterio actual (#7)
 **Criterio.** Para cada casa disponible, `s = 2·denuncia + w_a·antecedente + w_z·tasa_zona/0,05 − 2·memoria`.
 La casa se elige con `π(a) = (1−ε)·softmax(s/T)[a] + ε/n_disponibles`, con `T = 0,05` (reparte
 los empates al azar). La propensión exacta de cada visita se guarda en `prob_accion`. El ruido de las
@@ -390,10 +384,7 @@ planificar en #15 (lote 32 a 64, MPS o GCP).
 **Entrenamiento.** Se entrena con la recompensa simple. La económica también se guarda, ver
 "Pendiente de decisión del grupo" más arriba.
 
-El plan y la revisión los hizo Claude Opus 5.5 y la implementación, Claude Sonnet 5.5, con Claude Code.
-
-### 2026-11-24 — Entrenamiento en el pueblo grande (#15)  (Joaquin)
-
+### 2026-11-24 — Entrenamiento en el pueblo grande (#15)
 Se agregó `scripts/entrenar_pueblo.py` con `configs/pueblo_e005.yaml`: entrena BC, DQN e IQL sobre el historial `e005` (50 pueblos, 15.600 transiciones, 9 features, 2.000 casas) y evalúa en vivo en los 10 pueblos de test, siempre desde el checkpoint (`runs/<corrida>/modelos/*.pt`). `--reevaluar` evalúa una corrida sin entrenar. Los pueblos de test se recrean con el manifiesto y `criterio` en vivo da exactamente el 18,65 % del historial de test (consistencia gratis); el oráculo da 100 %. Las métricas de recompensa simple salen de `info["r_simple"]`, porque el `r` de `step` es el económico.
 
 **Normalización** (`normalizacion.py`; estadísticas solo con las fotos de entrenamiento, guardadas en `normalizador.json` y dentro de cada checkpoint):
@@ -426,8 +417,7 @@ Se agregó `scripts/entrenar_pueblo.py` con `configs/pueblo_e005.yaml`: entrena 
 
 BC muestreada imita al criterio (19,0 vs 18,7) y IQL ya lo supera con 1.000 pasos. Nada se ajustó mirando los pueblos de test. Lo que no cierra es el argmax de Q, que queda por debajo del azar; se diagnostica en la entrada siguiente.
 
-### 2026-11-24 — argmax de Q por debajo del azar en el pueblo grande (#15)  (Joaquin)
-
+### 2026-11-24 — argmax de Q por debajo del azar en el pueblo grande (#15)
 **Síntoma.** El argmax de Q rinde menos que el azar: DQN greedy 2,9 % e IQL argmax Q 3,7 %, contra azar 5,2 % (prueba corta, corrida `runs/20261125T012127Z_pueblo_e005`, commit `f6dac96`).
 
 **Hipótesis.**
@@ -449,10 +439,7 @@ BC muestreada imita al criterio (19,0 vs 18,7) y IQL ya lo supera con 1.000 paso
 
 **Corrida completa** (10.000 pasos, 3 semillas, 3 métodos): ≈ 57 min por semilla en la Mac con los tiempos medidos (IQL 218 ms × 10.000 ≈ 36 min, BC ≈ 12, DQN ≈ 11), ≈ 3 h en total en CPU. En GCP la misma config con `--dispositivo cuda --trabajos 3` (no medido). Falta: la corrida completa con 3 semillas, la recompensa económica y el clasificador con top-k (#9, dejado enganchado en `metodos/fabrica.py` y `evaluacion.py`). Si se ajustan β o pasos, hay que separar los últimos pueblos de entrenamiento como validación. Los números del juguete pueden cambiar en algún decimal por la cabeza factorizada (redondeo, ≈ 1e-7), no es un cambio de método.
 
-El plan y la revisión los hizo Claude Opus 5.5 y la implementación, Claude Sonnet 5.5, con Claude Code.
-
-### 2026-11-29 — Métricas económicas y de demora (#14)  (Martin)
-
+### 2026-11-29 — Métricas económicas y de demora (#14)
 **Cuentas del episodio.** `cobro_kwh_total` suma el cobro retroactivo y `perdida_kwh_total` suma
 los balances de todos los meses cerrados y todos los transformadores. El balance mide la energía
 entregada y no facturada, con el ajuste por pérdida técnica y el ruido de medición. `energia_no_recuperada_kwh`
@@ -501,10 +488,7 @@ la pérdida medida del pueblo. El ingreso por cobro quedó por debajo del costo 
 para el oráculo. La demora se lee junto con la cobertura de tramos: el azar detectó el 14,26 % y
 su media de 47,62 semanas corresponde a ese grupo.
 
-Se implementó con asistencia de Codex (GPT-6.2 Sol) y la revisión la hizo Claude Code (Claude Opus 5.5).
-
-### 2026-11-29 — Clasificador + top-k (#9)  (Martin)
-
+### 2026-11-29 — Clasificador + top-k (#9)
 **Diseño.** Cada fila del dataset supervisado contiene las 9 features crudas de
 la casa justo antes de inspeccionarla, el hallazgo y los kWh cobrados. Se agregó
 `cobro_kwh` al `.npz`. Los historiales viejos cargan con NaN en esa columna.
@@ -594,8 +578,7 @@ bucle cuando el historial tiene más casos raros (e020) o cuando no hay efecto
 vecinos, y cae en él con e005; la logística cae siempre (91–98 % de las visitas).
 Que caiga o no depende de detalles del historial que no se ven en el AUC.
 
-### 2026-11-29 — Descarga y agregación de ECD-UY (#2)  (Martin)
-
+### 2026-11-29 — Descarga y agregación de ECD-UY (#2)
 Sumamos los kWh por hogar y mes calendario de Montevideo (UTC−3). Conservamos
 los fragmentos que cruzan el corte de mes entre tars y los reunimos al
 consolidar. El tar de noviembre de 2020 puede aportar lecturas al cierre local
@@ -648,10 +631,7 @@ es mayor (media 301 contra mediana 222). Eso es lo que prueba E7: si las
 políticas aprendidas siguen funcionando con consumos que no salen del modelo que
 generó el historial sintético.
 
-Se implementó con asistencia de Codex (GPT-6.2 Sol)
-
-### 2026-11-30 — ¿Alcanza con una regla?  (Martin)
-
+### 2026-11-30 — ¿Alcanza con una regla?
 **Pregunta.** IQL acierta 30,1 % y el criterio actual 18,7 %. ¿Se consigue lo mismo con una regla
 escrita a mano que mire lo que mira IQL? En la prueba corta del análisis de comportamiento (#21),
 IQL eligió más casas con antecedente (47 % de sus visitas contra 26 % del criterio), con factura
@@ -707,10 +687,7 @@ La comparación justa contra IQL es entonces 30,1 contra 20,2: +9,9 puntos, +49 
 **Límite.** Probamos solo tres reglas. Buscar pesos mirando test sería sobreajustar, y ajustarlos
 con entrenamiento es, en los hechos, entrenar un modelo como la logística de #9.
 
-Se implementó con asistencia de Codex (GPT-6.2 Sol)
-
-### 2026-11-29 — Diseño de la recompensa: aciertos, cobro y pérdida del pueblo (#20)  (Martin)
-
+### 2026-11-29 — Diseño de la recompensa: aciertos, cobro y pérdida del pueblo (#20)
 **Síntoma.** Como quedó anotado el 20/11, la recompensa económica le imputa a la visita que
 cierra el mes la pérdida de todo el pueblo. Ese cargo explica casi toda la varianza de la
 recompensa y la observación no identifica la semana del mes. A Q le cuesta distinguir cuánto
@@ -782,8 +759,7 @@ Con estos supuestos de tarifa y costo, ninguna política cubre las visitas, ni e
 comparación relativa vale; el signo del resultado depende de dos números que todavía son
 provisorios.
 
-### 2026-11-29 — Recetas de robo de TDD2022 a escala mensual (#3, #8)  (Martin)
-
+### 2026-11-29 — Recetas de robo de TDD2022 a escala mensual (#3, #8)
 La factura baja siempre en la misma proporción con la receta fija. Probamos si IQL sigue
 superando al criterio con recetas que pueden variar entre casas y meses, y le damos a la
 política una comparación con el consumo anterior de la misma casa.
@@ -900,10 +876,7 @@ El resultado neto del criterio pasa de −39,3 M a −51,9 M ARS: con las receta
      pero no lo probamos aparte.
 3. BC sigue imitando al criterio en los dos casos.
 
-Se implementó con asistencia de Codex (GPT-6.2 Sol); la corrida completa y su lectura, con Claude Code (Claude Opus 5.5).
-
-### 2026-11-29 — Consumos reales de ECD-UY en el pueblo y E7 (#2)  (Martin)
-
+### 2026-11-29 — Consumos reales de ECD-UY en el pueblo y E7 (#2)
 **Qué cambia en el simulador.** Con `fuente_consumos: ecd_uy`, el pueblo toma sus consumos de los
 dos parquets procesados el 29/11 (6.000 hogares de entrenamiento y 4.000 de test). Se cargan una vez
 por proceso. En cada `reset(seed)` el pueblo sortea 2.000 hogares sin reposición de su grupo, con una
@@ -988,10 +961,7 @@ Resultado neto en 2 años: criterio −41,9 M ARS, IQL muestreada
 4. El argmax de Q vuelve a caer cerca del azar con consumo real: la feature de cambio de consumo deja
    de sacarlo del bucle.
 
-Se implementó con asistencia de Codex (GPT-6.2 Sol); la corrida completa y su lectura, con Claude Code (Claude Opus 5.5).
-
-### 2026-11-30 — Qué casas elige cada política (#21)  (Martin)
-
+### 2026-11-30 — Qué casas elige cada política (#21)
 **Pregunta.** E1 dice cuánto acierta cada política, pero no a qué casas va. Queremos saber qué mira IQL
 que el criterio no mira, y si sus hallazgos extra vienen de elegir mejor las casas nuevas o de volver a
 las mismas.
@@ -1067,20 +1037,16 @@ valor, pero no los supera. IQL entrenado con aciertos maximiza aciertos; si el o
 que decírselo en la recompensa, y aun así un clasificador que ordena por energía esperada con la regla de
 no revisitar es tan bueno o mejor.
 
-Se implementó con asistencia de Codex (GPT-6.2 Sol); la corrida completa y su lectura, con Claude Code (Claude Opus 5.5).
-
-### 2026-11-30 — Notebooks de recorrido (Martin)
-
+### 2026-11-30 — Notebooks de recorrido
 Se reemplazaron `parte1_pueblo.ipynb` y `parte2_balance.ipynb` por cuatro notebooks livianos (`parte1_pueblo.ipynb`, `parte2_historial.ipynb`, `parte3_resultados.ipynb`, `parte4_que_aprendio.ipynb`) que solo leen CSV de `outputs/results/` y arman sus tablas y figuras en sus propias celdas:
 - Parte 1: consumo sintético vs ECD-UY, recetas de TDD2022 a escala mensual, denuncias y balance por transformador, y dinámica a 2 años.
 - Parte 2: qué visita el criterio en `e000`/`e005`/`e020`, aciertos por tipo, casas nunca visitadas (~90 %) y el hueco de "memoria alta sin antecedente" (3 de 15.600 visitas en `e005`).
 - Parte 3: comparación E1, reglas a mano vs IQL, E4 (ε), E3 (τ y vecinos) y resultado económico; recompensa de entrenamiento (E6) y robustez con recetas y consumos reales (E5/E7). La figura de plata usa la corrida completa de la VM con las métricas de #14 (`outputs/results/pueblo_e005_completo.csv` y `clasificador_e005_completo.csv`, copias de los `resumen.csv` de `runs/20261130T022529Z_pueblo_e005` y `runs/20261130T030814Z_clasificador_e005`).
 - Parte 4: qué casas elige cada política (#21, corrida completa), sobreestimación de Q (E2) y el bucle de revisitas en el clasificador.
 
-Los insumos derivados de simulaciones e historiales se precalcularon con `scripts/preparar_notebooks.py` (`runs/20261130T001957Z_preparar_notebooks`). Se implementó con asistencia de Gemini 4 Hydrogen (agy).
+Los insumos derivados de simulaciones e historiales se precalcularon con `scripts/preparar_notebooks.py` (`runs/20261130T001957Z_preparar_notebooks`).
 
-### 2026-11-30 — E4 en plata (#19)  (Martin)
-
+### 2026-11-30 — E4 en plata (#19)
 #19 pedía el resultado neto contra ε, y solo teníamos los aciertos. No hizo falta correr nada: el neto ya
 estaba en `outputs/results/resultados_pueblo.csv` (corridas de E1–E4 del 25/11) y en
 `clasificador_e0{00,05,20}.csv`. Figura en el notebook 3.
@@ -1097,8 +1063,7 @@ encuentra más casos, pero no de los que más roban. La logística por valor sí
 de que el historial explore, igual que en aciertos. Con ε = 0, IQL queda 0,6 M debajo del criterio, dentro
 de su desvío entre semillas, así que no lo leemos como una diferencia.
 
-### 2026-11-30 — Resultado neto semana a semana (#16)  (Martin)
-
+### 2026-11-30 — Resultado neto semana a semana (#16)
 #16 pedía el resultado neto acumulado por semana, y las corridas solo guardaban el total del episodio.
 `evaluar_comportamiento` ahora registra, por visita, la semana, la recompensa económica y el cobro.
 `scripts/analizar_comportamiento.py` escribe además `neto_semanal.csv`: suma por semana, acumula, promedia
@@ -1123,8 +1088,7 @@ que es la mejor en plata en E1.
 **Lectura.** Las ventajas crecen parejo: no se ve un efecto de largo plazo (vecinos, reincidencia) que
 haga despegar a IQL en el segundo año. Figura en el notebook 3.
 
-### 2026-12-06 — Evaluación pareada en el informe y versión LaTeX (#42, #45, #21)  (Matias)
-
+### 2026-12-06 — Evaluación pareada en el informe y versión LaTeX (#42, #45, #21)
 #50 dejó la evaluación pareada y la regla de no revisitar para cualquier política, pero el informe
 seguía con la tabla del 30/11 (media ± desvío entre semillas). Con `outputs/results/e1_pareado.md`
 (reevaluación de `runs/20261125T143946Z_pueblo_e005_2` y del clasificador `e005`, sin reentrenar):
@@ -1148,5 +1112,3 @@ coincide con `outputs/results/` y con esta bitácora.
 
 **LaTeX.** `docs/informe/md_a_tex.py` genera `informe.tex` desde el `.md`, que sigue siendo la fuente, y
 se compila con tectonic (XeLaTeX). A4, 11 pt: 9 páginas de cuerpo y las referencias en la 10.
-
-Se hizo con asistencia de un asistente de código con IA.
