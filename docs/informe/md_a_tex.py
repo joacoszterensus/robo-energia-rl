@@ -191,6 +191,12 @@ PREAMBULO = r"""\documentclass[11pt,a4paper]{article}
 \setlength{\parindent}{0pt}
 \renewcommand{\arraystretch}{1.1}
 \setlength{\emergencystretch}{2em}
+\renewcommand{\topfraction}{0.85}
+\renewcommand{\bottomfraction}{0.7}
+\renewcommand{\textfraction}{0.1}
+\renewcommand{\floatpagefraction}{0.8}
+\setcounter{topnumber}{3}
+\setcounter{totalnumber}{4}
 
 \title{\vspace{-1.5cm}\Large\bfseries @TITULO@}
 \author{@CURSO@\\ @AUTORES@\\ \small Código: \url{https://@CODIGO@}}
