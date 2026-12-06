@@ -11,17 +11,29 @@ criterio en 2 años (+67 %). Un clasificador con la regla de no volver a casas y
 hallazgo encuentra igual o más infractores y obtiene mejor resultado económico. DQN, el argmax de Q y la
 logística sin esa regla quedan por debajo del azar: extrapolan a casas que el historial no cubre.
 
-## 1. Objetivos
+## 1. Introducción
 
-Una cooperativa eléctrica tiene cuadrillas para revisar pocas casas por semana y quiere encontrar
-a las que roban energía. Solo cuenta con el historial de las inspecciones que ya hizo, elegidas con
-su criterio de siempre (zona, reincidencia y denuncias). Ese historial está sesgado: solo se sabe qué
-pasó en las casas que alguien decidió visitar, y no se pueden probar estrategias nuevas en la calle
-para ver qué funciona.
+Las cooperativas eléctricas pierden energía por robo: hay usuarios que adulteran el medidor y otros que
+se conectan a la red sin pasar por él. Para encontrarlos mandan cuadrillas a inspeccionar casas, pero
+solo pueden revisar una fracción chica por año (entre 5 y 10 %), y hoy eligen a dónde ir por zona,
+denuncias y reincidencia. Con ese criterio aciertan entre 13 y 25 de cada 100 visitas (Tabla 1).
+
+La forma habitual de mejorar esa elección es entrenar un clasificador con las inspecciones pasadas [1] y mandar las cuadrillas a las casas de mayor probabilidad. El problema
+es que las etiquetas solo existen donde la cooperativa ya decidió ir: el historial está sesgado por su
+propio criterio, y un modelo puede ordenar bien esas casas y equivocarse con las que nunca se visitaron.
+Tampoco se pueden probar estrategias nuevas en la calle para ver cuál funciona.
+
+Por eso planteamos el problema como aprendizaje por refuerzo offline: aprender una política de
+inspección solo a partir del historial, sin salir a probar. Usamos IQL [2],
+que mejora la política del historial sin evaluar acciones que el historial no contiene. Como no hay
+datos públicos que digan quién roba, construimos un simulador calibrado para medir cada política contra
+la verdad.
+
+## 2. Objetivos
 
 Nos propusimos:
 
-1. Implementar desde cero, en PyTorch y sin librerías de RL, **IQL** (Kostrikov, Nair y Levine, 2021),
+1. Implementar desde cero, en PyTorch y sin librerías de RL, **IQL** [2],
    un método de RL offline, y compararlo con imitar el historial (BC), con Q-learning offline sin
    correcciones (DQN) y con la alternativa estándar: un **clasificador supervisado que manda a las
    casas de mayor probabilidad** (top-k), como pidió la cátedra.
@@ -29,9 +41,9 @@ Nos propusimos:
    se probaron, con cada número justificado como dato o como supuesto.
 3. Entender **por qué** fallan los métodos que fallan y qué decide la recompensa.
 
-## 2. El ambiente
+## 3. El ambiente
 
-### 2.1 El pueblo
+### 3.1 El pueblo
 
 Un pueblo tiene 2.000 casas conectadas a 100 transformadores de 20 casas. Cada semana se hacen 3
 inspecciones (el 7,8 % de las casas por año). **Un paso es una visita** y un episodio son 2 años
@@ -50,7 +62,7 @@ Cuando una inspección encuentra un robo, la cooperativa cobra la mitad de lo ro
 robos encontrados en un transformador, un vecino deja de robar 8 semanas. Para que el problema no se
 "vacíe", aparecen infractores nuevos y la cantidad total se mantiene estable.
 
-### 2.2 De dónde sale cada número
+### 3.2 De dónde sale cada número
 
 La Tabla 1 indica, para cada parámetro del simulador, si es un dato publicado, un supuesto o un valor
 calibrado.
@@ -62,19 +74,19 @@ calibrado.
 | Acierto del criterio actual | 13 a 25 de cada 100 visitas | **Dato.** Jujuy 13,4 %; Comodoro Rivadavia 17,5 % en un operativo; EPE Santa Fe 25,1 %. Es el objetivo de la calibración |
 | Visitas por año | 7,8 % de las casas | **Dato aproximado.** Las cooperativas revisan entre 5 y 10 % por año |
 | Pérdidas técnicas | 7 % de la energía que entra | **Dato de una distribuidora** (DESA declara 7,6 %) |
-| Casas que roban | 5 % | **Supuesto**, ajustado en la calibración |
-| Robo con medidor | Por defecto factura el 65 % de lo que consume. Con `recetas_robo: tdd2022`, cada tramo de robo sortea una de 4 recetas de TDD2022 llevadas al mes | **Dato** (rango 0,1–0,8 de TDD2022, Zidi et al. 2023) **+ supuesto** (cómo se pasa de horas a meses) |
+| Casas que roban | 5 % | **Supuesto** (fijo; la calibración ajustó denuncias y peso de la zona) |
+| Robo con medidor | Por defecto factura el 65 % de lo que consume. Con `recetas_robo: tdd2022`, cada tramo de robo sortea una de 4 recetas de TDD2022 llevadas al mes | **Dato** (rango 0,1–0,8 de TDD2022 [3]) **+ supuesto** (cómo se pasa de horas a meses) |
 | Robo sin medidor | 30 % de la energía robada | **Supuesto.** En Misiones 75 de cada 100 actas fueron sin medidor (cuenta actas, no energía) |
-| Efecto sobre los vecinos | 3 hallazgos ⇒ 1 vecino deja 8 semanas | **Dato de otro servicio** (Rincke y Traxler 2011, licencia de TV); la duración es supuesto |
+| Efecto sobre los vecinos | 3 hallazgos ⇒ 1 vecino deja 8 semanas | **Dato de otro servicio** (licencia de TV [4]); la duración es supuesto |
 | Infractor encontrado | Deja de robar 26 semanas y vuelve con prob. 0,5 | **Supuesto**; no hay datos publicados de reincidencia |
 | Cobro hacia atrás | Mitad de hasta 12 meses | **Supuesto** dentro del rango de los reglamentos (Córdoba y Entre Ríos: 1 año; Bariloche: 4) |
 | Denuncias | Por semana, 0,30 si roba y 0,05 si no | **Calibrado** para que el criterio actual acierte ≈ 19 % |
-| Consumos | Sintéticos (lognormal, estacionalidad ±18 %). Con `fuente_consumos: ecd_uy`, hogares reales de Uruguay | **Supuesto** / **Dato** (ECD-UY, Chavat et al. 2022) |
+| Consumos | Sintéticos (lognormal, estacionalidad ±18 %). Con `fuente_consumos: ecd_uy`, hogares reales de Uruguay | **Supuesto** / **Dato** (ECD-UY [5]) |
 | Tarifa y costo de visita | 150 ARS/kWh y 30.000 ARS | **Supuesto.** Una cooperativa cordobesa recuperó 36,5 M ARS por 117.787 kWh en 2025/26 (≈ 310 ARS/kWh) |
 
 Las conclusiones valen para este simulador y bajo estos supuestos.
 
-### 2.3 Qué ve la política (POMDP) y qué decide
+### 3.3 Qué ve la política (POMDP) y qué decide
 
 La política no sabe quién roba. De cada casa ve 9 números: la factura del último mes cerrado, el
 promedio de su transformador, si hay denuncia esta semana, si alguna vez se le encontró robo, la tasa
@@ -83,22 +95,22 @@ esta semana y una **memoria de inspección sin hallazgo** que vale 1 la semana s
 inspección negativa y se apaga en 26 semanas. La acción es elegir **una** casa entre las disponibles;
 las 3 de la semana se eligen de a una y sin repetir.
 
-### 2.4 El historial
+### 3.4 El historial
 
 Generamos 2 años de visitas en 50 pueblos de entrenamiento y 10 de test (otras semillas) con el
-criterio actual: puntaje = 2·denuncia + reincidencia + 0,1·tasa de la zona − 2·memoria, elegido con
+criterio actual: puntaje = 2·denuncia + reincidencia + 2·tasa de la zona − 2·memoria (la tasa entra como 0,1·tasa/0,05), elegido con
 un softmax casi determinista, más una fracción **ε** de visitas al azar. Con ε = 5 % el criterio
 acierta 19,1 visitas de cada 100 en entrenamiento y 18,7 en test, dentro del rango publicado.
 Guardamos la probabilidad con que se eligió cada visita.
 
-### 2.5 Recompensa
+### 3.5 Recompensa
 
 La recompensa con la que entrenamos es **simple**: +1 si la visita encuentra un robo y −0,1 si no.
 El simulador también calcula una recompensa **económica**: lo cobrado menos el costo de la visita
-menos la energía perdida por todo el pueblo en el mes que se cierra. En la sección 5.4 (E6) comparamos
+menos la energía perdida por todo el pueblo en el mes que se cierra. En la sección 6.4 (E6) comparamos
 las dos y una tercera, lo cobrado por visita.
 
-## 3. Métodos
+## 4. Métodos
 
 Todos usan la misma red y las mismas features normalizadas con estadísticas solo de entrenamiento.
 
@@ -107,15 +119,14 @@ pueblo con la media y el máximo de una transformación por casa, y puntúa cada
 `f(casa, resumen, visitas restantes)`. Así Q(s, i), V(s) y la política π(i | s) son invariantes a
 reordenar las casas (lo verificamos con tests).
 
-**IQL.** Aprende V con regresión por expectil τ sobre Q de las acciones del historial (τ = 0,7), dos Q
-con objetivo `r + γ·V(s')` (usa el mínimo de las redes objetivo) y extrae la política con regresión
-ponderada por ventaja: peso `exp(β·(Q − V))`, con β = 10 y tope 100. Nunca evalúa Q en acciones que
+**IQL.** Entrena dos Q con objetivo `r + γ·V(s')`. Aprende V con regresión por expectil τ (τ = 0,7)
+sobre el mínimo de las dos Q objetivo en las acciones del historial, y extrae la política con regresión
+ponderada por ventaja: peso `exp(β·(Q − V))` con ese mismo mínimo, β = 10 y tope 100. Nunca evalúa Q en acciones que
 no están en el historial. **BC** maximiza la verosimilitud de las acciones del historial. **DQN
 offline** usa el objetivo `r + γ·max Q(s', ·)` sobre todas las casas, sin corrección. Entrenamos
 10.000 pasos con lotes de 64 y 3 semillas.
 
-**Clasificador + top-k.** El enfoque habitual en detección de robo es supervisado (Jokar, Arianpoo y
-Leung, 2016). Usamos regresión logística y gradient boosting (scikit-learn) que predicen si una casa
+**Clasificador + top-k.** El enfoque habitual en detección de robo es supervisado [1]. Usamos regresión logística y gradient boosting (scikit-learn) que predicen si una casa
 visitada tenía robo, entrenados con las visitas del historial. La política va siempre a la casa
 de mayor probabilidad (`prob`) o de mayor probabilidad × energía esperada a cobrar (`valor`). Se ajustan
 con 40 pueblos del historial y los otros 10 quedan de validación (IQL, BC y DQN usan los 50). La regla
@@ -128,20 +139,21 @@ la aplicamos como envoltorio a cualquier política, sin reentrenar.
 casa inspeccionada sin hallazgo en las últimas 26 semanas. El **argmax de Q** es la política que elige
 la casa de mayor Q. Para las políticas de π reportamos dos modos: **greedy** (la casa de mayor
 probabilidad) y **muestreada** (se sortea según π). Decimos que una política cae en un **bucle** cuando
-vuelve una y otra vez a casas limpias (sección 6).
+vuelve una y otra vez a casas limpias (sección 7).
 
 **Evaluación.** Cada política corre en vivo los 10 pueblos de test, 2 años. Reportamos aciertos,
-infractores distintos encontrados, energía cobrada, resultado económico, semanas hasta encontrar un
-robo (un tramo no encontrado cuenta 104) y porcentaje de tramos de robo encontrados. Como todas las
-políticas corren en los mismos pueblos, las comparamos contra el criterio con la **diferencia pareada
-por pueblo**: promediamos las semillas dentro de cada pueblo y damos el IC del 95 % con t de 9 gl. Un ±
-sin otra aclaración es el desvío entre las 3 semillas.
+infractores distintos encontrados, porcentaje de tramos de robo encontrados, kWh cobrados y
+**resultado neto**: lo cobrado, menos el costo de las visitas, menos la energía que pierde todo el
+pueblo, valuada a la tarifa. Como todas las políticas corren en los mismos pueblos, las comparamos con
+la **diferencia pareada por pueblo**: promediamos las semillas dentro de cada pueblo y damos el IC del
+95 % con t de 9 gl. Un ± junto a una diferencia entre políticas es ese IC; junto a un valor absoluto,
+el desvío entre las 3 semillas.
 
-## 4. Desarrollo y callejones sin salida
+## 5. Desarrollo y callejones sin salida
 
 - **12/11.** Tema aprobado. La cátedra pidió pensar bien cómo simular la adulteración del medidor y el
   efecto sobre los vecinos, y comparar contra supervisado + top-k.
-- **19/11. Pueblo v0 y balance.** En tres pueblos, el azar encontró 4,5 robos cada 100 visitas, una
+- **19/11. Pueblo v0 y balance.** En tres pueblos de la primera versión del simulador, el azar encontró 4,5 robos cada 100 visitas, una
   regla fija 18,2 y el oráculo 100. La regla subía su acierto **volviendo a las mismas casas** (69 de 85
   aciertos fueron reinspecciones): encontró menos infractores distintos (16) que el azar (20). Fue la
   primera señal de que "acertar más" y "encontrar más" no son lo mismo. El balance separa zonas con y
@@ -150,8 +162,8 @@ sin otra aclaración es el desvío entre las 3 semillas.
   mejor política posible con lo observable. **Callejón:** IQL y DQN no pasaban de 37–43 % cuando la mejor
   regla daba 50 %. El problema no era el método: sin una feature que recuerde "la inspeccioné y estaba
   limpia", toda política determinista desempata igual y vuelve cada semana a las mismas casas honestas.
-  La mejor regla, con el mismo desempate, cayó de 50 % a 25,5 %. Agregamos esa memoria y IQL llegó a
-  57 % (BC 36 %, mejor posible 65 %). Elegimos β = 10 con la cuenta de cuánto tiene que pesar una buena
+  La mejor regla, con el mismo desempate, cayó de 50 % a 25,5 %. Agregamos esa memoria: la mejor regla
+  posible subió a 65 % e IQL llegó a 57 % (BC 36 %). Elegimos β = 10 con la cuenta de cuánto tiene que pesar una buena
   acción para ganarle a la favorita del historial.
 - **20/11. Dinámica y recompensa económica.** Con freno, vecinos, reposición y cobro, la recompensa
   económica quedó dominada por la energía perdida del pueblo entero, imputada a la visita que cierra
@@ -159,17 +171,19 @@ sin otra aclaración es el desvío entre las 3 semillas.
 - **24/11. Historial calibrado y normalización.** Calibramos denuncias y peso de zona con una regla
   fijada antes de mirar resultados. Con features crudas BC acertaba 1,4 % (peor que el azar);
   normalizadas, 10–13 %.
-- **24/11. argmax de Q debajo del azar.** Caso de la sección 6.
+- **24/11. argmax de Q debajo del azar.** Caso de la sección 7.
 - **25/11.** Corrida completa en GCP (E1–E4, 36 modelos).
 - **29/11.** Clasificador + top-k, métricas económicas, recetas de TDD2022, consumos reales de ECD-UY y
   experimento de recompensa.
+- **03/12. Evaluación pareada.** Intervalos por pueblo en lugar de entre semillas, y la regla de no
+  revisitar aplicada a todas las políticas: es el experimento discriminante de la sección 7.
 
-## 5. Resultados
+## 6. Resultados
 
-### 5.1 E1: todos los métodos con ε = 5 %
+### 6.1 E1: todos los métodos con ε = 5 %
 
 La Tabla 2 compara todas las políticas en la corrida `20261125T143946Z_pueblo_e005_2` (3 semillas) y con
-el clasificador `e005`, reevaluados en los mismos 10 pueblos de test (`outputs/results/e1_pareado.md`).
+el clasificador, todos entrenados con el historial de ε = 5 % (`e005`) y reevaluados en los mismos 10 pueblos de test (`outputs/results/e1_pareado.md`).
 
 **Tabla 2.** E1. Entre paréntesis, diferencia contra el criterio ± IC95 pareado.
 
@@ -182,38 +196,39 @@ el clasificador `e005`, reevaluados en los mismos 10 pueblos de test (`outputs/r
 | Argmax de Q de IQL | 1,3 (−17,4 ± 1,9) | 3,9 (−31,2 ± 3,0) | 3,7 % |
 | IQL greedy | 24,6 (+6,0 ± 2,0) | 47,0 (+11,9 ± 3,6) | 43,4 % |
 | **IQL muestreada** | **30,1 (+11,5 ± 1,2)** | **58,6 (+23,5 ± 1,9)** | **48,2 %** |
-| Clasificador top-k: logística / GBM | 1,2 / 13,0 | 3,6 / 40,5 | 3,4 / 29,2 % |
+| Top-k (prob): logística / GBM | 1,2 / 13,0 | 3,6 / 40,5 | 3,4 / 29,2 % |
 | *Con la regla de no revisitar:* | | | |
 | DQN offline | 14,4 (−4,3 ± 2,4) | 41,6 (+6,5 ± 4,9) | 30,8 % |
 | Argmax de Q de IQL | 23,7 (+5,0 ± 2,3) | 73,9 (+38,8 ± 5,9) | 43,7 % |
 | IQL muestreada | 30,9 (+12,2 ± 1,6) | 63,1 (+28,0 ± 2,5) | 49,5 % |
-| Clasificador logística | 27,1 (+8,5 ± 2,9) | 61,8 (+26,7 ± 7,2) | 46,5 % |
-| Clasificador GBM | 24,3 (+5,6 ± 2,0) | 75,3 (+40,2 ± 5,5) | 44,0 % |
+| Top-k logística (prob) | 27,1 (+8,5 ± 2,9) | 61,8 (+26,7 ± 7,2) | 46,5 % |
+| Top-k GBM (prob) | 24,3 (+5,6 ± 2,0) | 75,3 (+40,2 ± 5,5) | 44,0 % |
 | Oráculo | 100 | 193 | 83,1 % |
 
 IQL muestreada encuentra 23,5 ± 1,9 infractores distintos más que el criterio actual con las mismas
-visitas (+67 %) y acierta 11,5 ± 1,2 puntos más. BC lo imita, como se espera: su diferencia no se
+visitas (+67 %) y acierta 11,5 ± 1,2 puntos más. BC imita al criterio, como se espera: su diferencia no se
 distingue de cero. DQN, el argmax de Q y la logística sin reglas extra quedan **por debajo del azar**, y el
-GBM, por debajo del criterio (sección 6). Con la regla de no volver a una casa limpia, los que eligen por
-el máximo se recuperan: el clasificador acierta 24–27 % y el argmax de Q de IQL, 23,7 %. IQL muestreada
-casi no cambia con la regla (30,1 → 30,9 %) porque ya no iba a casas limpias (sección 7): lo aprendió del
+GBM, por debajo del criterio (sección 7). Con la regla de no volver a una casa limpia, los que eligen por
+el máximo se recuperan: el clasificador acierta 24–27 % y el argmax de Q de IQL, 23,7 %; DQN, solo en
+parte (14,4 %). IQL muestreada
+casi no cambia con la regla (30,1 → 30,9 %) porque ya no iba a casas limpias (sección 8): lo aprendió del
 historial, mientras que al clasificador hubo que escribírselo. Los modelos supervisados son
 deterministas, así que las 3 semillas dan lo mismo y su intervalo refleja solo la variación entre pueblos.
 
 **Acertar más no es encontrar a más.** Contra los clasificadores con la regla, IQL muestreada acierta
 más (+3,0 ± 2,6 puntos contra la logística, +5,8 ± 2,3 contra el GBM), pero encuentra igual o menos
 infractores distintos (−3,2 ± 6,3 y −16,7 ± 6,0): parte de sus aciertos son reincidentes a los que
-vuelve (sección 7). Si el objetivo es encontrar más infractores distintos, el clasificador con la regla es
+vuelve (sección 8). Si el objetivo es encontrar más infractores distintos, el clasificador con la regla es
 tan bueno o mejor; si es acertar por visita, gana IQL.
 
 **El clasificador depende de que el historial tenga visitas al azar.** Con ε = 0, aun sin revisitar,
 el clasificador cae a 10,5–11,3 % (el criterio da 19,4 %), mientras IQL muestreada se mantiene en 29 %.
-Sin exploración, todas las visitas etiquetadas tienen denuncia y el clasificador no aprende a ordenar
+Sin exploración, casi todas las visitas etiquetadas tienen denuncia y el clasificador no aprende a ordenar
 casas que el criterio nunca eligió.
 
 Con más visitas al azar (ε = 20 %) o sin efecto vecinos, la logística sin revisita acierta 27,1–27,6 %.
 Sin la regla, la logística cae en el bucle con todos los historiales (91–98 % de sus visitas van a casas
-limpias), y el boosting solo con e005. Que caiga o no depende de detalles del historial que el AUC no
+limpias), y el boosting solo con ε = 5 %. Que caiga o no depende de detalles del historial que el AUC no
 muestra.
 
 **¿No alcanzaba con una regla?** Probamos tres reglas escritas a mano con lo que IQL elige más:
@@ -226,9 +241,10 @@ mejor.
 
 **¿Y en términos económicos?** Repetimos E1 en la VM con las métricas económicas. Es otro
 entrenamiento de los mismos métodos, por eso IQL muestreada acierta 30,4 % y no 30,1 % (corrida
-`20261130T022529Z_pueblo_e005`). La Tabla 3 muestra los totales de 2 años. Con la tarifa y el costo de visita
-provisorios, ninguna política cubre el costo de sus visitas, ni siquiera el oráculo: la comparación entre
-políticas vale, el signo del resultado no.
+`20261130T022529Z_pueblo_e005`). La Tabla 3 muestra los totales de 2 años. El resultado neto es negativo para
+todas, incluso el oráculo: incluye la energía que pierde todo el pueblo y, con la tarifa y el costo
+provisorios, lo cobrado no alcanza a pagar las visitas. La comparación entre políticas vale; el signo
+del resultado, no.
 
 **Tabla 3.** Resultado económico de E1 en 2 años.
 
@@ -244,10 +260,10 @@ políticas vale, el signo del resultado no.
 En términos económicos ganan los clasificadores que ordenan por probabilidad × energía esperada y no
 revisitan: aciertan menos, pero van a casas que roban más. La ventaja se acumula pareja durante los 2
 años: semana a semana, la logística por valor le saca al criterio +7,2 M al final, IQL +2,0 M y el
-oráculo +13,3 M; no hay un despegue tardío. IQL se entrenó para acertar; la sección 5.4 muestra qué pasa
+oráculo +13,3 M; no hay un despegue tardío. IQL se entrenó para acertar; la sección 6.4 muestra qué pasa
 si se lo entrena para cobrar.
 
-### 5.2 E2: valor estimado contra retorno real
+### 6.2 E2: valor estimado contra retorno real
 
 DQN estima Q ≈ 117 para sus elecciones y su retorno real es −8,4: sobreestima en 125. El argmax de Q de
 IQL también sobreestima (+16). En cambio, las políticas de IQL **subestiman**: Q ≈ 5–6 contra un
@@ -259,7 +275,7 @@ a 0 y su promedio ronda 7. Se podría probar agregando las semanas restantes com
 
 ![E2: valor estimado (Q) contra retorno real a lo largo del episodio, por política](../../outputs/figures/e2_valor_20261125T143946Z_pueblo_e005_2.png)
 
-### 5.3 E3 y E4: sensibilidad
+### 6.3 E3 y E4: sensibilidad
 
 **E3 (τ y vecinos).** Con τ ∈ {0,5; 0,7; 0,9} y con o sin efecto vecinos, IQL muestreada queda entre
 30,1 y 30,7 %. El efecto vecinos casi no cambia el historial (mueve el acierto del criterio menos de
@@ -274,7 +290,7 @@ tiene visitas al azar: con ε = 0 cae a −37,9 M.
 
 ![E4: aciertos según la fracción ε de visitas al azar del historial](../../outputs/figures/e4_epsilon.png)
 
-### 5.4 E6: diseño de la recompensa
+### 6.4 E6: diseño de la recompensa
 
 Entrenamos IQL con tres recompensas, cada una escalada para que tenga el mismo desvío que la simple:
 - la simple (+1 por hallazgo, −0,1 por visita vacía);
@@ -291,7 +307,7 @@ Entrenamos IQL con tres recompensas, cada una escalada para que tenga el mismo d
 | Criterio actual | 18,7 % | 19.392 | 218.964 | −39,3 M ARS |
 
 Pagarle por kWh cobrados hace que IQL priorice a los que más roban (Tabla 4). Acierta 3,5 puntos menos,
-pero recupera 21 % más energía (412 kWh por hallazgo contra 303), baja la pérdida del pueblo y es la
+pero recupera 21 % más energía en total (412 kWh por hallazgo contra 303), baja la pérdida del pueblo y es la
 mejor de las tres en resultado neto. Queda cerca de los clasificadores por valor (−32,1 M), sin
 superarlos.
 
@@ -300,7 +316,7 @@ La recompensa económica, que parecía la "correcta", empeora todo. En el histor
 casas, no de la elegida, y para Q es ruido. **La lección es de diseño: la recompensa tiene que medir lo
 que la acción controla.**
 
-### 5.5 E5 y E7: recetas de robo de TDD2022 y consumos reales
+### 6.5 E5 y E7: recetas de robo de TDD2022 y consumos reales
 
 TDD2022 define 6 formas de adulterar un medidor horario. Si la cooperativa lee una vez por mes, dos
 no cambian la suma del mes (reportar el promedio e invertir el orden de las lecturas), así que no son
@@ -347,7 +363,7 @@ en 0); en el consumo sintético, en el 1,5 %. Con consumos reales, que la factur
 señal limpia de robo. Es una explicación consistente con esos números; no la probamos aparte. Leemos E5
 como una cota optimista y E7 como el número más parecido a un pueblo real.
 
-## 6. Caso de diagnóstico: el argmax de Q elige peor que el azar
+## 7. Caso de diagnóstico: el argmax de Q elige peor que el azar
 
 **Síntoma.** En la prueba corta del pueblo grande (corrida `20261125T012127Z_pueblo_e005`, commit
 `f6dac96` del PR #27, que entró a `main` como `52b41aa`), la política que elige la casa de mayor Q acertó
@@ -389,7 +405,7 @@ que el historial no cubre. IQL evita el bucle porque su política solo pondera a
 su propio argmax de Q cae igual. Antes de comparar métodos hay que mirar **adónde va** cada política,
 no solo cuánto acierta.
 
-## 7. Qué aprendió la política
+## 8. Qué aprendió la política
 
 Volvimos a correr las políticas en los pueblos de test y anotamos las features de cada casa elegida
 (71.760 visitas; corrida `20261130T031712Z_comportamiento_20261130T022529Z_pueblo_e005`). La Tabla 7 y
@@ -413,11 +429,11 @@ la Figura 5 resumen qué casas elige cada una.
 transformador y a las de transformadores con faltante: dos señales que el criterio no usa. Vuelve a los
 reincidentes (el 97 % de sus revisitas son a casas con robo encontrado) y nunca a casas limpias. Dos
 tercios de su ventaja vienen de elegir mejor casas nuevas (+24 hallazgos por episodio) y el tercio
-restante, de volver más a reincidentes (+13). Las reglas de la sección 5.1 usaban las mismas señales con
+restante, de volver más a reincidentes (+13). Las reglas de la sección 6.1 usaban las mismas señales con
 pesos fijados a mano y no superaban al criterio: lo que suma IQL es cómo las combina.
 
 **Los que fallan buscan lo mismo en el lugar equivocado.** El argmax de Q y DQN van a facturas todavía más
-bajas, pero de casas limpias: 9 casas distintas por episodio. Es el bucle de la sección 6 visto desde las
+bajas, pero de casas limpias: 9 casas distintas por episodio. Es el bucle de la sección 7 visto desde las
 casas elegidas.
 
 **Una explicación nuestra que no se sostuvo.** Atribuíamos la ventaja de la muestreada sobre la greedy
@@ -425,7 +441,7 @@ casas elegidas.
 casas distintas (159 y 161). La diferencia está en el acierto de las primeras visitas (36,9 contra
 28,3 %), y todavía no sabemos por qué.
 
-## 8. Conclusiones
+## 9. Conclusiones
 
 - Con el mismo cupo de visitas, IQL aprendido solo del historial sesgado encuentra 23,5 ± 1,9
   infractores más que el criterio actual en 2 años (+67 %) y acierta 11,5 ± 1,2 puntos más. El resultado
@@ -453,8 +469,17 @@ casas distintas (159 y 161). La diferencia está en el acierto de las primeras v
 
 ## Referencias
 
-- Kostrikov, I., Nair, A. y Levine, S. (2021). Offline Reinforcement Learning with Implicit Q-Learning. arXiv:2110.06169.
-- Zidi, S. et al. (2023). Theft detection dataset for benchmarking and machine learning based classification in a smart grid environment. J. King Saud Univ. – Comput. Inf. Sci. doi:10.1016/j.jksuci.2022.05.007. Datos: Mendeley Data c3c7329tjj v3.
-- Jokar, P., Arianpoo, N. y Leung, V. (2016). Electricity theft detection in AMI using customers' consumption patterns. IEEE Trans. Smart Grid 7(1). doi:10.1109/TSG.2015.2425222.
-- Chavat, J. P., Nesmachnow, S., Graneri, J. y Alvez, G. (2022). ECD-UY, detailed household electricity consumption dataset of Uruguay. Scientific Data 9, 21.
-- Rincke, J. y Traxler, C. (2011). Enforcement spillovers. Review of Economics and Statistics 93(4).
+[1] P. Jokar, N. Arianpoo y V. Leung, "Electricity theft detection in AMI using customers' consumption
+patterns", *IEEE Trans. Smart Grid*, vol. 7, n.º 1, 2016, doi: 10.1109/TSG.2015.2425222.
+
+[2] I. Kostrikov, A. Nair y S. Levine, "Offline reinforcement learning with implicit Q-learning",
+arXiv:2110.06169, 2021.
+
+[3] S. Zidi et al., "Theft detection dataset for benchmarking and machine learning based classification
+in a smart grid environment", *J. King Saud Univ. – Comput. Inf. Sci.*, 2023,
+doi: 10.1016/j.jksuci.2022.05.007. Datos: Mendeley Data c3c7329tjj, v3.
+
+[4] J. Rincke y C. Traxler, "Enforcement spillovers", *Rev. Econ. Stat.*, vol. 93, n.º 4, 2011.
+
+[5] J. P. Chavat, S. Nesmachnow, J. Graneri y G. Alvez, "ECD-UY, detailed household electricity
+consumption dataset of Uruguay", *Sci. Data*, vol. 9, art. 21, 2022.
