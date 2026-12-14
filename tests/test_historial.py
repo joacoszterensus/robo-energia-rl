@@ -14,7 +14,7 @@ from robo_energia.historial import (
     resumir_calibracion, resumir_entrada, semillas_split, CLAVES_PUEBLO, ConfigCriterio,
     ConfigRegla, CriterioActual, DatasetHistorial, ReglaPuntaje,
 )
-from robo_energia.metodos import BC, ConfigBC
+from robo_energia.metodos import BC, ConfigBC, IQL
 from robo_energia.metodos.comun import entrenar
 from robo_energia.pueblo import NOMBRES_FEATURES, Observacion, PoliticaAzar, Pueblo
 from robo_energia.registro import cargar_config
@@ -364,6 +364,64 @@ def test_criterio_no_cambia_con_la_historia_de_la_casa():
         casa = criterio_sin.elegir(obs_sin)
         obs_sin, _, _, done, _ = pueblo_sin.step(casa)
         obs_con, _, _, _, _ = pueblo_con.step(casa)
+
+
+_CAMPOS_DEL_LOTE = (
+    "casas", "disponibles", "visitas", "accion", "recompensa", "gamma", "sig_casas", "sig_disponibles",
+    "sig_visitas", "done",
+)
+
+
+def test_truncar_final_solo_cambia_la_ultima_transicion(tmp_path):
+    semillas = _escribir_historial(tmp_path)
+    pasos = Pueblo(**_PARAMETROS).configuracion.visitas_por_episodio
+    visitas_semana = _PARAMETROS["visitas_por_semana"]
+    a = DatasetHistorial(tmp_path)
+    b = DatasetHistorial(tmp_path, truncar_final=True)
+    assert a.truncar_final is False and b.truncar_final is True
+    indices = np.arange(len(a))
+    lote_a, lote_b = a.lote(indices), b.lote(indices)
+    es_final = indices % pasos == pasos - 1
+    assert es_final.sum() == len(semillas)
+
+    for campo in _CAMPOS_DEL_LOTE:
+        tensor_a, tensor_b = getattr(lote_a, campo), getattr(lote_b, campo)
+        torch.testing.assert_close(tensor_a[~es_final], tensor_b[~es_final], rtol=0, atol=0)
+
+    final = torch.from_numpy(es_final)
+    assert (lote_a.done[final] == 1).all() and (lote_b.done[final] == 0).all()
+    assert not lote_a.sig_disponibles[final].any() and lote_b.sig_disponibles[final].all()
+    assert (lote_a.sig_visitas[final] == 0).all() and (lote_b.sig_visitas[final] == visitas_semana).all()
+    torch.testing.assert_close(lote_b.gamma, lote_a.gamma, rtol=0, atol=0)
+    assert (lote_b.gamma[final] == pytest.approx(0.98))
+
+    columna_visitada = list(NOMBRES_FEATURES).index("visitada_esta_semana")
+    for p, semilla in enumerate(semillas):
+        foto_final = cargar_pueblo(tmp_path / "entrenamiento" / f"pueblo_{semilla}.npz")["fotos"][:, -1, :]
+        esperada = foto_final.T.copy()
+        esperada[:, columna_visitada] = 0
+        np.testing.assert_array_equal(lote_b.sig_casas[p * pasos + pasos - 1].numpy(), esperada)
+    assert a.transicion(pasos - 1).done is True
+    assert b.transicion(pasos - 1).done is False
+    assert DatasetHistorial(tmp_path).truncar_final is False
+
+
+def test_objetivo_iql_con_el_final_truncado_usa_la_foto_final(tmp_path):
+    _escribir_historial(tmp_path)
+    pasos = Pueblo(**_PARAMETROS).configuracion.visitas_por_episodio
+    a = DatasetHistorial(tmp_path)
+    b = DatasetHistorial(tmp_path, truncar_final=True)
+    indices = np.array([pasos - 1])
+    lote_a, lote_b = a.lote(indices), b.lote(indices)
+    torch.manual_seed(0)
+    iql = IQL(a.n_features)
+
+    assert iql.objetivo_q(lote_a).item() == lote_a.recompensa.item()
+    with torch.no_grad():
+        v_final = iql.v(lote_b.sig_casas, lote_b.sig_visitas).item()
+    esperado = lote_b.recompensa.item() + 0.98 * v_final
+    assert iql.objetivo_q(lote_b).item() == pytest.approx(esperado, rel=1e-5, abs=1e-6)
+    assert abs(v_final) > 0
 
 
 def test_dataset_elige_semillas_y_rechaza_economica_faltante(tmp_path):

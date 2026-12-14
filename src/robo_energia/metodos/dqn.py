@@ -38,21 +38,25 @@ class DQNOffline:
         self.q_obj.requires_grad_(False)
         self.opt = torch.optim.Adam(self.q.parameters(), lr=config.lr)
 
+    @torch.no_grad()
+    def objetivo_q(self, lote: Lote) -> Tensor:
+        """r + γ (1 − done) max_{a'} Q_obj(s′, a′) sobre las casas disponibles de s′."""
+        if self.config.doble:
+            elegida = self.q(lote.sig_casas, lote.sig_visitas).masked_fill(
+                ~lote.sig_disponibles, -torch.inf
+            ).argmax(dim=-1)
+            # En el paso terminal no hay disponibles y argmax da 0; el `where` de abajo lo anula.
+            max_sig = self.q_obj.puntaje_de(lote.sig_casas, lote.sig_visitas, elegida)
+        else:
+            q_sig = self.q_obj(lote.sig_casas, lote.sig_visitas)
+            max_sig = q_sig.masked_fill(~lote.sig_disponibles, -torch.inf).amax(dim=-1)
+        # En el paso terminal no hay disponibles (máximo −inf); con el final truncado done = 0 y hay 2000.
+        max_sig = torch.where(lote.done.bool(), torch.zeros_like(max_sig), max_sig)
+        return lote.recompensa + lote.gamma * (1 - lote.done) * max_sig
+
     def actualizar(self, lote: Lote) -> dict[str, float]:
         """Un paso de entrenamiento con el lote; devuelve la pérdida y el Q medio."""
-        with torch.no_grad():
-            if self.config.doble:
-                elegida = self.q(lote.sig_casas, lote.sig_visitas).masked_fill(
-                    ~lote.sig_disponibles, -torch.inf
-                ).argmax(dim=-1)
-                # En el paso terminal no hay disponibles y argmax da 0; el `where` de abajo lo anula.
-                max_sig = self.q_obj.puntaje_de(lote.sig_casas, lote.sig_visitas, elegida)
-            else:
-                q_sig = self.q_obj(lote.sig_casas, lote.sig_visitas)
-                max_sig = q_sig.masked_fill(~lote.sig_disponibles, -torch.inf).amax(dim=-1)
-            # Al final del episodio no hay casas disponibles: el máximo es −inf.
-            max_sig = torch.where(lote.done.bool(), torch.zeros_like(max_sig), max_sig)
-            objetivo = lote.recompensa + lote.gamma * (1 - lote.done) * max_sig
+        objetivo = self.objetivo_q(lote)
         q = self.q.puntaje_de(lote.casas, lote.visitas, lote.accion)
         perdida = torch.nn.functional.smooth_l1_loss(q, objetivo)
         self.opt.zero_grad()

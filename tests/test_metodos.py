@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from conftest import tipos_de
-from robo_energia.datos import DatasetNormalizado, DatasetOffline, Normalizador
+from robo_energia.datos import DatasetNormalizado, DatasetOffline, Lote, Normalizador
 from robo_energia.historial import DatasetHistorial
 from robo_energia.juguete import generar_historial, PuebloJuguete
 from robo_energia.metodos import (
@@ -98,6 +98,47 @@ def test_dqn_ignora_siguiente_estado_terminal():
     entrenar(dqn, ds, 300, 8, torch.Generator().manual_seed(0))
     q = dqn.q(ds.datos.casas[:1], ds.datos.visitas[:1])[0, 0].item()
     assert q == pytest.approx(1.0, abs=0.1)
+
+
+def _lote_terminal_y_truncado(n_features=2):
+    """Dos filas con el mismo s y s′: la 0 termina el episodio y la 1 lo trunca (r = 1, γ = 0,98)."""
+    casas = torch.randn(2, 3, n_features)
+    return Lote(
+        casas=casas, disponibles=torch.ones(2, 3, dtype=torch.bool), visitas=torch.full((2,), 3.0),
+        accion=torch.zeros(2, dtype=torch.long), recompensa=torch.ones(2), gamma=torch.full((2,), 0.98),
+        sig_casas=casas.clone(), sig_disponibles=torch.tensor([[False] * 3, [True] * 3]),
+        sig_visitas=torch.tensor([0.0, 3.0]), done=torch.tensor([1.0, 0.0]),
+    )
+
+
+def test_objetivo_iql_terminal_y_truncado():
+    torch.manual_seed(0)
+    iql = IQL(2)
+    lote = _lote_terminal_y_truncado()
+    objetivo = iql.objetivo_q(lote)
+    with torch.no_grad():
+        v_sig = iql.v(lote.sig_casas[1:], lote.sig_visitas[1:])
+    assert objetivo[0].item() == 1.0
+    assert objetivo[1].item() == pytest.approx(1 + 0.98 * v_sig.item(), rel=1e-5)
+
+
+@pytest.mark.parametrize("doble", [False, True])
+def test_objetivo_dqn_terminal_y_truncado(doble):
+    torch.manual_seed(0)
+    dqn = DQNOffline(2, ConfigDQN(doble=doble))
+    with torch.no_grad():
+        for parametro in dqn.q.parameters():
+            parametro.add_(0.1)  # la red en línea difiere de la objetivo
+    lote = _lote_terminal_y_truncado()
+    objetivo = dqn.objetivo_q(lote)
+    assert objetivo[0].item() == 1.0
+    with torch.no_grad():
+        if doble:
+            elegida = dqn.q(lote.sig_casas[1:], lote.sig_visitas[1:]).argmax(dim=-1)
+            siguiente = dqn.q_obj.puntaje_de(lote.sig_casas[1:], lote.sig_visitas[1:], elegida).item()
+        else:
+            siguiente = dqn.q_obj(lote.sig_casas[1:], lote.sig_visitas[1:]).max().item()
+    assert objetivo[1].item() == pytest.approx(1 + 0.98 * siguiente, rel=1e-5)
 
 
 def test_politica_greedy_respeta_mascara():

@@ -4,7 +4,8 @@ Tres piezas, ninguna evalúa Q en acciones fuera del historial:
 1. V(s) por regresión expectil sobre Q_obj(s, a) de las acciones del historial.
    Con τ = 0,5 es la esperanza (≈ valor del comportamiento); con τ → 1 se
    acerca al máximo sobre las acciones con soporte en los datos.
-2. Q(s, a) por TD hacia r + γ_t (1 − done) V(s'), con el γ propio de cada paso.
+2. Q(s, a) por TD hacia r + γ_t (1 − done) V(s'), con el γ propio de cada paso
+   (con `truncar_final` el último paso trae done = 0 y bootstrapea con V de la foto final).
 3. Política por regresión ponderada por la ventaja (AWR):
    peso = min(exp(β (Q_obj(s, a) − V(s))), peso_max).
 Se usan dos Q y el mínimo de sus redes objetivo (clipped double Q).
@@ -71,6 +72,12 @@ class IQL:
         self.opt_v = torch.optim.Adam(self.v.parameters(), lr=config.lr)
         self.opt_pi = torch.optim.Adam(self.pi.parameters(), lr=config.lr)
 
+    @torch.no_grad()
+    def objetivo_q(self, lote: Lote) -> Tensor:
+        """r + γ (1 − done) V(s′); con el final truncado (done = 0) bootstrapea con V de la foto final."""
+        v_sig = self.v(lote.sig_casas, lote.sig_visitas)
+        return lote.recompensa + lote.gamma * (1 - lote.done) * v_sig
+
     def actualizar(self, lote: Lote) -> dict[str, float]:
         """Un paso de entrenamiento (V, Q y política) con el lote; devuelve las métricas."""
         c = self.config
@@ -88,9 +95,7 @@ class IQL:
         self.opt_v.step()
 
         # 2. Q: TD con V(s'); γ viene de cada transición.
-        with torch.no_grad():
-            v_sig = self.v(lote.sig_casas, lote.sig_visitas)
-            objetivo = lote.recompensa + lote.gamma * (1 - lote.done) * v_sig
+        objetivo = self.objetivo_q(lote)
         q1 = self.q1.puntaje_de(lote.casas, lote.visitas, lote.accion)
         q2 = self.q2.puntaje_de(lote.casas, lote.visitas, lote.accion)
         perdida_q = (q1 - objetivo).square().mean() + (q2 - objetivo).square().mean()
