@@ -42,7 +42,7 @@ from robo_energia.metodos import (  # noqa: E402
 )
 from robo_energia.metodos.comun import entrenar  # noqa: E402
 from robo_energia.registro import (  # noqa: E402
-    cargar_config, crear_corrida, fijar_semilla, guardar_csv, guardar_metricas,
+    cargar_config, crear_corrida, fijar_determinismo, guardar_csv, guardar_metricas,
 )
 
 
@@ -76,7 +76,7 @@ def entrenar_uno(tarea: dict) -> dict:
         escala_recompensa=tarea["escala_recompensa"],
     )
     normalizador = Normalizador.cargar(corrida / "normalizador.json")
-    fijar_semilla(semilla)
+    fijar_determinismo(semilla)
     metodo = crear_metodo(tarea["tipo"], tarea["params"], dataset.n_features, dispositivo)
     pasos = tarea["pasos"]
 

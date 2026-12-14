@@ -2,6 +2,7 @@ import csv
 import importlib.util
 from pathlib import Path
 
+import torch
 import yaml
 
 from robo_energia.historial import DatasetHistorial
@@ -83,3 +84,50 @@ def test_corrida_registra_la_escala_y_copia_con_el_nombre_configurado(tmp_path, 
     assert registrada["escala_recompensa"] == dataset.escala_recompensa
     copia = tmp_path / "outputs" / "results" / "e6_recompensa_cobro.csv"
     assert copia.read_bytes() == (corrida / "resumen.csv").read_bytes()
+
+
+def test_misma_corrida_dos_veces_en_cpu_da_lo_mismo(tmp_path, escribir_historial):
+    escribir_historial(tmp_path / "hist", entrenamiento=(5, 6), test=(99,))
+    config = yaml.safe_load((RAIZ / "configs" / "pueblo_e005.yaml").read_text(encoding="utf-8"))
+    config.update(
+        historial=str(tmp_path / "hist"), semillas=[0], hilos=1,
+        metodos={"bc": {"tipo": "bc"}, "iql": {"tipo": "iql", "tau": 0.7, "beta": 10.0}},
+    )
+    ruta_config = tmp_path / "config.yaml"
+    ruta_config.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+
+    corridas = []
+    for repeticion in range(2):
+        corridas.append(modulo.main([
+            "--config", str(ruta_config), "--pasos", "20", "--dispositivo", "cpu",
+            "--raiz-runs", str(tmp_path / f"runs{repeticion}"), "--sin-copia",
+        ]))
+    primera, segunda = corridas
+
+    curvas = []
+    for corrida in corridas:
+        filas = _leer(corrida / "entrenamiento.csv")
+        for fila in filas:
+            del fila["seg_por_paso"]
+        curvas.append(filas)
+    assert curvas[0] == curvas[1]
+    assert _sin_segundos(_leer(primera / "metricas.csv")) == _sin_segundos(_leer(segunda / "metricas.csv"))
+    assert _leer(primera / "valores.csv") == _leer(segunda / "valores.csv")
+    for ruta in sorted((primera / "modelos").glob("*.pt")):
+        a = torch.load(ruta, weights_only=True)
+        b = torch.load(segunda / "modelos" / ruta.name, weights_only=True)
+        assert _tensores_iguales(a, b), ruta.name
+
+
+def _tensores_iguales(a, b) -> bool:
+    """Compara recursivamente dos estructuras de checkpoint, tensor a tensor."""
+    if isinstance(a, torch.Tensor):
+        return torch.equal(a, b)
+    if isinstance(a, dict):
+        if a.keys() != b.keys():
+            return False
+        for clave in a:
+            if not _tensores_iguales(a[clave], b[clave]):
+                return False
+        return True
+    return a == b

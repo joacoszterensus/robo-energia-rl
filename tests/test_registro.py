@@ -115,6 +115,14 @@ def test_cargar_config_requiere_un_mapa(tmp_path):
         registro.cargar_config(ruta)
 
 
+def test_fijar_determinismo_prende_el_modo_determinista_y_la_variable_de_cublas(monkeypatch):
+    monkeypatch.delenv("CUBLAS_WORKSPACE_CONFIG", raising=False)
+    registro.fijar_determinismo(3)
+    assert torch.are_deterministic_algorithms_enabled()
+    assert registro.os.environ["CUBLAS_WORKSPACE_CONFIG"] == ":4096:8"
+    registro.os.environ.pop("CUBLAS_WORKSPACE_CONFIG", None)
+
+
 def test_fijar_semilla_repite_numpy_python_y_torch():
     registro.fijar_semilla(42)
     esperados = (np.random.rand(), random.random(), torch.rand(3).tolist())
