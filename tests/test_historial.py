@@ -252,6 +252,14 @@ def test_carpeta_de_split():
         carpeta_de_split("otro")
 
 
+def test_el_test_nuevo_de_historial_yaml_no_se_solapa_con_el_viejo_ni_con_entrenamiento():
+    config = cargar_config(Path(__file__).resolve().parent.parent / "configs" / "historial.yaml")
+    split = semillas_split(config)  # lanza ValueError si entrenamiento y test se solapan
+    viejo = set(range(900000, 900010))
+    assert not set(split["test"]) & viejo
+    assert len(split["test"]) == 10 and min(split["test"]) == 910000
+
+
 def test_crear_pueblo_valida_fuente_y_grupo():
     assert isinstance(crear_pueblo(_PARAMETROS, grupo_hogares="cualquiera"), Pueblo)
     with pytest.raises(ValueError, match="fuente_consumos desconocida"):
