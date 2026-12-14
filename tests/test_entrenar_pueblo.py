@@ -128,6 +128,27 @@ def test_armar_tareas_no_trunca_por_defecto():
     assert tareas
     for tarea in tareas:
         assert tarea["truncar_final"] is False
+        assert tarea["gamma_entre_semanas"] is None and tarea["gamma_dentro_semana"] is None
+
+
+def test_script_pasa_gamma_a_los_datasets_de_entrenamiento(tmp_path, escribir_historial, monkeypatch):
+    escribir_historial(tmp_path / "hist", entrenamiento=(5, 6), test=(99,))
+    ruta = _config_con_checkpoints(tmp_path, 2, None, ("bc",))
+    config = yaml.safe_load(ruta.read_text(encoding="utf-8"))
+    config["entrenamiento"]["gamma_entre_semanas"] = 0.0
+    ruta.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+    recibidos = []
+    original = modulo.DatasetHistorial
+
+    def espiar(*args, **kwargs):
+        recibidos.append((kwargs.get("gamma_entre_semanas"), kwargs.get("gamma_dentro_semana")))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(modulo, "DatasetHistorial", espiar)
+    _correr_chica(tmp_path, ruta, "gamma")
+
+    # El primero es el dataset del normalizador; el segundo, la tarea de bc.
+    assert recibidos == [(None, None), (0.0, None)]
 
 
 def test_armar_tareas_rechaza_truncar_final_no_booleano():

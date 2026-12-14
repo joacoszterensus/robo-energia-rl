@@ -26,6 +26,8 @@ es validación). La config puede indicar un `nombre` para ambos destinos y usar 
 para calcular la escala al entrenar (con los pueblos de ajuste).
 `entrenamiento.truncar_final: true` trata el final del episodio como truncamiento (#59); por defecto es
 terminal, como antes.
+`entrenamiento.gamma_entre_semanas` y `gamma_dentro_semana` (null por defecto = el γ del historial) pisan el
+γ del último paso de cada semana y el de los demás (#43).
 `entrenamiento.cada_checkpoint: N` (null por defecto) guarda además un corte cada N pasos en
 `checkpoints/<nombre>_s<semilla>_p<paso>.pt`; no cambia el modelo final. En test tiene que ser null.
 Cada método puede traer su propio `pasos` (pisa `entrenamiento.pasos`): así la config congelada para test
@@ -99,6 +101,7 @@ def entrenar_uno(tarea: dict) -> dict:
     dataset = DatasetHistorial(
         tarea["historial"], "entrenamiento", tarea["recompensa"], semillas=tarea["semillas_ajuste"],
         escala_recompensa=tarea["escala_recompensa"], truncar_final=tarea["truncar_final"],
+        gamma_entre_semanas=tarea["gamma_entre_semanas"], gamma_dentro_semana=tarea["gamma_dentro_semana"],
     )
     normalizador = Normalizador.cargar(corrida / "normalizador.json")
     fijar_determinismo(semilla)
@@ -299,6 +302,8 @@ def armar_tareas(config: dict, historial: Path, corrida: Path, dispositivo: str)
                 "semillas_ajuste": config["splits_efectivos"]["entrenamiento"],
                 "truncar_final": truncar_final,
                 "cada_checkpoint": cada_checkpoint,
+                "gamma_entre_semanas": ent.get("gamma_entre_semanas"),
+                "gamma_dentro_semana": ent.get("gamma_dentro_semana"),
                 "pasos": pasos, "tam_lote": ent["tam_lote"], "cada": ent["cada"],
                 "dispositivo": dispositivo, "hilos": config["hilos"],
             })

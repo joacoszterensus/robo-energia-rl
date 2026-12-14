@@ -810,3 +810,27 @@ def test_desempate_prefiere_menos_peso_nuevo():
     resumen = [fila(1.0, 1.0, 18.0), fila(2.0, 0.0, 20.0), fila(0.0, 2.0, 20.0)]
     elegida, cumple = elegir_combinacion(resumen)
     assert cumple and elegida["peso_balance"] == 0.0
+
+
+def test_pisar_gamma(tmp_path):
+    _escribir_historial(tmp_path)
+    visitas = _PARAMETROS["visitas_por_semana"]
+    base = DatasetHistorial(tmp_path)
+    indices = np.arange(len(base))
+    posicion = indices % base._pasos % visitas
+    fin_semana = torch.from_numpy(posicion == visitas - 1)
+
+    todo_cero = DatasetHistorial(tmp_path, gamma_entre_semanas=0.0, gamma_dentro_semana=0.0)
+    assert (todo_cero.lote(indices).gamma == 0).all()
+
+    solo_entre = DatasetHistorial(tmp_path, gamma_entre_semanas=0.0).lote(indices).gamma
+    assert (solo_entre[fin_semana] == 0).all() and (solo_entre[~fin_semana] == 1).all()
+
+    sin_nada = DatasetHistorial(tmp_path)
+    assert sin_nada._gamma.dtype == base._gamma.dtype
+    assert np.array_equal(sin_nada._gamma, base._gamma)
+    for malo in (1.5, True, -0.1, "0"):
+        with pytest.raises(ValueError, match="gamma_entre_semanas"):
+            DatasetHistorial(tmp_path, gamma_entre_semanas=malo)
+        with pytest.raises(ValueError, match="gamma_dentro_semana"):
+            DatasetHistorial(tmp_path, gamma_dentro_semana=malo)
