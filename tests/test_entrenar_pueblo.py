@@ -47,7 +47,7 @@ def test_script_entrena_evalua_y_reevalua(tmp_path, escribir_historial):
 
     metricas = _leer(corrida / "metricas.csv")
     politicas = {
-        "azar", "criterio", "oraculo", "bc_greedy", "bc_muestreada", "iql_greedy", "iql_muestreada",
+        "azar", "criterio", "criterio_e0", "oraculo", "bc_greedy", "bc_muestreada", "iql_greedy", "iql_muestreada",
         "iql_argmax_q", "dqn_greedy",
     }
     por_politica = {}

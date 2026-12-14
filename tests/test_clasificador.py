@@ -155,12 +155,12 @@ def test_script_clasificador_punta_a_punta(tmp_path, escribir_historial):
         por_politica[fila["politica"]] = fila
         pueblos.add(fila["semilla_pueblo"])
     variantes = ("prob", "valor", "prob_sin_revisita", "valor_sin_revisita")
-    nombres = {"azar", "criterio", "oraculo"}
+    nombres = {"azar", "criterio", "criterio_e0", "oraculo"}
     for tipo in ("logistica", "gbm"):
         for variante in variantes:
             nombres.add(f"clf_{tipo}_{variante}")
     assert set(por_politica) == nombres
-    assert len(metricas) == 11 and pueblos == {"99"}
+    assert len(metricas) == 12 and pueblos == {"99"}
     y = armar_dataset(historial, "test", [99]).hallazgo
     assert int(por_politica["criterio"]["hallazgos"]) == y.sum()
 

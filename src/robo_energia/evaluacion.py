@@ -11,6 +11,7 @@ políticas pueblo a pueblo (diferencia pareada).
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -79,17 +80,23 @@ def pueblos_de_test(manifiesto: Mapping[str, Any]) -> tuple[Callable[[], Pueblo]
 
 
 def referencias(manifiesto: Mapping[str, Any]) -> dict[str, FabricaPolitica]:
-    """Azar, criterio actual y oráculo, con las semillas de la evaluación.
+    """Azar, criterio actual, criterio sin azar y oráculo, con las semillas de la evaluación.
 
-    El criterio sortea con `default_rng([semilla_criterio, semilla_pueblo])` como al generar
-    el historial, así que reproduce exactamente las acciones guardadas del test.
+    `criterio` (ε del manifiesto) sortea con `default_rng([semilla_criterio, semilla_pueblo])` como
+    al generar el historial, así que reproduce exactamente las acciones guardadas.
+    `criterio_e0` es el mismo criterio con ε = 0 (y la misma semilla): es lo que haría una
+    cooperativa y es el comparador principal de los resultados.
     """
     config_criterio = ConfigCriterio(**manifiesto["criterio"])
+    config_sin_azar = replace(config_criterio, epsilon=0.0)
     semilla_criterio = int(manifiesto["semilla_criterio"])
     return {
         "azar": lambda pueblo, semilla: PoliticaAzar(np.random.default_rng([SEMILLA_AZAR, semilla])),
         "criterio": lambda pueblo, semilla: CriterioActual(
             pueblo.nombres_features, config_criterio, np.random.default_rng([semilla_criterio, semilla])
+        ),
+        "criterio_e0": lambda pueblo, semilla: CriterioActual(
+            pueblo.nombres_features, config_sin_azar, np.random.default_rng([semilla_criterio, semilla])
         ),
         "oraculo": lambda pueblo, semilla: PoliticaOraculo(pueblo.verdad_oraculo),
     }

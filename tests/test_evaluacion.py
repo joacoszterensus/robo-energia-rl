@@ -1,4 +1,5 @@
 import math
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -84,6 +85,19 @@ def test_criterio_reproduce_el_historial_de_test(mundo):
         metricas, pasos = correr_episodio(pueblo, semilla, criterio)
         assert metricas["hallazgos"] == arrays["hallazgo"].sum()
         assert _columna(pasos, "accion") == arrays["accion"].tolist()
+
+
+def test_referencias_incluye_criterio_e0_con_los_pesos_del_manifiesto(mundo):
+    _, manifiesto = mundo
+    fabricas = referencias(manifiesto)
+    assert list(fabricas) == ["azar", "criterio", "criterio_e0", "oraculo"]
+    pueblo = fabrica_de_pueblos(manifiesto, "test")()
+    pueblo.reset(99)
+    con_azar = fabricas["criterio"](pueblo, 99).config
+    sin_azar = fabricas["criterio_e0"](pueblo, 99).config
+    assert con_azar.epsilon == manifiesto["criterio"]["epsilon"] > 0
+    assert sin_azar.epsilon == 0
+    assert replace(con_azar, epsilon=0.0) == sin_azar  # los demás pesos son los del manifiesto
 
 
 def test_criterio_reproduce_el_historial_de_validacion(mundo):

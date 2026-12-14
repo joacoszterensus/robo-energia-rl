@@ -176,7 +176,7 @@ def test_resumir_visitas_y_tabla_del_comportamiento(tmp_path, escribir_historial
     assert lineas[2].startswith("| azar |")
 
 
-# --- Diferencias pareadas contra el criterio ---------------------------------------------------------
+# --- Diferencias pareadas contra el criterio sin azar ---------------------------------------------------------
 
 
 def _filas_pareadas(politica, valores, semilla_modelo=None, censurada=True):
@@ -193,7 +193,7 @@ def _filas_pareadas(politica, valores, semilla_modelo=None, censurada=True):
 
 
 def _corridas_pareadas(tmp_path):
-    referencias = _filas_pareadas("criterio", [10, 12, 14, 16]) + _filas_pareadas("azar", [5, 5, 5, 5])
+    referencias = _filas_pareadas("criterio_e0", [10, 12, 14, 16]) + _filas_pareadas("azar", [5, 5, 5, 5])
     a = tmp_path / "a"
     b = tmp_path / "b"
     a.mkdir()
@@ -219,8 +219,8 @@ def test_pareada_escribe_csv_y_md_con_diferencias_pareadas(tmp_path):
     assert tabla.loc["iql_muestreada", "aciertos_pct_ic95"] == pytest.approx(3.182446305284263 * d.std(ddof=1) / 2)
     assert tabla.loc["iql_muestreada", "infractores_distintos_dif"] == pytest.approx(2 * d.mean())
     assert tabla.loc["iql_muestreada", "semanas_hasta_encontrar_censurada_dif"] == pytest.approx(-d.mean())
-    assert np.isnan(tabla.loc["criterio", "aciertos_pct_dif"])  # el criterio no se compara consigo mismo
-    assert list(tabla.index).count("criterio") == 1  # la referencia repetida en las dos corridas cuenta una vez
+    assert np.isnan(tabla.loc["criterio_e0", "aciertos_pct_dif"])  # el comparador no se compara consigo mismo
+    assert list(tabla.index).count("criterio_e0") == 1  # la referencia repetida en las dos corridas cuenta una vez
     texto = salida.with_suffix(".md").read_text(encoding="utf-8")
     assert "`iql_muestreada`" in texto and "gl sobre 4 pueblos" in texto
     assert "menos cada clasificador" in texto
@@ -230,7 +230,7 @@ def test_pareada_escribe_csv_y_md_con_diferencias_pareadas(tmp_path):
 def test_pareada_sin_columna_censurada_se_anota_y_no_se_inventa(tmp_path):
     carpeta = tmp_path / "c"
     carpeta.mkdir()
-    filas = _filas_pareadas("criterio", [1, 2, 3], censurada=False) + _filas_pareadas("x", [2, 3, 5], 0, censurada=False)
+    filas = _filas_pareadas("criterio_e0", [1, 2, 3], censurada=False) + _filas_pareadas("x", [2, 3, 5], 0, censurada=False)
     pd.DataFrame(filas).to_csv(carpeta / "metricas.csv", index=False)
 
     _cargar_script().main(["pareada", str(carpeta), "--salida", str(tmp_path / "s")])
@@ -255,7 +255,7 @@ def _corrida_recompensa(tmp_path, recompensa, media):
     ruta.mkdir()
     (ruta / "config.yaml").write_text(yaml.safe_dump({"recompensa": recompensa}), encoding="utf-8")
     filas = []
-    for politica in ("azar", "criterio", "oraculo", "iql_muestreada"):
+    for politica in ("azar", "criterio", "criterio_e0", "oraculo", "iql_muestreada"):
         fila = {"politica": politica, "n_semillas": 3, "n_pueblos": 10}
         for metrica in analisis.METRICAS_RECOMPENSA:
             fila[f"{metrica}_media"] = media
@@ -275,8 +275,8 @@ def test_comparar_recompensas_pone_las_referencias_una_vez_y_al_final(tmp_path):
     for fila in filas:
         recompensas.append(fila["recompensa"])
         politicas.append(fila["politica"])
-    assert recompensas == ["simple", "cobro", "", "", ""]
-    assert politicas == ["iql_muestreada", "iql_muestreada", "azar", "criterio", "oraculo"]
+    assert recompensas == ["simple", "cobro", "", "", "", ""]
+    assert politicas == ["iql_muestreada", "iql_muestreada", "azar", "criterio", "criterio_e0", "oraculo"]
     assert filas[2]["corrida"] == str(simple)
     texto = analisis.recompensas_a_markdown(filas)
     assert "| simple | 1,00 ± 1,50 |" in texto
@@ -290,3 +290,19 @@ def test_comparar_recompensas_avisa_si_falta_una_politica(tmp_path):
 
     with pytest.raises(ValueError, match="oraculo"):
         analisis.comparar_recompensas([ruta])
+
+
+def test_pareada_sin_contra_compara_contra_criterio_e0_y_falla_sin_el(tmp_path):
+    a, _ = _corridas_pareadas(tmp_path)
+    salida = tmp_path / "salida" / "e1_pareado"
+    _cargar_script().main(["pareada", str(a), "--salida", str(salida)])
+    tabla = pd.read_csv(salida.with_suffix(".csv")).set_index("politica")
+    assert np.isnan(tabla.loc["criterio_e0", "aciertos_pct_dif"])
+    assert "`criterio_e0`" in salida.with_suffix(".md").read_text(encoding="utf-8")
+
+    carpeta = tmp_path / "vieja"
+    carpeta.mkdir()
+    filas = _filas_pareadas("criterio", [1, 2, 3]) + _filas_pareadas("x", [2, 3, 5], 0)
+    pd.DataFrame(filas).to_csv(carpeta / "metricas.csv", index=False)
+    with pytest.raises(ValueError, match="no está en las métricas"):
+        _cargar_script().main(["pareada", str(carpeta), "--salida", str(tmp_path / "s")])
