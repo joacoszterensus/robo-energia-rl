@@ -25,6 +25,7 @@ diagnóstico del informe, y para preparar la defensa: cada fila del mapa lleva a
 | El informe tenía intervalos entre semillas, y la variación entre pueblos es mayor | Diferencia pareada por pueblo con IC95. IQL acierta más que el clasificador con la regla, pero encuentra igual o menos infractores distintos | 06/12, evaluación pareada |
 | Se elegía mirando el test, e IQL no tenía validación | Protocolo de validación: ajuste con 40 pueblos, validación con 10 y test solo con una config congelada y commiteada | 14/12, protocolo de validación |
 | El cupo fijo reponía ladrones al encontrarlos e inspeccionar no bajaba el robo | Entrada y salida de ladrones (λ, μ) sin cupo; λ calibrada para 5 % ± 1 con el criterio | 14/12, entrada y salida de ladrones |
+| Denuncias demasiado buenas (125 por semana; el criterio acertaba con ellas y IQL ordenaba 120 casas) y ladrones idénticos | Tipo (medidor o colgado) e intensidad Beta por casa; denuncias según el tipo a 0,5 por 1000 usuarios por semana (supuesto); criterio recalibrado con caída de consumo y balance | 14/12, robo distinto por casa (#58) |
 | Desempates por índice y corridas que no coinciden | Desempate sorteado con semilla por (modelo, pueblo), modo determinista de torch y entorno registrado en cada corrida | 14/12, protocolo de validación |
 
 ## Plantilla
@@ -1225,9 +1226,9 @@ provisorio):
 | 0,00075 | 5,18 % | 5,51 % | 20,1 % |
 | 0,0008 | 5,33 % | 5,75 % | 19,8 % |
 
-Tabla completa en `outputs/results/calibracion_entrada.csv`.
+Tabla completa en `outputs/results/calibracion_entrada.csv` (la de #57: `git show 3126547:outputs/results/calibracion_entrada.csv`; desde #58 el archivo tiene el re-chequeo).
 
-**Evidencia.** Referencias con λ = 0,0007 en 10 pueblos de ajuste (`outputs/results/prevalencia_referencias.csv`):
+**Evidencia.** Referencias con λ = 0,0007 en 10 pueblos de ajuste (`outputs/results/prevalencia_referencias.csv`; la de #57: `git show 3126547:outputs/results/prevalencia_referencias.csv`; desde #58 el archivo tiene el re-chequeo):
 
 | política | prevalencia media | final | kWh robados | aciertos |
 |---|---|---|---|---|
@@ -1258,3 +1259,156 @@ de las 104 semanas).
   la política (ya pasaba con la reposición); no afecta a `pueblo_produccion`, que no usa recetas.
 - Variante ECD-UY / recetas del pueblo de producción.
 - Confirmar μ con un dato o con el profesor.
+
+### 2026-12-14 — Robo distinto por casa y denuncias según el tipo (#58)
+**Síntoma.** En el pueblo de producción todos los ladrones eran iguales (facturan 0,755 del consumo base, todos
+con la misma fracción fuera del medidor) y las denuncias eran demasiado buenas: con prob. 0,30 si roba y 0,05
+si no, salen ≈ 125 denuncias por semana en 2.000 casas (62,5 cada 1000 usuarios), con P(roba | denuncia) ≈ 24 %.
+Con 3 visitas por semana el criterio visita casi siempre una casa denunciada (≈ 100 %) y IQL aprendía a ordenar
+unas 120 casas por semana con ese dato. Una cooperativa real recibe muchas menos denuncias que visitas.
+
+**Hipótesis.** (1) Con un tipo e intensidad de robo por casa, y denuncias que dependen del tipo y son raras, el
+problema se parece más al real. (2) Con denuncias escasas el criterio solo con denuncias, antecedente y zona
+queda por debajo del rango publicado, y hay que sumarle las alertas que usa una cooperativa (caída de consumo y
+pérdidas por transformador).
+
+**Decisión.** Cada número está marcado como dato, supuesto o calibrado.
+- **Tipo de robo (supuesto).** Atributo fijo de la casa durante el episodio: *medidor* o *conexión directa*
+  (colgado de la red). Se sortea en `reset` para todas las casas (si roba, roba así) con un generador propio,
+  `SeedSequence(seed).spawn(9)[8]`; `spawn(9)[k] == spawn(8)[k]` para k < 8, así que nada existente se mueve y la
+  cantidad de números sorteados no depende de la política. Fracción de colgados 0,30 (SUPUESTO): con la
+  intensidad independiente del tipo, conserva en esperanza el 70/30 por energía de #5.
+- **Intensidad (supuesto).** `q` = kWh robados por kWh de consumo base ~ Beta(m·κ, (1 − m)·κ), con
+  m = 1 − `fraccion_facturada` = 0,35 y κ = 10 (SUPUESTO) ⇒ Beta(3,5; 6,5): p5 = 0,13, mediana 0,34,
+  p95 = 0,60. Misma distribución para los dos tipos. La media es la de antes.
+- **Qué ve la factura y qué el balance.** Medidor: factura (1 − q)·base, entregado = base. Conexión directa:
+  factura = base (normal), entregado = (1 + q)·base. Es la convención de antes con `fraccion_robo_sin_medidor`
+  en 0 o 1 por casa. El balance (entregado − facturado) ve el robo de los dos tipos, como en la física real; la
+  factura solo ve el del medidor. `_robo_kwh = base·q` para los dos y el cobro no cambia de fórmula
+  (`_robo_previo_kwh = consumo_tipico·q`). Con `robo_por_casa` son excluyentes las recetas tdd2022.
+- **Denuncias.** Independientes por semana (Bernoulli por casa y semana, como antes) con probabilidad según el
+  tipo: `prob_denuncia_conexion_directa`, `prob_denuncia_medidor` y `prob_denuncia_sin_robo`. Mismo generador
+  (`semillas[1]`) y mismo único uniforme por casa y semana. Con denuncias más raras que las visitas, el criterio
+  visita cada denuncia la misma semana, así que dejarla abierta hasta inspeccionar cambiaría poco; una denuncia
+  persistente por casa sería una etiqueta del tipo. Una cola de denuncias abiertas queda como alternativa para
+  #46. El nivel *actual* reproduce las denuncias de antes.
+- **Niveles de volumen (supuesto, a confirmar con la cooperativa en #46).** X = denuncias por semana cada 1000
+  usuarios. Con N = 2000 y prevalencia 5 %: 30 colgados, 70 de medidor y 1900 honestos. V = 30·p_dir + 70·p_med
+  + 1900·p_sin por semana. P(roba | denuncia) = 1/3 y un colgado se denuncia 10 veces más que un medidor
+  adulterado ("el medidor casi nunca se denuncia; el colgado se ve desde la calle"). Derivación: T = P·V =
+  370·p_med ⇒ p_med = T/370, p_dir = 10·p_med, p_sin = (1 − P)·V/1900, redondeado a 2 cifras.
+
+| Nivel | p_dir | p_med | p_sin | V/semana | X (‰/sem) | P(roba \| denuncia) |
+|---|---|---|---|---|---|---|
+| actual | 0,30 | 0,30 | 0,05 | 125 | 62,5 | 24,0 % |
+| media | 0,036 | 0,0036 | 0,0014 | 3,99 | 2,0 | 33,4 % |
+| baja | 0,009 | 0,0009 | 0,00035 | 1,00 | 0,5 | 33,4 % |
+| nula | 0 | 0 | 0 | 0 | 0 | — |
+
+- **Nivel de producción: *baja* (SUPUESTO FUERTE, confirmar).** ≈ 26 denuncias por 1000 usuarios por año.
+  Con *media* el criterio solo con denuncias acierta ≈ 24 % en el prototipo y ningún peso nuevo lo baja: la regla
+  13–25 % en ≥ 90 % de los pueblos no se podía cumplir. El rango publicado es coherente con denuncias más
+  escasas que las visitas.
+- **Criterio.** Se suman dos términos a `CriterioActual`: caída de consumo, `peso_caida·clip(1 − cambio, 0, 1)`
+  (con `cambio_consumo_propio`), y balance del transformador,
+  `peso_balance·disponible·clip(balance/escala, 0, 1)` con `escala_balance_kwh = 200` (SUPUESTO fijado antes de
+  calibrar: ≈ 2 ladrones medios de 0,35·250 kWh por transformador, ≈ 3,7 desvíos del ruido de 54 kWh). Los pesos
+  valen 0 por defecto: con ellos en 0 no se hace ninguna operación nueva y el historial es bit a bit igual.
+  `peso_balance` y la escala se mudaron de `ConfigRegla` al criterio; en `regla_balance` el orden de las sumas
+  pasa de (criterio + factura + balance) a (criterio + balance + factura): las propensiones pueden diferir en el
+  último bit (las reglas no entrenan y no se reportan en este PR) y su `peso_balance` pisa el del criterio de
+  producción: revisar las reglas a mano cuando se usen con producción. El desempate de `elegir_combinacion`
+  agrega menor `peso_caida + peso_balance` y menor `peso_balance` (valen 0 en las grillas viejas).
+- **Compatibilidad.** Con `robo_por_casa: false` y pesos 0 las huellas no cambian (`HUELLAS_V0`,
+  `HUELLAS_DINAMICA`, `pueblo_v0.csv`, huella del historial y los tests de que el criterio reproduce el
+  historial pasan sin cambiar los valores esperados). Los manifiestos viejos cargan (los pesos nuevos valen 0).
+- **`--calibrar` usa los 40 pueblos de ajuste** (antes los 50, validación incluida; #62) salvo que la config
+  diga `calibracion.pueblos: entrenamiento`: `historial.yaml` sigue con los 50 para reproducir la tabla del
+  24/11 e `historial_produccion.yaml` usa los 40 de ajuste. La copia de salida es configurable
+  (`calibracion.salida`).
+- **Métricas nuevas** por episodio: `pct_visitas_denunciadas`, `denuncias_por_mil_semana`,
+  `pct_denuncias_con_robo` (P(roba | denuncia) empírica) y `pct_hallazgos_conexion_directa`.
+
+**Calibración del criterio.** Regla escrita y commiteada antes de correrla (commit `a4be9c9`):
+pueblo de producción con denuncias *baja* y λ = 0,0007, criterio con ε = 0, 40 pueblos de ajuste; cumple si
+la media de aciertos está en 13–25 % y al menos el 90 % de los pueblos también; gana la media más cercana a 19 %;
+empate: menor `peso_caida + peso_balance`, después menor `peso_balance`. Grilla: `peso_caida` en
+{0; 0,5; 1; 1,5; 2; 3} × `peso_balance` en {0; 0,5; 1; 2}. El rango salió de un prototipo descartable en 10
+pueblos de ajuste (1000–1009) que solo sirvió para elegir la grilla y el nivel de producción (no se reporta como
+resultado). Corrida `runs/20261214T202424Z_calibracion_criterio` (24 × 40 = 960 episodios, ≈ 20 s). Elegidos
+**peso_caida = 0,5 y peso_balance = 0,5** (media 19,3 %, 100 % de los pueblos en rango; no está en el borde
+superior de la grilla):
+
+| peso_caida | peso_balance | media de aciertos | % de pueblos en rango |
+|---|---|---|---|
+| 0 | 0 | 15,5 | 82,5 |
+| 0 | 1 | 17,9 | 97,5 |
+| 0,5 | 0 | 17,8 | 100 |
+| **0,5** | **0,5** | **19,3** | **100** |
+| 0,5 | 1 | 20,6 | 100 |
+| 1 | 0 | 20,7 | 100 |
+| 1,5 | 0 | 22,8 | 92,5 |
+| 2 | 0 | 24,9 | 55 |
+
+Sin los términos nuevos (0 y 0) no cumple (82,5 % de los pueblos en rango): hace falta alguna alerta más.
+Tabla completa en `outputs/results/calibracion_criterio_produccion.csv`.
+
+**Re-chequeo de λ.** Con el criterio nuevo se corrió `--calibrar-entrada` con la regla de #57 sin cambios
+(`runs/20261214T202501Z_calibracion_entrada`): la elegida sigue siendo **λ = 0,0007** (media 5,07 %, final
+5,14 %), así que no hizo falta repetir `--calibrar`. Vecinas: 0,00065 → 4,90 / 4,86 %; 0,00075 → 5,23 / 5,42 %.
+Las tablas de `outputs/results/calibracion_entrada.csv` y `prevalencia_referencias.csv` se sobrescribieron con
+el pueblo nuevo; las de #57 quedan en el commit `3126547`. Referencias en 10 pueblos de ajuste: criterio_e0
+5,02 / 5,10 % de prevalencia y 18,0 % de aciertos; azar 5,46 / 5,88 % y 5,7 %; oráculo 1,75 / 0,57 % y 99,8 %.
+
+**Barrido de denuncias** (`--barrido-denuncias`, `runs/20261214T202531Z_barrido_denuncias`, 160 episodios en
+los 10 pueblos de **validación**, 9 s en la Mac; no se eligió nada con esto). Referencias sin entrenar, mismo
+criterio calibrado para *baja*, medias entre pueblos:
+
+| Nivel | Política | Aciertos | % de visitas a denunciadas | Denuncias ‰/sem | P(roba \| den.) | Prev. media | Prev. final | % hallazgos colgados |
+|---|---|---|---|---|---|---|---|---|
+| actual | azar | 5,4 | 6,5 | 63,8 | 26,0 | 5,56 | 6,01 | 27,8 |
+| actual | criterio_e0 | 32,1 | 100 | 61,3 | 22,0 | 4,52 | 4,60 | 18,0 |
+| actual | oráculo | 99,9 | 30,4 | 54,6 | 10,0 | 1,81 | 0,84 | 28,3 |
+| media | azar | 5,4 | 0,3 | 2,0 | 34,4 | 5,56 | 6,01 | 27,8 |
+| media | criterio_e0 | 26,4 | 84,0 | 1,8 | 24,7 | 4,72 | 4,74 | 69,4 |
+| media | oráculo | 99,9 | 1,6 | 1,6 | 13,5 | 1,81 | 0,84 | 28,3 |
+| baja | azar | 5,4 | 0,03 | 0,48 | 33,9 | 5,56 | 6,01 | 27,8 |
+| baja | criterio_e0 | 18,7 | 29,2 | 0,45 | 29,6 | 5,02 | 5,25 | 51,9 |
+| baja | oráculo | 99,9 | 0,45 | 0,38 | 13,6 | 1,81 | 0,84 | 28,3 |
+| nula | azar | 5,4 | 0 | 0 | — | 5,56 | 6,01 | 27,8 |
+| nula | criterio_e0 | 14,9 | 0 | 0 | — | 5,17 | 5,42 | 16,0 |
+| nula | oráculo | 99,9 | 0 | 0 | — | 1,81 | 0,84 | 28,3 |
+
+Tabla completa (con `criterio`) en `outputs/results/barrido_denuncias_validacion.csv`. Las denuncias por mil
+observadas (61,3 / 1,8 / 0,45 / 0) son algo menores que las supuestas (62,5 / 2 / 0,5 / 0) porque el criterio
+baja la prevalencia. Con el nivel *actual* el criterio visita una casa denunciada el 100 % de las veces, y de
+los denunciados roba el 22 % (24 % nominal); el oráculo visita una denunciada el 30 % de las veces.
+
+**Lo que se ve.** (1) Con denuncias *actuales* el criterio acierta 32 % (por encima del rango publicado: el
+rango implica denuncias más escasas). (2) A medida que las denuncias escasean el criterio cae de 32 a 26, 19 y
+15 % y deja de visitar casas denunciadas. (3) Sin denuncias, el criterio encuentra casi solo medidores por la
+caída de consumo; el colgado solo aparece por el balance de la zona (12–16 % de los hallazgos son colgados,
+contra el 28 % de la población de ladrones): resultado esperado, no un bug. (4) El oráculo no depende del
+nivel. (5) Los niveles *media* y *baja* no son comparables con el resto sin tener en cuenta que el criterio
+fue calibrado solo para *baja*.
+
+**Riesgos.**
+- La alerta de caída es optimista: solo la muestran los ladrones con medidor que *empiezan* en el episodio (λ)
+  o vuelven de un freno; los iniciales robaban desde antes y su cambio ≈ 1. Con variación mensual i.i.d.
+  σ = 0,15 una caída de 0,35 casi no se confunde con ruido; en ECD-UY la variación es mayor (revisar en #46).
+- Supuestos fuertes: X, P = 1/3, 10:1, 30 % de colgados, κ, nivel de producción *baja* y escala de 200 kWh. Los
+  resultados del barrido son condicionales a ellos.
+- Con el nivel *media* (4 denuncias/semana > 3 visitas) las denuncias no visitadas se pierden a la semana; con
+  una cola persistente el criterio rendiría algo más. Anotado como alternativa para #46.
+- `pct_tramos_encontrados` y la demora censurada siguen contando como "no encontrado" al que deja por μ.
+
+**Pendiente (fuera de este cambio).**
+- Barrido con la logística por valor sin revisita e IQL muestreada en diferencia pareada: necesita regenerar
+  `historial_produccion.yaml` y entrenar, en GCP después de #59. La config de entrenamiento de producción tiene
+  que declarar `cambio_consumo_propio: log_z` en los tipos del normalizador (como `configs/e5_recetas.yaml`).
+- Confirmar X, P(roba | denuncia), 10:1, la fracción de colgados y la intensidad con la cooperativa (#46).
+- Todo lo de #46 (máscaras, balance degradado, curva de historial). Con `robo_por_casa`, #46 tiene que usar las
+  probabilidades por tipo.
+- Recetas tdd2022 con robo por casa (hoy excluyentes); ECD-UY con robo por casa está permitido pero no se probó.
+- Agregar las métricas nuevas a `analisis.METRICAS_PAREADAS` y a las figuras.
+- Revisar las reglas a mano (`evaluar_reglas.py`) con el criterio de producción.

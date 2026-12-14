@@ -1,4 +1,4 @@
-# Pueblo de producción (#57). Copia de pueblo_dinamica.yaml sin cupo. El informe se reproduce con pueblo_dinamica.yaml.
+# Pueblo de producción (#57 y #58). Copia de pueblo_dinamica.yaml sin cupo. El informe se reproduce con pueblo_dinamica.yaml.
 semillas: [0, 1, 2]
 pueblo:
   n_transformadores: 100  # PROVISORIO, a confirmar: vecinos por transformador (20 casas)
@@ -8,10 +8,16 @@ pueblo:
   prevalencia: 0.05
   fraccion_facturada: 0.65
   descuento_entre_semanas: 0.98
-  prob_denuncia_con_robo: 0.30  # calibrado en #7 (antes 0.15); ver outputs/results/calibracion_criterio.csv
-  prob_denuncia_sin_robo: 0.05
+  prob_denuncia_con_robo: 0.30  # sin uso con robo_por_casa y probabilidades por tipo; se deja por trazabilidad (#7)
+  prob_denuncia_sin_robo: 0.00035  # SUPUESTO #58, nivel "baja" (0,5 denuncias/semana cada 1000 usuarios; #46)
+  prob_denuncia_conexion_directa: 0.009  # SUPUESTO #58: un colgado se denuncia 10 veces más que un medidor
+  prob_denuncia_medidor: 0.0009  # SUPUESTO #58: P(roba | denuncia) = 1/3
   usar_balance: true
-  fraccion_robo_sin_medidor: 0.30
+  fraccion_robo_sin_medidor: 0.30  # sin uso con robo_por_casa
+  robo_por_casa: true  # #58: tipo (medidor o conexión directa) e intensidad por casa
+  fraccion_conexion_directa: 0.30  # SUPUESTO #58: en esperanza conserva el 70/30 por energía de #5
+  concentracion_intensidad: 10.0  # SUPUESTO #58: intensidad ~ Beta(3,5; 6,5), media 1 − fraccion_facturada
+  usar_cambio_consumo: true  # #58: el criterio usa la alerta por caída de consumo
   perdida_tecnica: 0.07
   ruido_balance_relativo: 0.01
   usar_memoria_inspeccion: true
@@ -23,7 +29,7 @@ pueblo:
   hallazgos_por_vecino_frenado: 3
   semanas_freno_vecino: 8
   reponer_ladrones: false  # #57: sin cupo; entran y salen ladrones
-  tasa_entrada_ladrones: 0.0007  # calibrado en #57 (runs/20261214T195342Z_calibracion_entrada); ver outputs/results/calibracion_entrada.csv
+  tasa_entrada_ladrones: 0.0007  # calibrado en #57 (runs/20261214T195342Z_calibracion_entrada); re-chequeado en #58 con el criterio nuevo: sigue siendo la elegida (runs/20261214T202501Z_calibracion_entrada, media 5,07 %, final 5,14 %); ver outputs/results/calibracion_entrada.csv
   tasa_salida_ladrones: 0.0096154  # SUPUESTO a confirmar: duración media del robo 2 años (μ = 1/104 por semana)
   cobro_retroactivo: true
   fraccion_cobro: 0.5

@@ -30,6 +30,7 @@ variantes:
     fuente_consumos: ecd_uy
     pueblo: {recetas_robo: tdd2022, usar_cambio_consumo: true}
 calibracion:
+  pueblos: entrenamiento  # #7: la tabla del 24/11 usó los 50
   # Regla fijada antes de mirar los resultados: en ambas variantes de vecinos la media de
   # aciertos está en `rango` y al menos `minimo_pct_en_rango` % de los pueblos también.
   # Gana la media más cercana a `objetivo`; empate: menor prob_denuncia_con_robo, mayor peso_zona.

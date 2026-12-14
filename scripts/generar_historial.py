@@ -1,4 +1,4 @@
-"""Genera el historial offline con el criterio actual, o calibra con --calibrar y --calibrar-entrada.
+"""Genera el historial offline con el criterio actual, o calibra (--calibrar, --calibrar-entrada) y barre denuncias.
 
 Uso:
     python scripts/generar_historial.py --config configs/historial.yaml
@@ -6,6 +6,7 @@ Uso:
     python scripts/generar_historial.py --config configs/historial.yaml --sobrescribir
     python scripts/generar_historial.py --config configs/historial.yaml --calibrar --pueblos 5
     python scripts/generar_historial.py --config configs/historial_produccion.yaml --calibrar-entrada
+    python scripts/generar_historial.py --config configs/historial_produccion.yaml --barrido-denuncias
 
 Por cada variante de la config deja en `data/processed/historial/<variante>/` un `.npz` por pueblo
 en `entrenamiento/` y `test/`, el `manifiesto.yaml` y una copia de `config.yaml` con el commit de la
@@ -13,9 +14,11 @@ corrida. Los aciertos por pueblo quedan en `runs/<fecha>_historial_<variante>/me
 `data/processed/` no se versiona: la procedencia está en la corrida y en la copia de la config.
 
 Con --calibrar corre la grilla de `calibracion.grilla` con epsilon = 0 sobre los pueblos de
-entrenamiento, aplica la regla de selección de la config y muestra la combinación elegida. Deja
-`runs/<fecha>_calibracion_criterio/` con la config, el commit, `metricas.csv` (una fila por combinación
-y pueblo) y la tabla agregada, que copia a `outputs/results/calibracion_criterio.csv` (salvo --sin-copia).
+ajuste (los 40 primeros de entrenamiento: desde #58 no entra la validación; `historial_produccion.yaml`).
+Con `calibracion.pueblos: entrenamiento` usa los 50 de entrenamiento, como la tabla del 24/11
+(`historial.yaml`). Aplica la regla de selección de la config y muestra la combinación elegida. Deja `runs/<fecha>_calibracion_criterio/` con la config, el
+commit, `metricas.csv` (una fila por combinación y pueblo) y la tabla agregada, que copia a
+`outputs/results/<calibracion.salida>.csv` (por defecto `calibracion_criterio`; salvo --sin-copia).
 
 Con --calibrar-entrada corre el criterio de `calibracion_entrada.variante` con cada λ de la grilla
 (`tasas`) sobre los pueblos de ajuste y aplica la regla de la config: prevalencia media y final en
@@ -23,11 +26,18 @@ objetivo ± tolerancia. Muestra la λ elegida y las referencias (azar, criterio,
 en 10 pueblos de ajuste. Deja `runs/<fecha>_calibracion_entrada/` con `metricas.csv`,
 `calibracion_entrada.csv` y `referencias.csv`; copia las dos tablas a `outputs/results/`
 (`calibracion_entrada.csv` y `prevalencia_referencias.csv`, salvo --sin-copia).
+
+Con --barrido-denuncias (#58) corre las 4 referencias que no se entrenan (azar, criterio con el ε de
+`barrido_denuncias.variante`, criterio_e0 y oráculo) en los pueblos de validación, una vez por cada nivel
+de denuncias de `barrido_denuncias.niveles`. Deja `runs/<fecha>_barrido_denuncias/` con `metricas.csv` y
+`barrido_denuncias.csv`; copia la tabla a `outputs/results/barrido_denuncias_validacion.csv`
+(salvo --sin-copia). No elige nada: solo muestra.
 """
 
 import argparse
 import shutil
 import sys
+import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -39,6 +49,7 @@ from robo_energia.evaluacion import (  # noqa: E402
     evaluar_politicas,
     fabrica_de_pueblos,
     referencias,
+    resumir,
     sin_estimador,
 )
 from robo_energia.historial import (  # noqa: E402
@@ -165,11 +176,31 @@ def mostrar_resumen(resumen: list[dict], grilla: dict) -> None:
         print(f"{marca} {' '.join(partes)}  media {fila['media_aciertos']:5.1f}  en rango {fila['pct_en_rango']:5.1f} %")
 
 
+def pueblos_de_ajuste(config: dict, cantidad: int | None) -> list[int]:
+    """Semillas de ajuste (los primeros 40 del split entrenamiento); nunca validación ni test."""
+    splits = splits_efectivos({"splits": semillas_split(config)})
+    return splits["entrenamiento"][:cantidad]
+
+
+def avisar_borde_superior(elegida: dict, grilla: dict) -> None:
+    """Avisa si la combinación elegida tiene el valor máximo de alguna clave con más de un valor."""
+    for clave, valores in grilla.items():
+        # `elegir_combinacion` saca de la elegida la clave de variante (p. ej. efecto_vecinos).
+        if clave not in elegida or len(valores) < 2:
+            continue
+        if elegida[clave] == max(valores):
+            print(f"Está en el borde superior de la grilla en {clave}: ampliarla.")
+
+
 def calibrar_criterio(args: argparse.Namespace) -> None:
     config = cargar_config(args.config)
     calibracion = config["calibracion"]
     rango = tuple(calibracion["rango"])
-    semillas = semillas_split(config)["entrenamiento"][: args.pueblos]
+    if calibracion.get("pueblos") == "entrenamiento":
+        # historial.yaml (#7): la tabla entregada el 24/11 usó los 50 de entrenamiento; se conserva para reproducirla.
+        semillas = semillas_split(config)["entrenamiento"][: args.pueblos]
+    else:
+        semillas = pueblos_de_ajuste(config, args.pueblos)
     criterio = replace(config_criterio_de(config), epsilon=0.0)
     semilla_criterio = config["semillas"]["criterio"]
 
@@ -190,23 +221,19 @@ def calibrar_criterio(args: argparse.Namespace) -> None:
     columnas = list(resumen[0])
     claves_grilla = columnas[: len(calibracion["grilla"])]
     resumen.sort(key=lambda fila: valores_de(fila, claves_grilla))
-    destino = corrida / "calibracion_criterio.csv"
+    nombre = calibracion.get("salida", "calibracion_criterio")
+    destino = corrida / f"{nombre}.csv"
     guardar_csv(destino, resumen)
 
     mostrar_resumen(resumen, calibracion["grilla"])
     estado = "cumple la regla" if cumple else "NINGUNA CUMPLE: es la más cercana (provisoria)"
     print(f"\nElegida ({estado}): {elegida}")
+    avisar_borde_superior(elegida, calibracion["grilla"])
     if not args.sin_copia:
-        copia = RAIZ / "outputs" / "results" / "calibracion_criterio.csv"
+        copia = RAIZ / "outputs" / "results" / f"{nombre}.csv"
         copia.parent.mkdir(parents=True, exist_ok=True)
         copia.write_bytes(destino.read_bytes())
         print(f"Tabla copiada a {copia.relative_to(RAIZ)}")
-
-
-def pueblos_de_ajuste(config: dict, cantidad: int | None) -> list[int]:
-    """Semillas de ajuste (los primeros 40 del split entrenamiento); nunca validación ni test."""
-    splits = splits_efectivos({"splits": semillas_split(config)})
-    return splits["entrenamiento"][:cantidad]
 
 
 def mostrar_entrada(resumen: list[dict], elegida: float, cumple: bool) -> None:
@@ -286,6 +313,60 @@ def calibrar_entrada_ladrones(args: argparse.Namespace) -> None:
         print("Tablas copiadas a outputs/results/")
 
 
+def mostrar_barrido(resumen: list[dict]) -> None:
+    """Imprime por nivel y política las métricas de aciertos y denuncias (medias entre pueblos)."""
+    columnas = (
+        ("aciertos_pct_media", "aciertos"), ("pct_visitas_denunciadas_media", "% a denunciadas"),
+        ("denuncias_por_mil_semana_media", "denuncias/mil/sem"), ("pct_denuncias_con_robo_media", "P(roba|den)"),
+        ("prevalencia_media_pct_media", "prev. media"), ("prevalencia_final_pct_media", "prev. final"),
+        ("robo_kwh_total_media", "kWh robados"), ("infractores_distintos_media", "infractores"),
+        ("pct_hallazgos_conexion_directa_media", "% colgados"),
+    )
+    nivel_anterior = None
+    for fila in resumen:
+        if fila["nivel"] != nivel_anterior:
+            print(f"\nNivel {fila['nivel']} (X supuesto = {fila['denuncias_por_mil_supuesto']} por mil por semana)")
+            nivel_anterior = fila["nivel"]
+        partes = []
+        for clave, titulo in columnas:
+            partes.append(f"{titulo} {fila[clave]:9.2f}")
+        print(f"  {fila['politica']:<12} " + "  ".join(partes))
+
+
+def barrer_denuncias(args: argparse.Namespace) -> None:
+    config = cargar_config(args.config)
+    barrido = config["barrido_denuncias"]
+    variante = barrido["variante"]
+    parametros = parametros_pueblo(config, RAIZ, variante)
+    criterio = config_criterio_de(config, variante)
+    semilla_criterio = config["semillas"]["criterio"]
+    split = semillas_split(config)
+    validacion = splits_efectivos({"splits": split})["validacion"]
+
+    corrida = crear_corrida("barrido_denuncias", config, semilla=semilla_criterio, raiz=RAIZ / "runs")
+    print(f"Corrida: {corrida}")
+    inicio = time.perf_counter()
+    filas, resumen = [], []
+    for nivel, datos in barrido["niveles"].items():
+        manifiesto = crear_manifiesto({**parametros, **datos["pueblo"]}, criterio, semilla_criterio, split)
+        metricas, _ = evaluar_politicas(
+            fabrica_de_pueblos(manifiesto, "validacion"), validacion,
+            sin_estimador(referencias(manifiesto)), {"nivel": nivel},
+        )
+        filas.extend(metricas)
+        for fila in resumir(metricas):
+            resumen.append({"nivel": nivel, "denuncias_por_mil_supuesto": datos["denuncias_por_mil"], **fila})
+    guardar_metricas(corrida, filas)
+    guardar_csv(corrida / "barrido_denuncias.csv", resumen)
+    mostrar_barrido(resumen)
+    print(f"\n{time.perf_counter() - inicio:.0f} s")
+    if not args.sin_copia:
+        copia = RAIZ / "outputs" / "results" / "barrido_denuncias_validacion.csv"
+        copia.parent.mkdir(parents=True, exist_ok=True)
+        copia.write_bytes((corrida / "barrido_denuncias.csv").read_bytes())
+        print(f"Tabla copiada a {copia.relative_to(RAIZ)}")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", default=str(RAIZ / "configs" / "historial.yaml"))
@@ -298,14 +379,21 @@ def main(argv: list[str] | None = None) -> None:
         help="calibrar la tasa de entrada de ladrones (λ) con la regla de calibracion_entrada",
     )
     parser.add_argument(
+        "--barrido-denuncias", action="store_true",
+        help="correr las referencias en validación con cada nivel de barrido_denuncias",
+    )
+    parser.add_argument(
         "--pueblos", type=int, help="con --calibrar o --calibrar-entrada: solo los primeros n pueblos de ajuste"
     )
     parser.add_argument(
-        "--sin-copia", action="store_true", help="con --calibrar o --calibrar-entrada: no copiar a outputs/results"
+        "--sin-copia", action="store_true",
+        help="con --calibrar, --calibrar-entrada o --barrido-denuncias: no copiar a outputs/results"
     )
     args = parser.parse_args(argv)
 
-    if args.calibrar_entrada:
+    if args.barrido_denuncias:
+        barrer_denuncias(args)
+    elif args.calibrar_entrada:
         calibrar_entrada_ladrones(args)
     elif args.calibrar:
         calibrar_criterio(args)

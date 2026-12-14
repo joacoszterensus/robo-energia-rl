@@ -371,6 +371,9 @@ def test_metricas_con_diagnosticos_ausentes():
     for clave in ("prevalencia_media_pct", "prevalencia_final_pct", "robo_kwh_total"):
         assert math.isnan(metricas_juguete[clave])
         assert math.isfinite(metricas_v0[clave])
+    for clave in ("pct_visitas_denunciadas", "denuncias_por_mil_semana", "pct_denuncias_con_robo",
+                  "pct_hallazgos_conexion_directa"):
+        assert math.isnan(metricas_juguete[clave])
 
 
 def test_metricas_de_prevalencia_son_las_del_resumen_del_pueblo():
@@ -570,3 +573,31 @@ def test_sin_estimador_agrega_none_a_cada_fabrica():
     fabrica = object()
 
     assert sin_estimador({"azar": fabrica}) == {"azar": (fabrica, None)}
+
+
+def _azar(pueblo, semilla):
+    return PoliticaAzar(np.random.default_rng(semilla))
+
+
+def test_metricas_de_denuncias_con_denuncia_perfecta():
+    pueblo = Pueblo(
+        n_transformadores=2, casas_por_transformador=10, prevalencia=0.5, semanas_por_anio=12,
+        prob_denuncia_con_robo=1.0, prob_denuncia_sin_robo=0.0,
+    )
+    metricas, _ = correr_episodio(pueblo, 0, _azar)
+    assert metricas["pct_denuncias_con_robo"] == 100
+    assert metricas["pct_visitas_denunciadas"] == pytest.approx(metricas["aciertos_pct"])
+    assert metricas["denuncias_por_mil_semana"] == pytest.approx(10 * metricas["prevalencia_media_pct"])
+
+
+@pytest.mark.parametrize("fraccion", [1.0, 0.0])
+def test_hallazgos_de_conexion_directa(fraccion):
+    pueblo = Pueblo(
+        n_transformadores=2, casas_por_transformador=10, prevalencia=0.5, semanas_por_anio=12,
+        robo_por_casa=True, fraccion_conexion_directa=fraccion,
+    )
+    metricas, _ = correr_episodio(pueblo, 0, _azar)
+    assert metricas["pct_hallazgos_conexion_directa"] == 100 * fraccion
+    sin = Pueblo(n_transformadores=2, casas_por_transformador=10, prevalencia=0.5, semanas_por_anio=12)
+    metricas, _ = correr_episodio(sin, 0, _azar)
+    assert math.isnan(metricas["pct_hallazgos_conexion_directa"])

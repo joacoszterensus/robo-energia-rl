@@ -37,6 +37,8 @@ METRICAS_RESUMEN = _METRICAS_ANTERIORES + (
     "semanas_hasta_encontrar", "semanas_hasta_encontrar_nuevos", "pct_tramos_encontrados",
     "semanas_hasta_encontrar_censurada",
     "prevalencia_media_pct", "prevalencia_final_pct", "robo_kwh_total",
+    "pct_visitas_denunciadas", "denuncias_por_mil_semana", "pct_denuncias_con_robo",
+    "pct_hallazgos_conexion_directa",
 )
 SEMANAS_CENSURA = 104  # demora que se le asigna a un tramo que nunca se encontró (dos años)
 
@@ -235,6 +237,10 @@ def correr_episodio(
     tramos activos en la semana 1 se mide desde esa semana y se excluye de la media
     de tramos nuevos por censura a izquierda. Las métricas de prevalencia y de kWh
     robados dependen de la política solo si el pueblo tiene dinámica.
+    Sobre las denuncias (#58, NaN si no se pueden calcular): `pct_visitas_denunciadas` es el % de visitas
+    a casas denunciadas esa semana; `denuncias_por_mil_semana` y `pct_denuncias_con_robo` salen de las
+    denuncias de cada semana (volumen cada 1000 casas y P(roba | denuncia)); `pct_hallazgos_conexion_directa`
+    es el % de hallazgos que eran conexiones directas (solo con `robo_por_casa`).
     """
     inicio = time.perf_counter()
     obs = pueblo.reset(semilla)
@@ -250,8 +256,18 @@ def correr_episodio(
     done = False
     trampa = 0
     nombres = pueblo.nombres_features
+    indice_denuncia = None
+    if "denuncia_semana" in nombres:
+        indice_denuncia = nombres.index("denuncia_semana")
+    visitas_denunciadas = denuncias = denuncias_con_robo = semanas_contadas = hallazgos_directa = 0
+    con_tipo = False
+    n_casas = obs.disponibles.size
     while not done:
         accion = politica.elegir(obs)
+        if indice_denuncia is not None:
+            denunciadas = obs.features[:, indice_denuncia] > 0
+            visitas_denunciadas += bool(denunciadas[accion])
+            inicio_semana = bool(obs.disponibles.all())
         trampa += es_visita_de_memoria_sin_antecedente(obs, accion, nombres)
         estimado = estimador(obs, accion) if estimador is not None else {}
         obs, r, gamma, done, info = pueblo.step(accion)
@@ -268,6 +284,14 @@ def correr_episodio(
             for balance in info["balances_cerrados_kwh"].values():
                 perdida += float(np.sum(balance))
             perdidas.append(perdida)
+        if indice_denuncia is not None and inicio_semana and "verdad" in info:
+            denuncias += int(denunciadas.sum())
+            denuncias_con_robo += int((denunciadas & info["verdad"]).sum())
+            semanas_contadas += 1
+        if "conexion_directa" in info:
+            con_tipo = True
+            if info["hallazgo"] and info["conexion_directa"]:
+                hallazgos_directa += 1
         tramos.registrar(info)
         pasos.append({
             "paso": len(pasos),
@@ -322,6 +346,16 @@ def correr_episodio(
         "costo_visitas_ars": costo_visitas,
         "resultado_inspecciones_ars": ingreso_cobro - costo_visitas,
         **resumen_robo,
+        "pct_visitas_denunciadas": (
+            100 * visitas_denunciadas / visitas if indice_denuncia is not None else np.nan
+        ),
+        "denuncias_por_mil_semana": (
+            1000 * denuncias / (semanas_contadas * n_casas) if semanas_contadas else np.nan
+        ),
+        "pct_denuncias_con_robo": 100 * denuncias_con_robo / denuncias if denuncias else np.nan,
+        "pct_hallazgos_conexion_directa": (
+            100 * hallazgos_directa / hallazgos if con_tipo and hallazgos else np.nan
+        ),
         **tramos.metricas(),
         "segundos": time.perf_counter() - inicio,
     }

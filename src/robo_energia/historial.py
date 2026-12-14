@@ -43,12 +43,21 @@ _CLAVES_PUEBLO_ORIGINALES = (
 CLAVES_PUEBLO = (*_CLAVES_PUEBLO_ORIGINALES, "cobro_kwh")
 
 
+_FACTURA = "consumo_facturado_kwh"
+_PROMEDIO_FACTURA = "consumo_facturado_promedio_transformador_kwh"
+_BALANCE = "balance_transformador_kwh"
+_BALANCE_DISPONIBLE = "balance_disponible"
+_CAMBIO = "cambio_consumo_propio"
+
+
 @dataclass(frozen=True, kw_only=True)
 class ConfigCriterio:
     """Pesos y ruido del criterio actual.
 
     El puntaje de una casa es `peso_denuncia·denuncia + peso_antecedente·antecedente
-    + peso_zona·tasa_zona/0,05 − peso_memoria·memoria`. `temperatura` controla
+    + peso_zona·tasa_zona/0,05 − peso_memoria·memoria
+    + peso_caida·clip(1 − cambio, 0, 1) + peso_balance·disponible·clip(balance/escala, 0, 1)`
+    (#58: los dos últimos términos valen 0 con los pesos en 0). `temperatura` controla
     cuánto reparte entre casas de puntaje parecido; `epsilon` es la fracción de
     visitas elegidas uniformemente entre las disponibles.
     """
@@ -59,11 +68,17 @@ class ConfigCriterio:
     peso_memoria: float = 2.0
     temperatura: float = 0.05
     epsilon: float = 0.0
+    peso_caida: float = 0.0
+    peso_balance: float = 0.0
+    escala_balance_kwh: float = 0.0
 
     def __post_init__(self) -> None:
-        for nombre in ("peso_denuncia", "peso_antecedente", "peso_zona", "peso_memoria"):
+        for nombre in ("peso_denuncia", "peso_antecedente", "peso_zona", "peso_memoria", "peso_caida", "peso_balance"):
             if not np.isfinite(getattr(self, nombre)):
                 raise ValueError(f"{nombre} debe ser finito.")
+        escala = self.escala_balance_kwh
+        if not np.isfinite(escala) or escala < 0 or (self.peso_balance != 0 and escala == 0):
+            raise ValueError("escala_balance_kwh debe ser finita y positiva si se usa el balance.")
         if not np.isfinite(self.temperatura) or self.temperatura <= 0:
             raise ValueError("temperatura debe ser finita y mayor que 0.")
         if not 0 <= self.epsilon <= 1:
@@ -88,6 +103,15 @@ class CriterioActual:
         self._antecedente = NOMBRES_FEATURES.index("antecedente_positivo")
         self._zona = NOMBRES_FEATURES.index("tasa_hallazgos_zona")
         self._memoria = nombres.index(NOMBRE_FEATURE_MEMORIA) if NOMBRE_FEATURE_MEMORIA in nombres else None
+        if config.peso_caida:
+            if _CAMBIO not in nombres:
+                raise ValueError("peso_caida necesita la feature cambio_consumo_propio (usar_cambio_consumo).")
+            self._cambio = nombres.index(_CAMBIO)
+        if config.peso_balance:
+            if _BALANCE not in nombres:
+                raise ValueError("peso_balance necesita las features del balance (usar_balance).")
+            self._balance = nombres.index(_BALANCE)
+            self._balance_disponible = nombres.index(_BALANCE_DISPONIBLE)
         self.ultima_prob = float("nan")
 
     def _puntaje(self, features: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -100,6 +124,11 @@ class CriterioActual:
         )
         if self._memoria is not None:
             puntaje -= config.peso_memoria * features[:, self._memoria]
+        if config.peso_caida:
+            puntaje += config.peso_caida * np.clip(1 - features[:, self._cambio], 0, 1)
+        if config.peso_balance:
+            balance = np.clip(features[:, self._balance] / config.escala_balance_kwh, 0, 1)
+            puntaje += config.peso_balance * features[:, self._balance_disponible] * balance
         return puntaje
 
     def _softmax(self, obs: Observacion) -> NDArray[np.float64]:
@@ -133,32 +162,23 @@ class CriterioActual:
         return casa
 
 
-_FACTURA = "consumo_facturado_kwh"
-_PROMEDIO_FACTURA = "consumo_facturado_promedio_transformador_kwh"
-_BALANCE = "balance_transformador_kwh"
-_BALANCE_DISPONIBLE = "balance_disponible"
 PERCENTIL_BALANCE = 90
 
 
 @dataclass(frozen=True, kw_only=True)
 class ConfigRegla(ConfigCriterio):
-    """Pesos del criterio más los de factura y balance, con su escala en kWh."""
+    """Pesos del criterio más el de factura baja (el balance es del criterio desde #58)."""
 
     peso_factura: float = 0.0
-    peso_balance: float = 0.0
-    escala_balance_kwh: float = 0.0
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        if not np.isfinite([self.peso_factura, self.peso_balance]).all():
-            raise ValueError("Los pesos de factura y balance deben ser finitos.")
-        escala = self.escala_balance_kwh
-        if not np.isfinite(escala) or escala < 0 or (self.peso_balance != 0 and escala == 0):
-            raise ValueError("escala_balance_kwh debe ser finita y positiva si se usa el balance.")
+        if not np.isfinite(self.peso_factura):
+            raise ValueError("peso_factura debe ser finito.")
 
 
 class ReglaPuntaje(CriterioActual):
-    """Suma al criterio los términos de factura baja y balance alto; sortea igual que él."""
+    """Suma al criterio el término de factura baja; sortea igual que él."""
 
     config: ConfigRegla
 
@@ -169,12 +189,9 @@ class ReglaPuntaje(CriterioActual):
         if config.peso_factura:
             self._factura = nombres.index(_FACTURA)
             self._promedio_factura = nombres.index(_PROMEDIO_FACTURA)
-        if config.peso_balance:
-            self._balance = nombres.index(_BALANCE)
-            self._balance_disponible = nombres.index(_BALANCE_DISPONIBLE)
 
     def _puntaje(self, features: NDArray[np.float64]) -> NDArray[np.float64]:
-        """Puntaje del criterio más los términos de factura y de balance."""
+        """Puntaje del criterio más el término de factura."""
         puntaje = super()._puntaje(features)
         config = self.config
         if config.peso_factura:
@@ -183,9 +200,6 @@ class ReglaPuntaje(CriterioActual):
                 features[:, self._factura], promedio, out=np.ones_like(promedio), where=promedio != 0,
             )
             puntaje += config.peso_factura * np.clip(1 - proporcion, 0, 1)
-        if config.peso_balance:
-            balance = np.clip(features[:, self._balance] / config.escala_balance_kwh, 0, 1)
-            puntaje += config.peso_balance * features[:, self._balance_disponible] * balance
         return puntaje
 
 
@@ -782,9 +796,10 @@ def elegir_combinacion(
     Una combinación (todas las claves salvo `variantes`) cumple si en todas sus
     variantes la media está dentro de `rango` y al menos `minimo_pct` % de los
     pueblos también. Entre las que cumplen gana la media promedio más cercana a
-    `objetivo`; el empate lo desempata el menor `prob_denuncia_con_robo` y después
-    el mayor `peso_zona`. Si ninguna cumple, devuelve la más cercana (mayor
-    mínimo de `pct_en_rango` entre variantes, después media más cercana a
+    `objetivo`; el empate lo desempata el menor `prob_denuncia_con_robo`, después
+    el mayor `peso_zona`, después el menor `peso_caida + peso_balance` y el menor `peso_balance`.
+    Si ninguna cumple, devuelve la más cercana (mayor mínimo de `pct_en_rango` entre variantes,
+    después media más cercana a
     `objetivo`) con `cumple=False`.
     """
     combinaciones: dict[tuple, list[Mapping[str, Any]]] = defaultdict(list)
@@ -810,6 +825,8 @@ def elegir_combinacion(
             "orden": (
                 abs(media - objetivo), combinacion.get("prob_denuncia_con_robo", 0.0),
                 -combinacion.get("peso_zona", 0.0),
+                combinacion.get("peso_caida", 0.0) + combinacion.get("peso_balance", 0.0),
+                combinacion.get("peso_balance", 0.0),
             ),
         })
     cumplen = []
