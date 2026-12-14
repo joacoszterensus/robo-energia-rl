@@ -28,6 +28,7 @@ diagnóstico del informe, y para preparar la defensa: cada fila del mapa lleva a
 | Denuncias demasiado buenas (125 por semana; el criterio acertaba con ellas y IQL ordenaba 120 casas) y ladrones idénticos | Tipo (medidor o colgado) e intensidad Beta por casa; denuncias según el tipo a 0,5 por 1000 usuarios por semana (supuesto); criterio recalibrado con caída de consumo y balance | 14/12, robo distinto por casa (#58) |
 | Desempates por índice y corridas que no coinciden | Desempate sorteado con semilla por (modelo, pueblo), modo determinista de torch y entorno registrado en cada corrida | 14/12, protocolo de validación |
 | La red veía solo la denuncia de la semana y no sabía cuándo se encontró a un reincidente; el final del episodio cortaba el bootstrap | Historia por casa (denuncias en 4 y 12 semanas, años desde el hallazgo, inspecciones previas) y opción `truncar_final` | 14/12, historia de la casa (#59) |
+| La Q de IQL no convergía en 10.000 pasos y no había cómo elegir el corte | Checkpoints cada 5.000 pasos, curva en validación y regla de corte fijada en la config; 100.000 pasos en GPU | 14/12, preparación para entrenar |
 
 ## Plantilla
 
@@ -1255,7 +1256,7 @@ de las 104 semanas).
 - Calentamiento con el criterio antes de la semana 1, solo si la deriva lo justifica.
 - Agregar prevalencia y kWh robados a `analisis.METRICAS_PAREADAS` y a las figuras.
 - Revisar `pct_tramos_encontrados` y `semanas_hasta_encontrar_censurada`: un tramo que termina solo (por μ)
-  cuenta como no encontrado y vale 104 semanas en la censurada.
+  cuenta como no encontrado y vale 104 semanas en la censurada (resuelto: ver 14/12, preparación para entrenar).
 - Con recetas tdd2022, los que entran sortean receta con `_rng_recetas` y la cantidad de sorteos depende de
   la política (ya pasaba con la reposición); no afecta a `pueblo_produccion`, que no usa recetas.
 - Variante ECD-UY / recetas del pueblo de producción.
@@ -1401,7 +1402,7 @@ fue calibrado solo para *baja*.
   resultados del barrido son condicionales a ellos.
 - Con el nivel *media* (4 denuncias/semana > 3 visitas) las denuncias no visitadas se pierden a la semana; con
   una cola persistente el criterio rendiría algo más. Anotado como alternativa para #46.
-- `pct_tramos_encontrados` y la demora censurada siguen contando como "no encontrado" al que deja por μ.
+- `pct_tramos_encontrados` y la demora censurada siguen contando como "no encontrado" al que deja por μ (resuelto: ver 14/12, preparación para entrenar).
 
 **Pendiente (fuera de este cambio).**
 - Barrido con la logística por valor sin revisita e IQL muestreada en diferencia pareada: necesita regenerar
@@ -1475,7 +1476,7 @@ recupera la de #58 (`eba2c680…9bd3`), así que la trayectoria es la misma.
 **Riesgos.**
 - V(s′) puede quedar apenas alto: un ladrón hallado en la última semana sigue "sin antecedente" en la foto final.
 - Con γ = 0,98 por semana el horizonte efectivo es ≈ 50 semanas: los valores crecen respecto del entrenamiento
-  terminal (útil al leer las curvas). El override de γ es del PR de #43.
+  terminal (útil al leer las curvas). El override de γ es del PR de #43 (hecho: ver 14/12, preparación para entrenar).
 - E2 (`valores.csv`) compara Q con el retorno truncado a 2 años; con `truncar_final` Q estima el valor sin final y
   cerca del final Q > retorno real por diseño: la comparación deja de ser directa.
 - Memoria en GCP: las fotos pasan de 10 a 14 features (40 pueblos × 105 × 2000 × 14 × 4 B ≈ 470 MB por proceso,
@@ -1491,3 +1492,61 @@ recupera la de #58 (`eba2c680…9bd3`), así que la trayectoria es la misma.
 - Regenerar `historial_produccion` en GCP (con el flag ya prendido) y la config de entrenamiento de producción, que
   tiene que declarar los tipos de las 14 features y decidir `truncar_final: true`.
 - Simular una semana 105 real, contar `inspecciones_previas` en ventana fija y la cola de denuncias abiertas (#46).
+
+### 2026-12-14 — Preparación para entrenar: cortes en validación, γ por config y tramos que terminan solos (#61, #43)
+**Síntoma.** La Q de IQL seguía subiendo a los 10.000 pasos (tabla de #61) y el checkpoint se guardaba solo al
+final. No había forma de pisar γ sin regenerar el historial (#43). La demora censurada valía 104 para un tramo que
+terminaba solo por μ. Y no había config de entrenamiento de producción ni lanzador para la máquina con GPU.
+
+**Decisión.**
+- **Checkpoints** (`entrenamiento.cada_checkpoint`, null por defecto) en `runs/<corrida>/checkpoints/`, fuera de
+  `modelos/` para que la evaluación final no los levante. El callback no toca el método ni el generador: entrenar con
+  o sin cortes da el mismo modelo, y entrenar k pasos da el corte k.
+- **Corte en validación.** Se evalúan todos los cortes en los mismos 10 pueblos (sin estimador de valor, más barato)
+  y se escribe `curva_validacion.csv` y `corte_validacion.csv`. Regla fijada en la config (`corte`): el primer paso a
+  ≤ 0,5 puntos del máximo de `aciertos_pct`; prefiere menos pasos y no persigue un máximo aislado. En test no se
+  evalúan cortes (`cada_checkpoint` tiene que ser null).
+- **Reentrenar en test** hasta el paso elegido (`metodos.<m>.pasos` en la config congelada) en vez de reevaluar el
+  checkpoint de validación: se mantiene la regla de #62 (el test sale solo de una config congelada y commiteada) y,
+  en la misma máquina, el modelo de test tiene que ser igual al checkpoint elegido (control gratis de #64;
+  `analizar_resultados.py iguales` compara corridas sin los tiempos).
+- **γ por config** (`gamma_entre_semanas`, `gamma_dentro_semana`, #43): se pisa en `DatasetHistorial` según la
+  posición en la semana, no por "γ ≠ 1". Con null no se toca nada.
+- **Tramos que terminan por μ.** El pueblo informa `info["salieron"]` al cerrar la semana (solo con μ > 0). Se
+  cuentan aparte (`pct_tramos_terminados_solos`, columna nueva al final) y no se excluyen: μ no depende de la
+  política y un ladrón hallado no puede salir, así que los que salen son justo los que no se encontraron a tiempo;
+  excluirlos premiaría a la política lenta (con el azar, 8,3 % de encontrados pasaría a 14,4 %). Siguen siendo "no
+  encontrados" en `pct_tramos_encontrados`, y en la censurada valen lo que robaron sin ser encontrados en vez de
+  104. Prototipo (pueblo de producción, validación 1040–1042): azar 8,3 % encontrados, 42,2 % terminados solos,
+  censurada 97,9 antes y 68,7 ahora; criterio 22,0 %, 36,5 %, 85,8 y 59,9; oráculo 86,6 %, 8,9 %, 19,6 y 12,4.
+  Fuera de este arreglo: el tramo que termina porque lo frena un vecino sigue valiendo 104 (cambiarlo alteraría las
+  métricas de `pueblo_dinamica`).
+- **Configs `prod_*`:** 100.000 pasos (la Q seguía subiendo; horizonte ≈ 50 semanas con γ = 0,98 y `truncar_final`),
+  cortes cada 5.000, `truncar_final: true`. Las de γ = 0 usan 50.000 pasos (sin bootstrap, o a lo sumo 3 pasos, la Q
+  converge antes) y una segunda β = 30 porque con γ = 0 la ventaja tiene otra escala y #43 pide igualar el peso medio
+  de AWR. `dispositivo: cuda`: en CPU 100.000 pasos de IQL serían ≈ 66 h por semilla.
+- **Lanzador y runbook:** `scripts/tanda.sh` y `docs/tanda-gpu.md` (PC de escritorio con Windows, vía WSL2 con
+  Ubuntu). `historial_produccion.yaml` suma las variantes `prod_e000` y `prod_e020`.
+
+**Verificación.** Las huellas (`HUELLAS_V0`, `HUELLAS_DINAMICA`, `HUELLA_PRODUCCION`, `HUELLA_PRODUCCION_58`) y los
+tests viejos no cambiaron. Entrenar con checkpoints da el mismo modelo; el checkpoint k es igual a entrenar k pasos;
+la misma corrida dos veces en CPU da lo mismo, incluidos los cortes (`diferencias_entre_corridas`). Tests nuevos de
+cortes, curva, γ, tramos, configs de producción (coherentes con `TIPOS_PUEBLO` y con las configs que nombra
+`tanda.sh`) y una corrida chica de punta a punta. `pytest -q --ignore=tests/test_ecd_uy.py`: 392 pasan y 5 errores previos de `pyarrow` en la Mac; `ruff check src scripts tests` limpio.
+
+**Riesgos.**
+- Velocidad en la GPU de escritorio sin medir: el paso 6 del runbook la mide antes de lanzar.
+- Determinismo en CUDA: solo se garantiza en la misma máquina y con las mismas versiones.
+- 10 pueblos y 3 semillas: la tolerancia reduce el sesgo de elegir el máximo, pero no lo anula.
+- Los cortes se evalúan sin estimador: la E2 por corte no queda (sale de la evaluación final).
+- E2 (`valores.csv`) no es comparable en las configs `prod_e005_gamma0*`: Q se entrenó con γ = 0 y se compara contra el retorno con el γ del pueblo.
+- β = 30 para γ = 0 es una apuesta; si ninguno iguala el peso medio, se agrega otro β.
+- `truncar_final` hace crecer la Q: 100.000 pasos pueden no alcanzar. No hay reanudación desde los cortes (no guardan
+  optimizadores ni redes objetivo).
+- Si se corta la luz o se reinicia a mitad de una config, se pierde esa config (hasta ≈ 7 h): la reanudación es por
+  config, no por modelo.
+- En WSL2, revisar el límite de memoria (≈ 6 GB con 3 trabajos).
+
+**Pendiente.** Regenerar los historiales de producción, la tanda, elegir en validación, congelar, test, E2 con el
+crítico convergido, figuras de `v_medio` y de la curva de validación, y agregar `pct_tramos_terminados_solos` a
+`analisis.METRICAS_PAREADAS`. Vecinos en los tramos.

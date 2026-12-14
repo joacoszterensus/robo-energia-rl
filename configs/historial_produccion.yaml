@@ -1,5 +1,5 @@
-# Historial de producción (#57, #58 y #59): pueblo sin cupo, con entrada y salida de ladrones. Se regenera en GCP
-# después de #58 y #59 con: python scripts/generar_historial.py --config configs/historial_produccion.yaml
+# Historial de producción (#57, #58 y #59): pueblo sin cupo, con entrada y salida de ladrones. Se regenera en la máquina
+# con GPU (docs/tanda-gpu.md) después de #58 y #59 con: python scripts/generar_historial.py --config configs/historial_produccion.yaml
 pueblo_base: configs/pueblo_produccion.yaml
 pueblo_overrides:
   anios: 2
@@ -20,6 +20,8 @@ criterio:            # el de historial.yaml (calibrado en #7) más la caída y e
   escala_balance_kwh: 200.0  # SUPUESTO fijado antes de calibrar: ≈ 2 ladrones medios por transformador
 variantes:
   prod_e005: {epsilon: 0.05}
+  prod_e000: {epsilon: 0.0}    # E4 de producción: sin exploración (#65)
+  prod_e020: {epsilon: 0.20}   # E4 de producción: más exploración (#65)
 calibracion_entrada:
   # Regla fijada antes de mirar los resultados (#57). Con el criterio de `variante` (ε = 0,05) en los
   # pueblos de ajuste, por cada λ se promedian entre pueblos la prevalencia media de los 2 años y la final.

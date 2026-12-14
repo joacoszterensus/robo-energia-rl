@@ -5,6 +5,7 @@ Uso:
     python scripts/analizar_resultados.py figuras --corridas runs/<corrida> [runs/<otra> ...] --salida outputs
     python scripts/analizar_resultados.py pareada runs/<pueblo_e005> runs/<clasificador_e005>
     python scripts/analizar_resultados.py recompensas runs/<e6_simple> runs/<e6_cobro> runs/<e6_economica>
+    python scripts/analizar_resultados.py iguales runs/<corrida_a> runs/<corrida_b>
 
 `figuras` escribe en `<salida>/results/` resultados_pueblo.csv, tabla_aciertos.md y e2_sobreestimacion.csv,
 y en `<salida>/figures/` las figuras (aciertos por historial, E3 vs τ, E4 vs ε, E2 valor vs retorno y
@@ -18,6 +19,9 @@ Student sobre los pueblos evaluados (se promedian antes las semillas de modelo d
 
 `recompensas` compara IQL muestreada con cada recompensa (una corrida de E6 por recompensa; si se repite,
 vale la última) y las referencias de la primera, y escribe `outputs/results/e6_recompensa.csv`.
+
+`iguales` compara dos corridas (modelos, checkpoints y CSV sin las columnas de tiempo) y sale con error si
+algo falta o difiere; sirve para verificar el determinismo en la misma máquina (#64).
 """
 
 import argparse
@@ -33,6 +37,7 @@ import pandas as pd  # noqa: E402
 RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ / "src"))
 
+from robo_energia.registro import diferencias_entre_corridas  # noqa: E402
 from robo_energia.analisis import (  # noqa: E402
     COMPARADOR_PRINCIPAL, REFERENCIAS, cargar_corrida, comparar_recompensas, formatear_tabla, juntar_metricas, pareada_a_markdown,
     recompensas_a_markdown, sobreestimacion, tabla_contra_clasificadores, tabla_markdown, tabla_pareada,
@@ -60,6 +65,9 @@ def construir_parser() -> argparse.ArgumentParser:
 
     recompensas = comandos.add_parser("recompensas", help="IQL muestreada con cada recompensa (E6)")
     recompensas.add_argument("corridas", nargs="+", type=Path, help="carpetas con config.yaml y resumen.csv")
+
+    iguales = comandos.add_parser("iguales", help="compara dos corridas bit a bit (sin los tiempos)")
+    iguales.add_argument("corridas", nargs=2, type=Path, help="las dos carpetas de corrida")
     return parser
 
 
@@ -259,6 +267,13 @@ def main(argv: list[str] | None = None) -> None:
         analizar_figuras(args)
     elif args.comando == "pareada":
         analizar_pareada(args)
+    elif args.comando == "iguales":
+        diferencias = diferencias_entre_corridas(*args.corridas)
+        for diferencia in diferencias:
+            print(f"Difiere: {diferencia}")
+        if diferencias:
+            raise SystemExit(1)
+        print("Bit a bit iguales")
     else:
         analizar_recompensas(parser, args)
 

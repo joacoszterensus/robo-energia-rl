@@ -38,8 +38,11 @@ METRICAS_RESUMEN = _METRICAS_ANTERIORES + (
     "semanas_hasta_encontrar_censurada",
     "prevalencia_media_pct", "prevalencia_final_pct", "robo_kwh_total",
     "pct_visitas_denunciadas", "denuncias_por_mil_semana", "pct_denuncias_con_robo",
-    "pct_hallazgos_conexion_directa",
+    "pct_hallazgos_conexion_directa", "pct_tramos_terminados_solos",
 )
+METRICAS_CORTE = ("aciertos_pct", "infractores_distintos", "resultado_inspecciones_ars")
+METRICA_CORTE = "aciertos_pct"  # métrica y tolerancia por defecto de la regla de corte (#61)
+TOLERANCIA_CORTE = 0.5
 SEMANAS_CENSURA = 104  # demora que se le asigna a un tramo que nunca se encontró (dos años)
 
 _FACTURA = "consumo_facturado_kwh"
@@ -181,6 +184,7 @@ class _TramosRobo:
         self._activos: dict[int, int | None] = {}  # casa → semana de inicio, None si ya se encontró
         self._demoras: list[int] = []
         self._demoras_nuevos: list[int] = []
+        self._terminados: list[int] = []  # lo que robaron los tramos que terminaron solos (μ) sin ser encontrados
 
     def registrar(self, info: Mapping[str, Any]) -> None:
         """Actualiza los tramos con lo que pasó en una visita."""
@@ -207,6 +211,12 @@ class _TramosRobo:
                 if inicio > 1:
                     self._demoras_nuevos.append(semana - inicio)
 
+        for casa in info.get("salieron", ()):
+            inicio = self._activos.get(int(casa))
+            if inicio is not None:
+                self._activos[int(casa)] = None
+                self._terminados.append(semana + 1 - inicio)
+
     def metricas(self) -> dict[str, float]:
         """Demora media en encontrar los tramos y porcentaje encontrado (NaN si faltan datos)."""
         return {
@@ -220,9 +230,17 @@ class _TramosRobo:
                 100 * len(self._demoras) / self._total if self._completo and self._total else np.nan
             ),
             # Todos los tramos cuentan: el no encontrado vale SEMANAS_CENSURA, así que encontrar más no castiga.
+            # El que terminó solo (μ) vale lo que robó sin ser encontrado, que es mayor que cualquier demora con
+            # la que se lo habría encontrado. El que frena un vecino sigue valiendo SEMANAS_CENSURA.
             "semanas_hasta_encontrar_censurada": (
-                (sum(self._demoras) + SEMANAS_CENSURA * (self._total - len(self._demoras))) / self._total
+                (
+                    sum(self._demoras) + sum(self._terminados)
+                    + SEMANAS_CENSURA * (self._total - len(self._demoras) - len(self._terminados))
+                ) / self._total
                 if self._completo and self._total else np.nan
+            ),
+            "pct_tramos_terminados_solos": (
+                100 * len(self._terminados) / self._total if self._completo and self._total else np.nan
             ),
         }
 
@@ -237,6 +255,9 @@ def correr_episodio(
     tramos activos en la semana 1 se mide desde esa semana y se excluye de la media
     de tramos nuevos por censura a izquierda. Las métricas de prevalencia y de kWh
     robados dependen de la política solo si el pueblo tiene dinámica.
+    Un tramo que termina solo (μ, `info["salieron"]`) sigue contando como no encontrado, se informa aparte en
+    `pct_tramos_terminados_solos` (0 y no NaN si μ = 0) y en la demora censurada vale lo que
+    robó sin ser encontrado (no 104).
     Sobre las denuncias (#58, NaN si no se pueden calcular): `pct_visitas_denunciadas` es el % de visitas
     a casas denunciadas esa semana; `denuncias_por_mil_semana` y `pct_denuncias_con_robo` salen de las
     denuncias de cada semana (volumen cada 1000 casas y P(roba | denuncia)); `pct_hallazgos_conexion_directa`
@@ -439,6 +460,60 @@ def resumir(metricas: Sequence[Mapping]) -> list[dict]:
         fila_resumen.update(intervalos)
         resumen.append(fila_resumen)
     return resumen
+
+
+def resumir_por_paso(metricas: Sequence[Mapping]) -> list[dict]:
+    """`resumir` por separado para cada `paso` de checkpoint; cada fila lleva `paso` primero."""
+    pasos = []
+    for fila in metricas:
+        if fila["paso"] not in pasos:
+            pasos.append(fila["paso"])
+    curva = []
+    for paso in sorted(pasos):
+        del_paso = []
+        for fila in metricas:
+            if fila["paso"] == paso:
+                del_paso.append(fila)
+        for resumen in resumir(del_paso):
+            curva.append({"paso": paso, **resumen})
+    return curva
+
+
+def elegir_corte(curva: Sequence[Mapping], metrica: str, tolerancia: float) -> list[dict]:
+    """Por política, el primer paso cuya media de `metrica` queda a `tolerancia` o menos del máximo de la curva.
+
+    Prefiere menos pasos y no persigue un máximo aislado. Las tres métricas permitidas son "más es mejor".
+    """
+    if metrica not in METRICAS_CORTE:
+        raise ValueError(f"La métrica del corte debe ser una de {METRICAS_CORTE}, no {metrica!r}.")
+    if tolerancia < 0:
+        raise ValueError("La tolerancia del corte no puede ser negativa.")
+    politicas = []
+    for fila in curva:
+        if fila["politica"] not in politicas:
+            politicas.append(fila["politica"])
+    cortes = []
+    for politica in politicas:
+        puntos = []
+        for fila in curva:
+            valor = fila.get(f"{metrica}_media", np.nan)
+            if fila["politica"] == politica and np.isfinite(valor):
+                puntos.append((fila["paso"], float(valor)))
+        if not puntos:
+            continue
+        puntos.sort()
+        paso_maximo, maximo = puntos[0]
+        for paso, valor in puntos:
+            if valor > maximo:
+                paso_maximo, maximo = paso, valor
+        for paso, valor in puntos:
+            if valor >= maximo - tolerancia:
+                break
+        cortes.append({
+            "politica": politica, "metrica": metrica, "tolerancia": tolerancia, "paso_elegido": paso,
+            "valor_elegido": valor, "paso_maximo": paso_maximo, "valor_maximo": maximo, "n_cortes": len(puntos),
+        })
+    return cortes
 
 
 # --- Diferencia pareada por pueblo ------------------------------------------------------------------

@@ -484,6 +484,28 @@ def guardar_manifiesto(carpeta: str | Path, manifiesto: Mapping[str, Any]) -> No
     )
 
 
+def pisar_gamma(gamma, visitas_semana, entre_semanas=None, dentro_semana=None):
+    """γ por paso con los overrides de #43: el último paso de cada semana toma `entre_semanas` y los demás
+    `dentro_semana`; None deja el del historial (devuelve el mismo array, sin copiar)."""
+    if entre_semanas is None and dentro_semana is None:
+        return gamma
+    gamma = gamma.copy()
+    fin_semana = np.arange(gamma.shape[1]) % visitas_semana == visitas_semana - 1
+    if entre_semanas is not None:
+        gamma[:, fin_semana] = entre_semanas
+    if dentro_semana is not None:
+        gamma[:, ~fin_semana] = dentro_semana
+    return gamma
+
+
+def _validar_gamma(valor, nombre: str) -> None:
+    """γ de un override: None o un número en [0, 1] que no sea booleano."""
+    if valor is None:
+        return
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)) or not 0 <= valor <= 1:
+        raise ValueError(f"{nombre} debe ser null o estar en [0, 1].")
+
+
 class DatasetHistorial:
     """Historial en disco como dataset de entrenamiento, reconstruido paso a paso en memoria.
 
@@ -500,6 +522,8 @@ class DatasetHistorial:
     la cooperativa sigue operando). La foto final no incluye lo que pasó en las visitas de la última semana.
     La escala multiplica la recompensa de los lotes. Con `escala_recompensa=None`,
     se calcula en entrenamiento para igualar el desvío de la recompensa simple.
+    `gamma_entre_semanas` y `gamma_dentro_semana` (#43) pisan el γ del historial: el primero en el último
+    paso de cada semana y el segundo en los demás; None deja el del historial.
     """
 
     def __init__(
@@ -511,7 +535,11 @@ class DatasetHistorial:
         *,
         escala_recompensa: float | None = 1.0,
         truncar_final: bool = False,
+        gamma_entre_semanas: float | None = None,
+        gamma_dentro_semana: float | None = None,
     ) -> None:
+        _validar_gamma(gamma_entre_semanas, "gamma_entre_semanas")
+        _validar_gamma(gamma_dentro_semana, "gamma_dentro_semana")
         if not isinstance(truncar_final, bool):
             raise ValueError("truncar_final debe ser booleano.")
         self.truncar_final = truncar_final
@@ -564,7 +592,7 @@ class DatasetHistorial:
         self._accion = np.stack(accion).astype(np.int64)
         self._r_simple = np.stack(r_simple)
         self._r_economica = np.stack(r_economica)
-        self._gamma = np.stack(gamma)
+        self._gamma = pisar_gamma(np.stack(gamma), self._visitas_semana, gamma_entre_semanas, gamma_dentro_semana)
         self._done = np.stack(done)
         self._prob_accion = np.stack(prob_accion)
         if recompensa == "economica" and np.isnan(self._r_economica).any():

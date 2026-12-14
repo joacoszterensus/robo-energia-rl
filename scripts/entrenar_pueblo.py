@@ -26,6 +26,16 @@ es validación). La config puede indicar un `nombre` para ambos destinos y usar 
 para calcular la escala al entrenar (con los pueblos de ajuste).
 `entrenamiento.truncar_final: true` trata el final del episodio como truncamiento (#59); por defecto es
 terminal, como antes.
+`entrenamiento.gamma_entre_semanas` y `gamma_dentro_semana` (null por defecto = el γ del historial) pisan el
+γ del último paso de cada semana y el de los demás (#43).
+`entrenamiento.cada_checkpoint: N` (null por defecto) guarda además un corte cada N pasos en
+`checkpoints/<nombre>_s<semilla>_p<paso>.pt`; no cambia el modelo final. En test tiene que ser null.
+Cada método puede traer su propio `pasos` (pisa `entrenamiento.pasos`): así la config congelada para test
+lleva el corte elegido en validación para cada método.
+Con `--split validacion` y `checkpoints/`, evalúa todos los cortes en los mismos pueblos de validación y
+escribe `cortes_metricas.csv`, `curva_validacion.csv` (resumen por paso) y `corte_validacion.csv`: por
+política, el primer paso a `entrenamiento.corte.tolerancia` (0,5 puntos) o menos del máximo de
+`corte.metrica` (`aciertos_pct`). Los cortes se evalúan sin estimador de valor. En test no se evalúan cortes.
 """
 
 import argparse
@@ -44,7 +54,8 @@ sys.path.insert(0, str(RAIZ / "src"))
 
 from robo_energia.datos import DatasetNormalizado, Normalizador  # noqa: E402
 from robo_energia.evaluacion import (  # noqa: E402
-    evaluar_politicas, fabrica_de_pueblos, politicas_de_modelo, referencias, resumir, sin_estimador,
+    METRICA_CORTE, METRICAS_CORTE, TOLERANCIA_CORTE, elegir_corte, evaluar_politicas, fabrica_de_pueblos, politicas_de_modelo,
+    referencias, resumir, resumir_por_paso, sin_estimador,
 )
 from robo_energia.historial import PUEBLOS_VALIDACION, DatasetHistorial, splits_efectivos  # noqa: E402
 from robo_energia.metodos import (  # noqa: E402
@@ -90,11 +101,20 @@ def entrenar_uno(tarea: dict) -> dict:
     dataset = DatasetHistorial(
         tarea["historial"], "entrenamiento", tarea["recompensa"], semillas=tarea["semillas_ajuste"],
         escala_recompensa=tarea["escala_recompensa"], truncar_final=tarea["truncar_final"],
+        gamma_entre_semanas=tarea["gamma_entre_semanas"], gamma_dentro_semana=tarea["gamma_dentro_semana"],
     )
     normalizador = Normalizador.cargar(corrida / "normalizador.json")
     fijar_determinismo(semilla)
     metodo = crear_metodo(tarea["tipo"], tarea["params"], dataset.n_features, dispositivo)
     pasos = tarea["pasos"]
+    cada_checkpoint = tarea["cada_checkpoint"]
+
+    def guardar_corte(paso: int) -> None:
+        guardar_modelo(
+            corrida / "checkpoints" / f"{nombre}_s{semilla}_p{paso:06d}.pt", nombre=nombre, tipo=tarea["tipo"],
+            params=tarea["params"], metodo=metodo, normalizador=normalizador,
+            nombres_features=dataset.nombres_features, semilla=semilla, pasos=paso,
+        )
 
     def mostrar(paso: int, fila: dict) -> None:
         detalle = []
@@ -107,7 +127,7 @@ def entrenar_uno(tarea: dict) -> dict:
     historia = entrenar(
         metodo, DatasetNormalizado(dataset, normalizador), pasos, tarea["tam_lote"],
         torch.Generator().manual_seed(semilla), cada=tarea["cada"], al_registrar=mostrar,
-        dispositivo=dispositivo,
+        dispositivo=dispositivo, cada_checkpoint=cada_checkpoint or 0, al_checkpoint=guardar_corte,
     )
     seg_por_paso = (time.perf_counter() - inicio) / pasos
     print(f"[{nombre} s{semilla}] listo: {seg_por_paso * 1000:.1f} ms por paso", flush=True)
@@ -139,16 +159,22 @@ def mostrar_resumen(resumen: list[dict], n_pueblos: int, split: str) -> None:
         )
 
 
+def semillas_de_evaluacion(config: dict, split: str, pueblos_limite: int | None) -> list[int]:
+    """Semillas de los pueblos del `split`, recortadas a los primeros K si hay un límite."""
+    semillas = config["splits_efectivos"][split]
+    pueblos_limite = pueblos_limite or config.get("evaluacion", {}).get("pueblos_test")
+    if pueblos_limite:
+        semillas = semillas[:pueblos_limite]
+    return semillas
+
+
 def evaluar_corrida(
     corrida: Path, config: dict, manifiesto: dict, split: str, pueblos_limite: int | None,
     sin_revisita: bool = False,
 ) -> list[dict]:
     """Evalúa las referencias (una vez) y cada `modelos/*.pt` en los pueblos del `split`."""
     crear = fabrica_de_pueblos(manifiesto, split)
-    semillas = config["splits_efectivos"][split]
-    pueblos_limite = pueblos_limite or config.get("evaluacion", {}).get("pueblos_test")
-    if pueblos_limite:
-        semillas = semillas[:pueblos_limite]
+    semillas = semillas_de_evaluacion(config, split, pueblos_limite)
     modos = config.get("evaluacion", {}).get("modos", ["greedy", "muestreada"])
     sin_revisita = sin_revisita or config.get("evaluacion", {}).get("sin_revisita", False)
 
@@ -177,15 +203,86 @@ def evaluar_corrida(
     return resumen
 
 
+def evaluar_corte(tarea: dict) -> list[dict]:
+    """Evalúa un checkpoint en los pueblos de validación, sin estimador de valor. Lo usa el pool de procesos."""
+    torch.set_num_threads(tarea["hilos"])
+    manifiesto = tarea["manifiesto"]
+    metodo, normalizador, meta = cargar_modelo(Path(tarea["ruta"]), "cpu", nombres_features=manifiesto["features"])
+    indice_memoria = None
+    if tarea["sin_revisita"]:
+        indice_memoria = indice_de_memoria(meta["nombres_features"])
+    con_estimador = politicas_de_modelo(
+        meta["nombre"], meta["tipo"], metodo, normalizador, meta["semilla"], tarea["modos"], indice_memoria
+    )
+    politicas = {}
+    for nombre, (fabrica, _) in con_estimador.items():
+        politicas[nombre] = (fabrica, None)
+    metricas, _ = evaluar_politicas(
+        fabrica_de_pueblos(manifiesto, "validacion"), tarea["semillas"], politicas,
+        {"semilla_modelo": meta["semilla"], "metodo": meta["nombre"], "paso": meta["pasos"]},
+    )
+    return metricas
+
+
+def evaluar_cortes(
+    corrida: Path, config: dict, manifiesto: dict, semillas: list[int], sin_revisita: bool = False,
+) -> list[dict]:
+    """Evalúa todos los `checkpoints/*.pt` en validación y escribe la curva y el corte elegido (#61)."""
+    rutas = sorted((corrida / "checkpoints").glob("*.pt"))
+    if not rutas:
+        return []
+    evaluacion = config.get("evaluacion", {})
+    tareas = []
+    for ruta in rutas:
+        tareas.append({
+            "ruta": str(ruta), "hilos": config["hilos"], "modos": evaluacion.get("modos", ["greedy", "muestreada"]),
+            "semillas": semillas, "manifiesto": manifiesto,
+            "sin_revisita": sin_revisita or evaluacion.get("sin_revisita", False),
+        })
+    metricas = []
+    for filas in correr_tareas(evaluar_corte, tareas, config.get("trabajos", 1)):
+        metricas.extend(filas)
+    corte = config["entrenamiento"].get("corte") or {}
+    curva = resumir_por_paso(metricas)
+    cortes = elegir_corte(curva, corte.get("metrica", METRICA_CORTE), corte.get("tolerancia", TOLERANCIA_CORTE))
+    guardar_csv(corrida / "cortes_metricas.csv", metricas)
+    guardar_csv(corrida / "curva_validacion.csv", curva)
+    guardar_csv(corrida / "corte_validacion.csv", cortes)
+    print("\nCorte elegido en validación (primer paso a la tolerancia del máximo):")
+    for fila in cortes:
+        print(
+            f"  {fila['politica']:<18} paso {fila['paso_elegido']:>7} ({fila['valor_elegido']:.2f})"
+            f"   máximo en {fila['paso_maximo']} ({fila['valor_maximo']:.2f})"
+        )
+    return cortes
+
+
 def aplicar_opciones(config: dict, args: argparse.Namespace) -> None:
     """Pisa la config con las opciones de la línea de comandos."""
     if args.historial:
         config["historial"] = args.historial
     if args.pasos:
         config["entrenamiento"]["pasos"] = args.pasos
+        for params in config["metodos"].values():
+            if "pasos" in params:
+                params["pasos"] = args.pasos
     for clave in ("dispositivo", "hilos", "trabajos", "semillas"):
         if getattr(args, clave):
             config[clave] = getattr(args, clave)
+
+
+def validar_corte(corte) -> None:
+    """`entrenamiento.corte` es null o {metrica, tolerancia}: se revisa antes de entrenar, no al evaluar."""
+    if corte is None:
+        return
+    if not isinstance(corte, dict):
+        raise ValueError("entrenamiento.corte debe ser null o un mapa con metrica y tolerancia.")
+    metrica = corte.get("metrica", METRICA_CORTE)
+    tolerancia = corte.get("tolerancia", TOLERANCIA_CORTE)
+    if metrica not in METRICAS_CORTE:
+        raise ValueError(f"entrenamiento.corte.metrica debe ser una de {METRICAS_CORTE}.")
+    if isinstance(tolerancia, bool) or not isinstance(tolerancia, (int, float)) or tolerancia < 0:
+        raise ValueError("entrenamiento.corte.tolerancia debe ser un número mayor o igual que 0.")
 
 
 def armar_tareas(config: dict, historial: Path, corrida: Path, dispositivo: str) -> list[dict]:
@@ -194,31 +291,57 @@ def armar_tareas(config: dict, historial: Path, corrida: Path, dispositivo: str)
     truncar_final = ent.get("truncar_final", False)
     if not isinstance(truncar_final, bool):
         raise ValueError("entrenamiento.truncar_final debe ser booleano.")
+    cada_checkpoint = ent.get("cada_checkpoint")
+    if cada_checkpoint is not None and (
+        isinstance(cada_checkpoint, bool) or not isinstance(cada_checkpoint, int) or cada_checkpoint <= 0
+    ):
+        raise ValueError("entrenamiento.cada_checkpoint debe ser null o un entero positivo.")
+    validar_corte(ent.get("corte"))
     tareas = []
     for semilla in config["semillas"]:
-        for nombre, params in config["metodos"].items():
+        for nombre, params_config in config["metodos"].items():
+            pasos = ent["pasos"]
+            params = {}
+            for clave, valor in params_config.items():
+                if clave == "pasos":
+                    pasos = valor
+                else:
+                    params[clave] = valor
+            if isinstance(pasos, bool) or not isinstance(pasos, int) or pasos <= 0:
+                raise ValueError(f"Los pasos de {nombre} deben ser un entero positivo.")
             tareas.append({
                 "nombre": nombre, "tipo": params["tipo"], "params": params, "semilla": int(semilla),
                 "historial": str(historial), "recompensa": config["recompensa"], "corrida": str(corrida),
                 "escala_recompensa": config["escala_recompensa"],
                 "semillas_ajuste": config["splits_efectivos"]["entrenamiento"],
                 "truncar_final": truncar_final,
-                "pasos": ent["pasos"], "tam_lote": ent["tam_lote"], "cada": ent["cada"],
+                "cada_checkpoint": cada_checkpoint,
+                "gamma_entre_semanas": ent.get("gamma_entre_semanas"),
+                "gamma_dentro_semana": ent.get("gamma_dentro_semana"),
+                "pasos": pasos, "tam_lote": ent["tam_lote"], "cada": ent["cada"],
                 "dispositivo": dispositivo, "hilos": config["hilos"],
             })
     return tareas
 
 
-def correr_tareas(tareas: list[dict], trabajos: int) -> list[dict]:
-    """Entrena las tareas de a una, o en `trabajos` procesos en paralelo."""
+def correr_tareas(funcion, tareas: list[dict], trabajos: int) -> list:
+    """Corre `funcion` sobre las tareas de a una, o en `trabajos` procesos en paralelo."""
     if trabajos == 1:
         resultados = []
         for tarea in tareas:
-            resultados.append(entrenar_uno(tarea))
+            resultados.append(funcion(tarea))
         return resultados
     contexto = multiprocessing.get_context("spawn")  # necesario con CUDA y en macOS
     with ProcessPoolExecutor(trabajos, mp_context=contexto) as pool:
-        return list(pool.map(entrenar_uno, tareas))
+        return list(pool.map(funcion, tareas))
+
+
+def evaluar_todo(corrida: Path, config: dict, manifiesto: dict, args: argparse.Namespace) -> None:
+    """Evalúa los modelos finales y, en validación, también los cortes intermedios si los hay."""
+    evaluar_corrida(corrida, config, manifiesto, args.split, args.pueblos_test, args.sin_revisita)
+    if args.split == "validacion":
+        semillas = semillas_de_evaluacion(config, "validacion", args.pueblos_test)
+        evaluar_cortes(corrida, config, manifiesto, semillas, args.sin_revisita)
 
 
 def opciones_que_pisan(args: argparse.Namespace) -> list[str]:
@@ -257,7 +380,7 @@ def main(argv: list[str] | None = None) -> Path:
         if "splits_efectivos" not in config:
             parser.error("Corrida vieja: entrenó con los 50 pueblos, su validación no vale.")
         corrida = Path(args.reevaluar)
-        evaluar_corrida(corrida, config, manifiesto, args.split, args.pueblos_test, args.sin_revisita)
+        evaluar_todo(corrida, config, manifiesto, args)
         return corrida
 
     try:
@@ -286,19 +409,22 @@ def main(argv: list[str] | None = None) -> Path:
     del dataset
 
     tareas = armar_tareas(config, historial, corrida, dispositivo)
-    resultados = correr_tareas(tareas, config.get("trabajos", 1))
+    resultados = correr_tareas(entrenar_uno, tareas, config.get("trabajos", 1))
     curvas = []
     for resultado in resultados:
         curvas.extend(resultado["curvas"])
     guardar_csv(corrida / "entrenamiento.csv", curvas)
 
-    evaluar_corrida(corrida, config, manifiesto, args.split, args.pueblos_test, args.sin_revisita)
+    evaluar_todo(corrida, config, manifiesto, args)
     if not args.sin_copia:
         sufijo = "_validacion" if args.split == "validacion" else ""
         destino = RAIZ / "outputs" / "results" / f"{nombre_corrida}{sufijo}.csv"
         destino.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(corrida / "resumen.csv", destino)
         print(f"Resumen copiado a {destino.relative_to(RAIZ)}")
+        for archivo in ("curva_validacion", "corte_validacion"):
+            if (corrida / f"{archivo}.csv").exists():
+                shutil.copy(corrida / f"{archivo}.csv", destino.parent / f"{nombre_corrida}_{archivo}.csv")
     return corrida
 
 

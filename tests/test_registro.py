@@ -234,3 +234,46 @@ def test_revisar_protocolo_al_reevaluar_pide_corrida_congelada_con_hash():
     registro.revisar_protocolo({"congelada": True, "hash_config": "abc"}, None, "test", [])
     with pytest.raises(ValueError, match="no es de una config congelada"):
         registro.revisar_protocolo({"congelada": True}, None, "test", [])
+
+
+def test_test_rechaza_cada_checkpoint(monkeypatch):
+    monkeypatch.setattr(registro, "verificar_config_congelada", lambda ruta, config: "abc")
+    con_cortes = {"congelada": True, "entrenamiento": {"cada_checkpoint": 5000}}
+    with pytest.raises(ValueError, match="cada_checkpoint"):
+        registro.revisar_protocolo(con_cortes, "c.yaml", "test", [])
+    sin_cortes = {"congelada": True, "entrenamiento": {"cada_checkpoint": None}}
+    registro.revisar_protocolo(sin_cortes, "c.yaml", "test", [])
+    assert sin_cortes["hash_config"] == "abc"
+
+
+def test_diferencias_entre_corridas(tmp_path):
+    carpetas = []
+    for nombre, segundos in (("a", "1.5"), ("b", "9.9")):
+        carpeta = tmp_path / nombre
+        (carpeta / "modelos").mkdir(parents=True)
+        torch.save({"estado": {"w": torch.ones(3)}, "pasos": 4}, carpeta / "modelos" / "m.pt")
+        (carpeta / "entrenamiento.csv").write_text("metodo,paso,seg_por_paso\niql,2,0.1\n", encoding="utf-8")
+        (carpeta / "metricas.csv").write_text(f"politica,aciertos_pct,segundos\nazar,10,{segundos}\n", encoding="utf-8")
+        carpetas.append(carpeta)
+    a, b = carpetas
+    assert registro.diferencias_entre_corridas(a, b) == []
+
+    torch.save({"estado": {"w": torch.zeros(3)}, "pasos": 4}, b / "modelos" / "m.pt")
+    assert registro.diferencias_entre_corridas(a, b) == ["modelos/m.pt"]
+
+
+def test_diferencias_entre_corridas_no_da_falso_positivo(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    assert registro.diferencias_entre_corridas(tmp_path / "a", tmp_path / "b") != []
+    assert registro.diferencias_entre_corridas(tmp_path / "x", tmp_path / "y") != []
+
+
+def test_test_rechaza_dos_metodos_iguales_salvo_los_pasos(monkeypatch):
+    monkeypatch.setattr(registro, "verificar_config_congelada", lambda ruta, config: "abc")
+    config = {"congelada": True, "metodos": {"iql": {"tipo": "iql", "beta": 10.0, "pasos": 5000},
+                                             "iql_otro": {"tipo": "iql", "beta": 10.0, "pasos": 10000}}}
+    with pytest.raises(ValueError, match="varios cortes"):
+        registro.revisar_protocolo(config, "c.yaml", "test", [])
+    config["metodos"]["iql_otro"]["beta"] = 30.0
+    registro.revisar_protocolo(config, "c.yaml", "test", [])

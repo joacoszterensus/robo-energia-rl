@@ -335,3 +335,15 @@ def test_resolver_dispositivo():
 def test_cuda_sin_cuda_es_error():
     with pytest.raises(ValueError):
         resolver_dispositivo("cuda")
+
+
+def test_objetivo_q_con_gamma_cero_es_la_recompensa(tmp_path, escribir_historial):
+    escribir_historial(tmp_path)
+    dataset = DatasetHistorial(
+        tmp_path, "entrenamiento", semillas=[5], truncar_final=True,
+        gamma_entre_semanas=0.0, gamma_dentro_semana=0.0,
+    )
+    lote = dataset.lote(np.arange(len(dataset)))
+    torch.manual_seed(0)
+    for metodo in (IQL(dataset.n_features), DQNOffline(dataset.n_features)):
+        torch.testing.assert_close(metodo.objetivo_q(lote), lote.recompensa, rtol=0, atol=0)

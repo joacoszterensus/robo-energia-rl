@@ -1,11 +1,13 @@
 import math
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 import torch
+import yaml
 from scipy.stats import t
 
 from conftest import tipos_de
@@ -21,6 +23,8 @@ from robo_energia.juguete import PuebloJuguete
 from robo_energia.metodos import crear_metodo
 from robo_energia.metodos.comun import entrenar
 from robo_energia.pueblo import Observacion, PoliticaAzar, Pueblo
+
+RAIZ = Path(__file__).resolve().parent.parent
 
 
 def _columna(filas, clave):
@@ -317,6 +321,7 @@ def test_metricas_economicas_y_tramos_a_mano():
     assert metricas["semanas_hasta_encontrar"] == pytest.approx((2 + 2 + 0) / 3)
     assert metricas["semanas_hasta_encontrar_nuevos"] == 1  # la casa 0 vuelve a robar en la semana 6
     assert metricas["pct_tramos_encontrados"] == 75  # la casa 2 queda sin encontrar
+    assert metricas["pct_tramos_terminados_solos"] == 0
     assert metricas["semanas_hasta_encontrar_censurada"] == pytest.approx((2 + 2 + 0 + 104) / 4)
     assert metricas["cobro_kwh_total"] == 14
     assert metricas["perdida_kwh_total"] == 12
@@ -602,3 +607,91 @@ def test_hallazgos_de_conexion_directa(fraccion):
     sin = Pueblo(n_transformadores=2, casas_por_transformador=10, prevalencia=0.5, semanas_por_anio=12)
     metricas, _ = correr_episodio(sin, 0, _azar)
     assert math.isnan(metricas["pct_hallazgos_conexion_directa"])
+
+
+def test_resumir_por_paso_y_elegir_corte():
+    valores = {1: 10.0, 2: 14.7, 3: 15.0}
+    filas = []
+    for paso, acierto in valores.items():
+        for semilla in (0, 1):
+            filas.append({
+                "politica": "iql_greedy", "paso": paso, "semilla_modelo": semilla, "semilla_pueblo": 6,
+                "aciertos_pct": acierto,
+            })
+    curva = evaluacion.resumir_por_paso(filas)
+    pasos = []
+    for fila in curva:
+        pasos.append(fila["paso"])
+    assert pasos == [1, 2, 3]
+    assert curva[1]["aciertos_pct_media"] == pytest.approx(14.7)
+
+    elegido = evaluacion.elegir_corte(curva, "aciertos_pct", 0.5)
+    assert len(elegido) == 1
+    assert elegido[0]["paso_elegido"] == 2 and elegido[0]["paso_maximo"] == 3 and elegido[0]["n_cortes"] == 3
+    assert evaluacion.elegir_corte(curva, "aciertos_pct", 0.0)[0]["paso_elegido"] == 3
+
+    con_nan = []
+    for fila in curva:
+        con_nan.append(dict(fila))
+    con_nan[2]["aciertos_pct_media"] = float("nan")
+    assert evaluacion.elegir_corte(con_nan, "aciertos_pct", 0.0)[0]["paso_elegido"] == 2
+    with pytest.raises(ValueError, match="métrica"):
+        evaluacion.elegir_corte(curva, "retorno", 0.5)
+
+
+def test_tramo_que_termina_por_salida_cuenta_aparte():
+    visitas = [
+        # semana, casa visitada, casas que robaban al abrir la semana, casas que dejan al cerrarla
+        (1, 0, [1, 1, 0], None),
+        (2, 2, [0, 1, 0], [1]),
+        (3, 2, [0, 0, 0], None),
+    ]
+    obs = Observacion(np.zeros((3, 0), np.float32), np.ones(3, bool), 1)
+
+    class PuebloFalso:
+        nombres_features = ()
+        configuracion = SimpleNamespace(tarifa_kwh=10.0, costo_visita=3.0)
+
+        def reset(self, seed):
+            self.paso = 0
+            return obs
+
+        def step(self, casa):
+            semana, esperada, verdad, salieron = visitas[self.paso]
+            assert casa == esperada
+            hallazgo = bool(verdad[casa])
+            info = {
+                "semana": semana, "verdad": np.array(verdad, dtype=bool), "hallazgo": hallazgo, "casa": casa,
+                "r_simple": 1.0 if hallazgo else -0.1, "cobro_kwh": 0, "balances_cerrados_kwh": {},
+            }
+            if salieron is not None:
+                info["salieron"] = np.array(salieron)
+            self.paso += 1
+            return obs, info["r_simple"], 1.0, self.paso == len(visitas), info
+
+    acciones = iter([0, 2, 2])
+    metricas, _ = correr_episodio(PuebloFalso(), 0, lambda p, s: SimpleNamespace(elegir=lambda o: next(acciones)))
+    assert metricas["pct_tramos_encontrados"] == 50
+    assert metricas["pct_tramos_terminados_solos"] == 50
+    assert metricas["semanas_hasta_encontrar_censurada"] == pytest.approx((0 + (2 + 1 - 1)) / 2)
+
+
+def test_tramos_con_salida_en_el_pueblo_de_produccion(monkeypatch):
+    config = yaml.safe_load((RAIZ / "configs" / "pueblo_produccion.yaml").read_text(encoding="utf-8"))
+    pueblo = Pueblo(**{**config["pueblo"], "anios": 1})
+    tramos = []
+    original = evaluacion._TramosRobo
+
+    def espiar():
+        tramos.append(original())
+        return tramos[-1]
+
+    monkeypatch.setattr(evaluacion, "_TramosRobo", espiar)
+    azar = np.random.default_rng(0)
+    metricas, _ = correr_episodio(pueblo, 1040, lambda p, s: PoliticaAzar(azar))
+
+    assert metricas["pct_tramos_terminados_solos"] > 0
+    assert metricas["pct_tramos_encontrados"] + metricas["pct_tramos_terminados_solos"] <= 100
+    seguidor = tramos[0]
+    viejo = (sum(seguidor._demoras) + 104 * (seguidor._total - len(seguidor._demoras))) / seguidor._total
+    assert metricas["semanas_hasta_encontrar_censurada"] < viejo
