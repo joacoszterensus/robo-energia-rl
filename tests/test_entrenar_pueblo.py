@@ -2,10 +2,11 @@ import csv
 import importlib.util
 from pathlib import Path
 
-import torch
 import pytest
+import torch
 import yaml
 
+from robo_energia import registro
 from robo_energia.datos import Normalizador
 from robo_energia.historial import DatasetHistorial
 
@@ -30,7 +31,7 @@ def _sin_segundos(filas):
     return sin_tiempo
 
 
-def registrada_nombres(historial):
+def nombres_del_manifiesto(historial):
     """Nombres de las features del manifiesto del historial."""
     return yaml.safe_load((historial / "manifiesto.yaml").read_text(encoding="utf-8"))["features"]
 
@@ -74,7 +75,7 @@ def test_script_entrena_evalua_y_reevalua(tmp_path, escribir_historial):
 
     esperado = Normalizador.ajustar(
         DatasetHistorial(tmp_path / "hist", "entrenamiento", semillas=[5]).matriz_features(),
-        registrada_nombres(tmp_path / "hist"), config["normalizacion"],
+        nombres_del_manifiesto(tmp_path / "hist"), config["normalizacion"],
     )
     assert Normalizador.cargar(corrida / "normalizador.json").a_dict() == esperado.a_dict()
 
@@ -188,7 +189,7 @@ def test_config_congelada_no_se_pisa_desde_la_linea_de_comandos(tmp_path, escrib
 def test_test_con_config_congelada_evalua_en_los_pueblos_de_test(tmp_path, escribir_historial, monkeypatch):
     escribir_historial(tmp_path / "hist", entrenamiento=(5, 6), test=(99,))
     ruta = _config_chica(tmp_path, congelada=True)
-    monkeypatch.setattr(modulo, "verificar_config_congelada", lambda ruta, config: "abc")
+    monkeypatch.setattr(registro, "verificar_config_congelada", lambda ruta, config: "abc")
 
     corrida = modulo.main(_argumentos(ruta, tmp_path, "--split", "test"))
 
@@ -206,3 +207,17 @@ def test_reevaluar_una_corrida_de_validacion_no_se_acepta_en_test(tmp_path, escr
     corrida = modulo.main(_argumentos(ruta, tmp_path))
     with pytest.raises(SystemExit):
         modulo.main(["--reevaluar", str(corrida), "--split", "test", "--sin-copia"])
+
+
+def test_reevaluar_una_corrida_de_test_exige_el_mismo_split(tmp_path, escribir_historial, monkeypatch):
+    escribir_historial(tmp_path / "hist", entrenamiento=(5, 6), test=(99,))
+    ruta = _config_chica(tmp_path, congelada=True)
+    monkeypatch.setattr(registro, "verificar_config_congelada", lambda ruta, config: "abc")
+    corrida = modulo.main(_argumentos(ruta, tmp_path, "--split", "test"))
+    antes = (corrida / "metricas.csv").read_text(encoding="utf-8")
+
+    with pytest.raises(SystemExit):
+        modulo.main(["--reevaluar", str(corrida), "--sin-copia"])  # el split por defecto es validación
+
+    assert (corrida / "metricas.csv").read_text(encoding="utf-8") == antes
+    modulo.main(["--reevaluar", str(corrida), "--split", "test", "--sin-copia"])

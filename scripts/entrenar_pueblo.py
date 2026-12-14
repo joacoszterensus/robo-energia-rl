@@ -7,7 +7,7 @@ Uso:
     python scripts/entrenar_pueblo.py --reevaluar runs/<corrida> --sin-copia     # evalúa sin entrenar
     python scripts/entrenar_pueblo.py --reevaluar runs/<corrida> --sin-revisita  # suma las variantes *_sin_revisita
     python scripts/entrenar_pueblo.py --config configs/<congelada>.yaml --split test   # test, una sola vez
-    python scripts/entrenar_pueblo.py --reevaluar runs/<corrida> --split test    # solo si la corrida es de una config congelada
+    python scripts/entrenar_pueblo.py --reevaluar runs/<corrida> --split test    # solo corridas entrenadas con --split test
 
 Por cada (método, semilla) entrena sobre los pueblos de ajuste (los primeros 40 del split `entrenamiento`
 del manifiesto; los últimos 10 son la validación) con las features normalizadas (estadísticas solo de
@@ -50,7 +50,7 @@ from robo_energia.metodos import (  # noqa: E402
 )
 from robo_energia.metodos.comun import entrenar  # noqa: E402
 from robo_energia.registro import (  # noqa: E402
-    cargar_config, crear_corrida, fijar_determinismo, guardar_csv, guardar_metricas, verificar_config_congelada,
+    cargar_config, crear_corrida, fijar_determinismo, guardar_csv, guardar_metricas, revisar_protocolo,
 )
 
 
@@ -219,29 +219,19 @@ def opciones_que_pisan(args: argparse.Namespace) -> list[str]:
     """Opciones de la línea de comandos que cambian lo que dice la config (dispositivo e hilos no)."""
     pisadas = []
     for nombre in ("historial", "pasos", "semillas", "pueblos_test", "sin_revisita"):
-        if getattr(args, nombre):
+        valor = getattr(args, nombre)
+        if valor is not None and valor is not False:
             pisadas.append(nombre)
     return pisadas
 
 
 def validar_protocolo(parser: argparse.ArgumentParser, args: argparse.Namespace, config: dict) -> None:
-    """Una config congelada no se pisa, y el test solo se mira con una config congelada y commiteada."""
-    pisadas = opciones_que_pisan(args)
-    if config.get("congelada") and pisadas:
-        parser.error(f"Una config congelada no se pisa desde la línea de comandos: {', '.join(pisadas)}.")
-    if args.split != "test":
-        return
-    if config.get("evaluacion", {}).get("pueblos_test") is not None:
-        parser.error("En test se evalúan todos los pueblos: evaluacion.pueblos_test tiene que ser null.")
-    if args.reevaluar:
-        if config.get("congelada") is not True or not config.get("hash_config"):
-            parser.error("La corrida no es de una config congelada (congelada: true y hash_config): no se evalúa en test.")
-        return
+    """Aplica `revisar_protocolo`; al reevaluar no se verifica el archivo de config sino la corrida."""
+    ruta_config = None if args.reevaluar else args.config
     try:
-        config["hash_config"] = verificar_config_congelada(args.config, config)
+        revisar_protocolo(config, ruta_config, args.split, opciones_que_pisan(args))
     except ValueError as error:
         parser.error(str(error))
-    config["ruta_config"] = str(args.config)
 
 
 def main(argv: list[str] | None = None) -> Path:
@@ -252,6 +242,9 @@ def main(argv: list[str] | None = None) -> Path:
     aplicar_opciones(config, args)
     historial = RAIZ / config["historial"]  # una ruta absoluta se respeta tal cual
     manifiesto = yaml.safe_load((historial / "manifiesto.yaml").read_text(encoding="utf-8"))
+    registrado = config.get("evaluacion", {}).get("split")
+    if args.reevaluar and registrado is not None and registrado != args.split:
+        parser.error(f"La corrida se evaluó en {registrado}: reevaluala con --split {registrado}.")
     config.setdefault("evaluacion", {})["split"] = args.split
 
     if args.reevaluar:

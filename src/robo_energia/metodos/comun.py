@@ -33,7 +33,7 @@ def elegir_maximo(puntajes: np.ndarray, rng: np.random.Generator | None) -> int:
     if rng is None:
         return mejor
     empatadas = np.flatnonzero(puntajes == puntajes[mejor])
-    if empatadas.size == 1:
+    if empatadas.size <= 1:  # un NaN en el máximo deja `empatadas` vacío
         return mejor
     return int(rng.choice(empatadas))
 

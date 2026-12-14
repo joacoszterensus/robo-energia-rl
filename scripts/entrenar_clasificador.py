@@ -38,7 +38,7 @@ from robo_energia.metodos.clasificador import (  # noqa: E402
     PoliticaTopK, armar_dataset, entrenar_clasificador, entrenar_regresor, fabrica_topk, medir_empates,
 )
 from robo_energia.registro import (  # noqa: E402
-    cargar_config, crear_corrida, guardar_csv, guardar_metricas, verificar_config_congelada,
+    cargar_config, crear_corrida, guardar_csv, guardar_metricas, revisar_protocolo,
 )
 
 
@@ -129,7 +129,7 @@ def correr(corrida: Path, config: dict, historial: Path, manifiesto: dict, split
 
 
 def validar_protocolo(parser: argparse.ArgumentParser, args: argparse.Namespace, config: dict) -> None:
-    """Una config congelada no se pisa, y el test solo se mira con una config congelada y commiteada."""
+    """Aplica `revisar_protocolo` con las opciones que pisan la config."""
     pisadas = []
     if args.historial:
         pisadas.append("historial")
@@ -137,14 +137,8 @@ def validar_protocolo(parser: argparse.ArgumentParser, args: argparse.Namespace,
         pisadas.append("semillas")
     if args.pueblos_test is not None:
         pisadas.append("pueblos_test")
-    if config.get("congelada") and pisadas:
-        parser.error(f"Una config congelada no se pisa desde la línea de comandos: {', '.join(pisadas)}.")
-    if args.split != "test":
-        return
-    if config["evaluacion"].get("pueblos_test") is not None:
-        parser.error("En test se evalúan todos los pueblos: evaluacion.pueblos_test tiene que ser null.")
     try:
-        config["hash_config"] = verificar_config_congelada(args.config, config)
+        revisar_protocolo(config, args.config, args.split, pisadas)
     except ValueError as error:
         parser.error(str(error))
 

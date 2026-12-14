@@ -162,7 +162,9 @@ def medir_empates(
     """
     filas = []
     for variante, politica in politicas.items():
-        semanas = empate_maximo = empate_top_k = 0
+        semanas = 0
+        empate_maximo = 0
+        empate_top_k = 0
         suma_distintos = 0.0
         for semilla in semillas:
             ruta = Path(carpeta) / carpeta_de_split(split) / f"pueblo_{semilla}.npz"
@@ -170,8 +172,10 @@ def medir_empates(
             for semana in range(fotos.shape[1] - 1):
                 cuentas = contar_empates(politica.puntajes(fotos[:, semana, :].T), k)
                 semanas += 1
-                empate_maximo += cuentas["empatadas_en_maximo"] > 1
-                empate_top_k += cuentas["casas_hasta_el_corte"] > k
+                if cuentas["empatadas_en_maximo"] > 1:
+                    empate_maximo += 1
+                if cuentas["casas_hasta_el_corte"] > k:
+                    empate_top_k += 1
                 suma_distintos += cuentas["puntajes_distintos"] / cuentas["casas"]
         filas.append({
             "variante": variante,

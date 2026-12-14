@@ -106,6 +106,9 @@ def test_evaluar_dos_veces_el_mismo_modelo_da_las_mismas_metricas(mundo):
     dataset = DatasetHistorial(carpeta, "entrenamiento")
     normalizador = Normalizador.ajustar(dataset.matriz_features(), dataset.nombres_features, TIPOS_PUEBLO)
     metodo = crear_metodo("iql", {}, dataset.n_features)
+    capa_final = metodo.pi.red_puntajes.cabeza[2]
+    torch.nn.init.zeros_(capa_final.weight)  # π da el mismo puntaje a todas las casas: todo empata
+    torch.nn.init.zeros_(capa_final.bias)
     politicas = politicas_de_modelo("iql", "iql", metodo, normalizador, 0, ["greedy"])
     resultados = []
     for repeticion in range(2):

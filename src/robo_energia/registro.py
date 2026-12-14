@@ -167,6 +167,33 @@ def verificar_config_congelada(ruta: str | Path, config: Mapping[str, Any]) -> s
     return _git(ruta, "hash-object", "--", ruta.name)
 
 
+def revisar_protocolo(
+    config: dict[str, Any], ruta_config: str | Path | None, split: str, pisadas: Sequence[str],
+) -> None:
+    """Reglas del protocolo: una config congelada no se pisa y el test solo se mira con una congelada.
+
+    `pisadas` son las opciones de la línea de comandos que cambian la config. En test exige que se
+    evalúen todos los pueblos y verifica la config con `verificar_config_congelada` (y deja
+    `hash_config` y `ruta_config` en `config`). Con `ruta_config=None` (reevaluar una corrida) pide
+    en cambio que la config de la corrida ya sea congelada y tenga `hash_config`.
+    Lanza `ValueError` si algo no se cumple.
+    """
+    if config.get("congelada") and pisadas:
+        raise ValueError(f"Una config congelada no se pisa desde la línea de comandos: {', '.join(pisadas)}.")
+    if split != "test":
+        return
+    if config.get("evaluacion", {}).get("pueblos_test") is not None:
+        raise ValueError("En test se evalúan todos los pueblos: evaluacion.pueblos_test tiene que ser null.")
+    if ruta_config is None:
+        if config.get("congelada") is not True or not config.get("hash_config"):
+            raise ValueError(
+                "La corrida no es de una config congelada (congelada: true y hash_config): no se evalúa en test."
+            )
+        return
+    config["hash_config"] = verificar_config_congelada(ruta_config, config)
+    config["ruta_config"] = str(ruta_config)
+
+
 def guardar_metricas(corrida: str | Path, filas: Sequence[Mapping[str, Any]]) -> None:
     """Guardar las filas en `metricas.csv`, sustituyendo la versión anterior.
 

@@ -6,17 +6,22 @@ import joblib
 import numpy as np
 import pytest
 import yaml
-
 from conftest import CRITERIO_CHICO, PARAMETROS_CHICO, SEMILLA_CRITERIO_CHICO
+
+from robo_energia import registro
 from robo_energia.evaluacion import METRICAS_RESUMEN
 from robo_energia.historial import DatasetHistorial, cargar_pueblo, generar_pueblo
-from robo_energia.pueblo import Observacion
 from robo_energia.metodos.clasificador import (
-    DatasetSupervisado, PoliticaTopK, armar_dataset, contar_empates, entrenar_regresor, fabrica_topk,
+    DatasetSupervisado,
+    PoliticaTopK,
+    armar_dataset,
+    contar_empates,
+    entrenar_regresor,
+    fabrica_topk,
     medir_empates,
 )
 from robo_energia.metodos.comun import rng_desempate
-from robo_energia.pueblo import Pueblo
+from robo_energia.pueblo import Observacion, Pueblo
 
 RAIZ = Path(__file__).resolve().parent.parent
 _ESPEC = importlib.util.spec_from_file_location(
@@ -139,7 +144,10 @@ def test_medir_empates_da_una_fila_por_variante(tmp_path, escribir_historial):
         "valor": PoliticaTopK(_ProbabilidadPorColumna(), "valor", _EnergiaPorColumna()),
     }
     filas = medir_empates(politicas, tmp_path, "validacion", [6], 3)
-    assert [fila["variante"] for fila in filas] == ["prob", "valor"]
+    variantes_medidas = []
+    for fila in filas:
+        variantes_medidas.append(fila["variante"])
+    assert variantes_medidas == ["prob", "valor"]
     for fila in filas:
         assert fila["semanas"] > 0
         assert 0 <= fila["pct_semanas_empate_maximo"] <= 100
@@ -259,7 +267,7 @@ def test_test_con_config_congelada_evalua_en_los_pueblos_de_test(tmp_path, escri
     historial = tmp_path / "hist"
     escribir_historial(historial, entrenamiento=(5, 6), test=(99, 100))
     ruta = _config_congelada(tmp_path, historial)
-    monkeypatch.setattr(modulo, "verificar_config_congelada", lambda ruta, config: "abc")
+    monkeypatch.setattr(registro, "verificar_config_congelada", lambda ruta, config: "abc")
 
     corrida = modulo.main(["--config", str(ruta), "--split", "test", "--raiz-runs", str(tmp_path / "runs"), "--sin-copia"])
 

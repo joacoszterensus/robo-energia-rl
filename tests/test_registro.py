@@ -178,10 +178,13 @@ def test_config_congelada_exige_la_marca(repo):
         registro.verificar_config_congelada(ruta, {})
 
 
-def test_config_congelada_exige_archivo_commiteado(repo):
+@pytest.mark.parametrize("agregada_al_indice", [False, True])
+def test_config_congelada_exige_archivo_commiteado(repo, agregada_al_indice):
     ruta = repo / "config.yaml"
     ruta.write_text("congelada: true\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="no está commiteada"):
+    if agregada_al_indice:
+        subprocess.run(["git", "add", "config.yaml"], check=True)  # en el índice, nunca commiteada
+    with pytest.raises(ValueError, match="no está commiteada|cambios sin commitear"):
         registro.verificar_config_congelada(ruta, {"congelada": True})
 
 
@@ -204,3 +207,30 @@ def test_config_congelada_commiteada_y_limpia_devuelve_el_hash(repo):
     hash_config = registro.verificar_config_congelada(ruta, {"congelada": True})
     esperado = subprocess.check_output(["git", "hash-object", "config.yaml"], text=True).strip()
     assert hash_config == esperado and len(hash_config) == 40
+
+
+def test_revisar_protocolo_en_validacion_solo_rechaza_pisar_una_config_congelada():
+    registro.revisar_protocolo({"congelada": False}, "c.yaml", "validacion", ["pasos"])
+    registro.revisar_protocolo({"congelada": True}, "c.yaml", "validacion", [])
+    with pytest.raises(ValueError, match="no se pisa"):
+        registro.revisar_protocolo({"congelada": True}, "c.yaml", "validacion", ["pasos"])
+
+
+def test_revisar_protocolo_en_test_verifica_la_config_y_deja_el_hash(monkeypatch):
+    monkeypatch.setattr(registro, "verificar_config_congelada", lambda ruta, config: "abc")
+    config = {"congelada": True, "evaluacion": {"pueblos_test": None}}
+    registro.revisar_protocolo(config, "c.yaml", "test", [])
+    assert config["hash_config"] == "abc" and config["ruta_config"] == "c.yaml"
+    with pytest.raises(ValueError, match="pueblos_test"):
+        registro.revisar_protocolo({"congelada": True, "evaluacion": {"pueblos_test": 2}}, "c.yaml", "test", [])
+
+
+def test_revisar_protocolo_propaga_el_error_de_la_config_no_congelada():
+    with pytest.raises(ValueError, match="congelada: true"):
+        registro.revisar_protocolo({"congelada": False}, "c.yaml", "test", [])
+
+
+def test_revisar_protocolo_al_reevaluar_pide_corrida_congelada_con_hash():
+    registro.revisar_protocolo({"congelada": True, "hash_config": "abc"}, None, "test", [])
+    with pytest.raises(ValueError, match="no es de una config congelada"):
+        registro.revisar_protocolo({"congelada": True}, None, "test", [])
