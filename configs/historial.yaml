@@ -7,7 +7,10 @@ grupo_hogares: null  # ECD-UY usa un grupo de hogares por split
 semillas:
   criterio: 7
   entrenamiento: {inicio: 1000, n: 50}
-  test: {inicio: 900000, n: 10}
+  # 910000–910009: test nuevo, nunca mirado (#62). El test viejo 900000–900009 quedó gastado: se usó para
+  # elegir la regla de no revisitar y la política del titular. Los historiales actuales siguen con el viejo
+  # hasta regenerarlos (#57–#59).
+  test: {inicio: 910000, n: 10}
 criterio:
   peso_denuncia: 2.0
   peso_antecedente: 1.0  # fijo por diseño: criterio = zona + reincidencia + denuncias

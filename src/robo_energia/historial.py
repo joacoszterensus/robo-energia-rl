@@ -219,6 +219,43 @@ def semillas_split(config: Mapping[str, Any]) -> dict[str, list[int]]:
     return split
 
 
+PUEBLOS_VALIDACION = 10
+
+
+def splits_efectivos(
+    manifiesto: Mapping[str, Any], pueblos_validacion: int = PUEBLOS_VALIDACION
+) -> dict[str, list[int]]:
+    """Semillas de ajuste, validación y test que usan las corridas.
+
+    La validación son los últimos `pueblos_validacion` del split `entrenamiento` del
+    manifiesto; el ajuste son los demás. Así no hace falta regenerar el historial.
+    Lanza `ValueError` si no quedan pueblos para alguno de los tres grupos.
+    """
+    entrenamiento = []
+    for semilla in manifiesto["splits"]["entrenamiento"]:
+        entrenamiento.append(int(semilla))
+    test = []
+    for semilla in manifiesto["splits"]["test"]:
+        test.append(int(semilla))
+    n_val = min(int(pueblos_validacion), len(entrenamiento) - 1)
+    if n_val < 1 or not test:
+        raise ValueError("Hacen falta pueblos separados para entrenamiento, validación y test.")
+    return {
+        "entrenamiento": entrenamiento[:-n_val],
+        "validacion": entrenamiento[-n_val:],
+        "test": test,
+    }
+
+
+def carpeta_de_split(split: str) -> str:
+    """Carpeta del historial donde están los pueblos de `split` (validación está en entrenamiento)."""
+    if split in ("validacion", "entrenamiento"):
+        return "entrenamiento"
+    if split == "test":
+        return "test"
+    raise ValueError(f"split desconocido: {split}")
+
+
 def crear_pueblo(
     parametros: Mapping[str, Any],
     grupo_hogares: str | None = None,

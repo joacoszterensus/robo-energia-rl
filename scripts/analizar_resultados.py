@@ -11,8 +11,8 @@ y en `<salida>/figures/` las figuras (aciertos por historial, E3 vs τ, E4 vs ε
 curvas de entrenamiento). Las figuras sin datos suficientes se saltean; una corrida sin resumen.csv se ignora.
 
 `pareada` junta los `metricas.csv` de las corridas (las referencias que se repiten se cuentan una vez) y,
-para cada política, da la media absoluta y la diferencia contra `--contra` con su IC95 de Student sobre los
-pueblos de test (se promedian antes las semillas de modelo de cada pueblo). Escribe `<salida>.csv`,
+para cada política, da la media absoluta y la diferencia contra `--contra` (por defecto `criterio_e0`, el criterio sin azar, ε = 0) con su IC95 de
+Student sobre los pueblos evaluados (se promedian antes las semillas de modelo de cada pueblo). Escribe `<salida>.csv`,
 `<salida>.md` y, con una política IQL y clasificadores `clf_*_sin_revisita`,
 `<salida>_iql_vs_clasificadores.csv`.
 
@@ -34,7 +34,7 @@ RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ / "src"))
 
 from robo_energia.analisis import (  # noqa: E402
-    REFERENCIAS, cargar_corrida, comparar_recompensas, formatear_tabla, juntar_metricas, pareada_a_markdown,
+    COMPARADOR_PRINCIPAL, REFERENCIAS, cargar_corrida, comparar_recompensas, formatear_tabla, juntar_metricas, pareada_a_markdown,
     recompensas_a_markdown, sobreestimacion, tabla_contra_clasificadores, tabla_markdown, tabla_pareada,
     tabla_resultados,
 )
@@ -52,9 +52,9 @@ def construir_parser() -> argparse.ArgumentParser:
     figuras.add_argument("--corridas", nargs="+", help="carpetas de corridas (default: runs/*_pueblo_*)")
     figuras.add_argument("--salida", default=str(RAIZ / "outputs"))
 
-    pareada = comandos.add_parser("pareada", help="diferencias pareadas por pueblo contra el criterio")
+    pareada = comandos.add_parser("pareada", help="diferencias pareadas por pueblo contra el criterio sin azar (ε = 0)")
     pareada.add_argument("corridas", nargs="+", help="carpetas de corridas con metricas.csv")
-    pareada.add_argument("--contra", default="criterio", help="política de referencia de las diferencias")
+    pareada.add_argument("--contra", default=COMPARADOR_PRINCIPAL, help="política de referencia de las diferencias")
     pareada.add_argument("--iql", default="iql_muestreada", help="política que se compara con los clasificadores")
     pareada.add_argument("--salida", default=str(RAIZ / "outputs" / "results" / "e1_pareado"), help="ruta sin extensión")
 

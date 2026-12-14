@@ -23,6 +23,8 @@ diagnóstico del informe, y para preparar la defensa: cada fila del mapa lleva a
 | ¿Con qué recompensa entrenar? | E6: la económica empeora (correlación 0,06 con la visita); la de cobro mejora la plata. La recompensa tiene que medir lo que la acción controla | 29/11, diseño de la recompensa |
 | ¿La ventaja depende del robo de fracción fija o de los consumos sintéticos? | E5 (recetas de TDD2022): IQL sube a 36–37 %. E7 (consumos reales de ECD-UY): IQL sigue 10 puntos arriba, pero la mejora de las recetas desaparece | 29/11, recetas y ECD-UY |
 | El informe tenía intervalos entre semillas, y la variación entre pueblos es mayor | Diferencia pareada por pueblo con IC95. IQL acierta más que el clasificador con la regla, pero encuentra igual o menos infractores distintos | 06/12, evaluación pareada |
+| Se elegía mirando el test, e IQL no tenía validación | Protocolo de validación: ajuste con 40 pueblos, validación con 10 y test solo con una config congelada y commiteada | 14/12, protocolo de validación |
+| Desempates por índice y corridas que no coinciden | Desempate sorteado con semilla por (modelo, pueblo), modo determinista de torch y entorno registrado en cada corrida | 14/12, protocolo de validación |
 
 ## Plantilla
 
@@ -35,6 +37,18 @@ diagnóstico del informe, y para preparar la defensa: cada fila del mapa lleva a
 **Experimento discriminante:** qué corrimos para separar las hipótesis.
 **Evidencia:** corridas `runs/...`, commit `abc1234`, issue #n.
 **Conclusión / lección:** ...
+```
+
+Plantilla para cuando se elige en validación (una por versión del protocolo):
+
+```
+### AAAA-MM-DD — Qué se eligió en validación (versión vN)
+**Historial:** variante, corrida del historial, commit. Ajuste: 40 pueblos (semillas); validación: 10 (semillas); test: (semillas).
+**Comparador principal:** criterio_e0 (criterio sin azar).
+**Elegido en validación:** pasos, β, τ, temperatura / modo (greedy o muestreada), umbral de "no inspeccionar", regla de no revisitar (sí/no), clasificador y variante.
+**Corridas de validación:** runs/... (y `analizar_resultados.py pareada` contra criterio_e0).
+**Config congelada:** configs/....yaml, `hash_config`, commit.
+**Test (una sola vez):** corrida runs/..., fecha, resultado.
 ```
 
 ---
@@ -500,7 +514,8 @@ incluidos los cobros de cero kWh. Los hiperparámetros quedaron fijos en
 
 `prob` elige la casa disponible con mayor probabilidad de hallazgo y `valor`
 multiplica esa probabilidad por el cobro esperado dado un hallazgo (con piso
-de cero kWh). En empates gana el menor índice de casa. La máscara del pueblo
+de cero kWh). En empates gana el menor índice de casa (desde el 14/12 se sortea con semilla: ver
+"Protocolo de validación y reproducibilidad"). La máscara del pueblo
 deja afuera a las ya visitadas, así que tres elecciones completan el top-3
 semanal. La comparación con las referencias usa `evaluar_politicas` como #15,
 con dos años por pueblo y los diez pueblos de test del manifiesto.
@@ -1112,3 +1127,51 @@ coincide con `outputs/results/` y con esta bitácora.
 
 **LaTeX.** `docs/informe/md_a_tex.py` genera `informe.tex` desde el `.md`, que sigue siendo la fuente, y
 se compila con tectonic (XeLaTeX). A4, 11 pt: 9 páginas de cuerpo y las referencias en la 10.
+
+### 2026-12-14 — Protocolo de validación y reproducibilidad (#62, #64)
+**Síntoma.** Las elecciones (regla de no revisitar, política del titular, hiperparámetros) se hicieron
+mirando los 10 pueblos de test, que ya no sirven para estimar nada; IQL no tenía validación propia; el GBM
+`prob` dio 13,0 % en la tabla principal y otro número en la corrida económica (causa sin verificar: se
+repiten las corridas en GCP); IQL dio 30,1 o 30,4 % según la máquina; y los empates se resolvían por menor
+índice, lo que sesga hacia las primeras casas y transformadores.
+
+**Qué cambió.**
+- **Splits desde el manifiesto, sin regenerar.** Ajuste = los primeros 40 pueblos del split `entrenamiento`;
+  validación = los últimos 10 (`historial.splits_efectivos`); test = los 10 del manifiesto. El normalizador y
+  la escala de la recompensa se calculan con los 40 de ajuste. `--split validacion` es el default de
+  `entrenar_pueblo.py` y `entrenar_clasificador.py`.
+- **Test una sola vez.** `--split test` exige `congelada: true` en la config, el archivo commiteado y sin
+  cambios (`registro.verificar_config_congelada`); el hash del archivo queda en `hash_config`. Una config
+  congelada no se pisa desde la línea de comandos (`--pasos`, `--semillas`, `--historial`, `--pueblos-test`,
+  `--sin-revisita`) y `--reevaluar ... --split test` solo vale con corridas entrenadas con `--split test` (tienen
+  `hash_config`); una corrida se reevalúa en el split en que se evaluó. Las
+  corridas viejas (entrenaron con los 50) no se reevalúan en validación.
+- **Test nuevo.** `configs/historial.yaml` pasa a 910000–910009 (nunca mirado). El test viejo 900000–900009
+  quedó gastado. Los historiales actuales siguen con el viejo hasta regenerarlos (#57–#59).
+- **Comparador principal.** `criterio_e0` (criterio con ε = 0, misma semilla) es la cuarta referencia y el
+  default de `analizar_resultados.py pareada`: es lo que haría una cooperativa. `criterio` (con el ε del
+  historial) sigue reproduciendo exactamente las acciones guardadas.
+- **Desempate sembrado.** Antes ganaba el menor índice. Ahora las políticas greedy, argmax de Q y top-k
+  sortean los empates con `rng_desempate(semilla_modelo, semilla_pueblo)` (`SEMILLA_DESEMPATE = 20261126`).
+  `entrenar_clasificador.py` deja `empates.csv` (qué tan seguido empatan los puntajes, medida aproximada).
+- **Reproducibilidad.** `fijar_determinismo` prende `torch.use_deterministic_algorithms(True)`. Garantiza
+  mismo resultado en la misma máquina y con las mismas versiones, no entre hardware distinto: por eso cada
+  corrida registra `entorno` (Python, numpy, torch, scikit-learn, plataforma, dispositivo y GPU/CUDA).
+- **Bug arreglado.** `entrenar_clasificador.py` evaluaba la validación con el grupo de hogares de test (con
+  ECD-UY los pueblos de validación se recreaban con otros hogares). Ahora la fábrica de pueblos elige el
+  grupo según el split.
+
+**Lo que falta (fuera de este cambio).**
+- Regenerar los historiales con el test 910000 tras #57–#59 y elegir de verdad en validación; congelar la
+  primera config.
+- `evaluar_reglas.py` ahora tiene `--split` (validación por defecto); `preparar_notebooks.py`
+  (`SEMILLA_PUEBLO_SINTETICO = 900000`) sigue en el test viejo.
+- `calcular_escala_balance` usa los 50 pueblos de entrenamiento (solo afecta a `regla_balance`, que no
+  entrena).
+- Temperatura y umbral de "no inspeccionar" todavía no existen como parámetros.
+- Correr el clasificador en GCP (deja `empates.csv`), repetir las dos corridas del GBM, verificar el modo
+  determinista en CUDA y medir IQL entre máquinas con `entorno`. `PoliticaReglaFija` y el juguete siguen
+  con argmax.
+- Con ECD-UY la validación usa el mismo grupo de hogares que el ajuste y el test usa hogares distintos: en
+  E7 la validación puede salir optimista frente al test.
+- Los números anteriores (40 contra 50 pueblos, validación, desempates) no son comparables con los nuevos.

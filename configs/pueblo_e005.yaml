@@ -1,6 +1,8 @@
 # Entrenamiento y evaluación en el pueblo grande (#15). E1–E4 copian este archivo y cambian
 # historial (variante), métodos (τ) o semillas. Los hiperparámetros no dependen de la máquina.
 historial: data/processed/historial/e005   # carpeta de la variante (manifiesto.yaml, entrenamiento/, test/)
+congelada: false      # true solo en la config elegida en validación, commiteada; habilita `--split test`
+pueblos_validacion: 10  # últimos pueblos del split de entrenamiento, separados del ajuste
 recompensa: simple
 semillas: [0, 1, 2]
 dispositivo: auto      # auto = cuda si hay, si no cpu; mps solo explícito (--dispositivo mps)

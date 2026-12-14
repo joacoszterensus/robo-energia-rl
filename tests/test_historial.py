@@ -8,7 +8,7 @@ import torch
 
 from conftest import CRITERIO_CHICO, PARAMETROS_CHICO
 from robo_energia.historial import (
-    calcular_escala_balance, calibrar, cargar_pueblo, config_criterio_de, crear_manifiesto,
+    calcular_escala_balance, calibrar, carpeta_de_split, splits_efectivos, cargar_pueblo, config_criterio_de, crear_manifiesto,
     crear_pueblo, elegir_combinacion, generar_pueblo, guardar_manifiesto, guardar_pueblo,
     parametros_pueblo, resumir_calibracion, semillas_split, CLAVES_PUEBLO, ConfigCriterio,
     ConfigRegla, CriterioActual, DatasetHistorial, ReglaPuntaje,
@@ -225,6 +225,39 @@ def test_semillas_split_sin_solape_y_con_error_si_solapan():
     config["semillas"]["test"]["inicio"] = 1049
     with pytest.raises(ValueError):
         semillas_split(config)
+
+
+def test_splits_efectivos_separa_la_validacion_del_final_del_entrenamiento():
+    manifiesto = {"splits": {"entrenamiento": list(range(1000, 1050)), "test": list(range(900000, 900010))}}
+    splits = splits_efectivos(manifiesto)
+    assert splits["entrenamiento"] == list(range(1000, 1040))
+    assert splits["validacion"] == list(range(1040, 1050))
+    assert splits["test"] == list(range(900000, 900010))
+    chico = splits_efectivos({"splits": {"entrenamiento": [5, 6], "test": [99]}})
+    assert chico == {"entrenamiento": [5], "validacion": [6], "test": [99]}
+
+
+def test_splits_efectivos_exige_pueblos_para_los_tres_grupos():
+    with pytest.raises(ValueError, match="separados"):
+        splits_efectivos({"splits": {"entrenamiento": [5], "test": [99]}})
+    with pytest.raises(ValueError, match="separados"):
+        splits_efectivos({"splits": {"entrenamiento": [5, 6], "test": []}})
+
+
+def test_carpeta_de_split():
+    assert carpeta_de_split("validacion") == "entrenamiento"
+    assert carpeta_de_split("entrenamiento") == "entrenamiento"
+    assert carpeta_de_split("test") == "test"
+    with pytest.raises(ValueError):
+        carpeta_de_split("otro")
+
+
+def test_el_test_nuevo_de_historial_yaml_no_se_solapa_con_el_viejo_ni_con_entrenamiento():
+    config = cargar_config(Path(__file__).resolve().parent.parent / "configs" / "historial.yaml")
+    split = semillas_split(config)  # lanza ValueError si entrenamiento y test se solapan
+    viejo = set(range(900000, 900010))
+    assert not set(split["test"]) & viejo
+    assert len(split["test"]) == 10 and min(split["test"]) == 910000
 
 
 def test_crear_pueblo_valida_fuente_y_grupo():

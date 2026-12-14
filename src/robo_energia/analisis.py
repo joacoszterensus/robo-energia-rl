@@ -12,7 +12,8 @@ import yaml
 from .evaluacion import diferencia_pareada, media_por_pueblo
 from .registro import cargar_config
 
-REFERENCIAS = ("azar", "criterio", "oraculo")
+REFERENCIAS = ("azar", "criterio", "criterio_e0", "oraculo")
+COMPARADOR_PRINCIPAL = "criterio_e0"  # el criterio sin azar (ε = 0): lo que haría una cooperativa
 MODOS = ("greedy", "muestreada", "argmax_q")
 TAU_POR_DEFECTO = 0.7
 INDICADORES_COMPORTAMIENTO = ("denuncia", "antecedente", "memoria_sin_antecedente")
@@ -194,7 +195,7 @@ def _con_datos(metricas: pd.DataFrame, politica: str, metrica: str) -> bool:
     return metrica in metricas and bool(media_por_pueblo(metricas, politica, metrica))
 
 
-def tabla_pareada(metricas: pd.DataFrame, contra: str = "criterio") -> pd.DataFrame:
+def tabla_pareada(metricas: pd.DataFrame, contra: str = COMPARADOR_PRINCIPAL) -> pd.DataFrame:
     """Una fila por política: media absoluta y diferencia contra `contra` ± IC95 por métrica."""
     if contra not in set(metricas["politica"]):
         raise ValueError(f"La política de referencia '{contra}' no está en las métricas.")
@@ -256,7 +257,7 @@ def pareada_a_markdown(tabla: pd.DataFrame, contra: str, iql: pd.DataFrame | Non
     n = int(tabla["n_pueblos"].dropna().iloc[0]) if tabla["n_pueblos"].notna().any() else 0
     lineas = [
         f"Media absoluta y, entre paréntesis, diferencia contra `{contra}` ± IC95 pareado por pueblo "
-        f"(t de {n - 1} gl sobre {n} pueblos de test; semillas promediadas dentro de cada pueblo).",
+        f"(t de {n - 1} gl sobre {n} pueblos evaluados; semillas promediadas dentro de cada pueblo).",
         "",
         "| Política | " + " | ".join(titulos) + " |",
         "|---|" + "---:|" * len(metricas),

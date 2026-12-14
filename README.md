@@ -20,7 +20,7 @@ contra otras políticas en un simulador propio.
 | Robos con medidor | Por defecto, fracción fija de 0,65 del consumo base (si se activa el balance, solo la parte adulterada del robo reduce la factura). Con `recetas_robo: tdd2022`, cada tramo sortea una de las cuatro recetas de [TDD2022](https://data.mendeley.com/datasets/c3c7329tjj/3) que pueden reducir el total mensual. |
 | Robos sin medidor | Con `usar_balance`, el 30 % de los kWh robados por cada infractor se consume fuera del medidor. El transformador mide el balance al cierre de cada mes, con 7 % de pérdidas técnicas sobre la entrada y ruido configurable. |
 | Dinámica | 5 % roba al inicio. Al encontrado lo frenamos 26 semanas y vuelve con prob. 0,5. Por cada 3 robos encontrados, 1 vecino del transformador deja de robar 8 semanas (Rincke y Traxler, 2011). Se reponen ladrones para que la cantidad quede estable. Cobro hacia atrás: hasta 12 meses, se cobra la mitad |
-| Historial | 2 años de visitas con el criterio actual (zona + reincidencia + denuncias con ruido) + fracción ε al azar. 50 pueblos de entrenamiento, 10 de test (hogares distintos) |
+| Historial | 2 años de visitas con el criterio actual (zona + reincidencia + denuncias con ruido) + fracción ε al azar. 50 pueblos de entrenamiento (40 de ajuste y 10 de validación) y 10 de test (hogares distintos) |
 | Calibración | El criterio actual acierta entre 13 y 25 de cada 100 visitas |
 | Estado (POMDP) | Por casa (9 features): factura del último mes cerrado, promedio de su transformador, denuncia de la semana, antecedente positivo, tasa de hallazgos de la zona, balance del transformador y si ya está disponible, si ya fue elegida esta semana y memoria de inspección sin hallazgo (se apaga en 26 semanas). Con `usar_cambio_consumo`, además el cambio de consumo propio (E5, E7) |
 | Acción | Elegir las 3 casas de la semana de a una, sin repetir |
@@ -86,7 +86,7 @@ y evalúa va en `src/robo_energia/`. [Plantilla de organización de TP2](docs/fo
 | [`metodos/clasificador.py`](src/robo_energia/metodos/clasificador.py) | Clasificador supervisado (logística y gradient boosting) con política top-k |
 | [`metodos/comun.py`](src/robo_energia/metodos/comun.py) | Loop de entrenamiento y evaluación por episodios compartidos por los métodos |
 | [`metodos/__init__.py`](src/robo_energia/metodos/__init__.py) | Creación de los métodos y sus checkpoints |
-| [`evaluacion.py`](src/robo_energia/evaluacion.py) | Evaluación en vivo en los pueblos de test: referencias, episodios, resúmenes y registro de las casas elegidas |
+| [`evaluacion.py`](src/robo_energia/evaluacion.py) | Evaluación en vivo en los pueblos de validación o de test: referencias, episodios, resúmenes y registro de las casas elegidas |
 | [`analisis.py`](src/robo_energia/analisis.py) | Lectura de corridas: tablas de resultados, diferencias pareadas, sobreestimación de Q (E2), recompensas y neto semanal |
 | [`registro.py`](src/robo_energia/registro.py) | Configuración, semillas y registro de cada corrida en `runs/` |
 | [`juguete.py`](src/robo_energia/juguete.py) | Pueblo de juguete de 50 casas para validar los métodos |
@@ -239,13 +239,27 @@ python scripts/entrenar_pueblo.py --config configs/pueblo_e005.yaml
 python scripts/entrenar_pueblo.py --pasos 1000 --semillas 0 --sin-copia   # prueba corta
 ```
 
+Protocolo (#62): ajusta con 40 pueblos y evalúa en los 10 de validación por defecto. Se elige mirando la
+validación y recién entonces se congela la config (`congelada: true`, commiteada y sin cambios). El test se
+mira una sola vez, con esa config:
+
+```bash
+python scripts/entrenar_pueblo.py --config configs/<congelada>.yaml --split test
+python scripts/entrenar_pueblo.py --reevaluar runs/<corrida> --split test   # solo corridas entrenadas con --split test
+python scripts/analizar_resultados.py pareada runs/<corrida>               # contra criterio_e0 (criterio sin azar)
+```
+
+Una config congelada no se pisa desde la línea de comandos. Cada corrida registra el `entorno`
+(versiones y dispositivo) y entrena en modo determinista de torch: el mismo resultado vale en la misma
+máquina y con las mismas versiones, no entre hardware distinto.
+
 ### Qué casas elige cada política
 
 ```bash
 python scripts/analizar_comportamiento.py --corrida runs/<corrida_torch> --clasificador runs/<corrida_clf>
 ```
 
-Vuelve a evaluar en vivo los checkpoints de la corrida, en los mismos pueblos de test y con las mismas
+Vuelve a evaluar en vivo los checkpoints de la corrida, en los mismos pueblos del split de la corrida (validación por defecto) y con las mismas
 semillas, y registra las features de cada casa elegida junto con la media de las casas disponibles en ese
 paso, junto con la plata de esa visita. `--clasificador` agrega las dos variantes de probabilidad del GBM y
 la logística por valor sin revisita; `--pueblos-test 2` sirve de prueba corta. Deja el detalle en la
@@ -256,16 +270,19 @@ corrida de Torch, una tabla y una figura con su nombre en `outputs/results/` y `
 
 ```bash
 python scripts/generar_historial.py --config configs/historial.yaml
-python scripts/entrenar_clasificador.py --config configs/clasificador_e005.yaml
+python scripts/entrenar_clasificador.py --config configs/clasificador_e005.yaml              # validación
+python scripts/entrenar_clasificador.py --config configs/<congelada>.yaml --split test        # test, una vez
 ```
 
 Si ya tenés un historial sin `cobro_kwh`, regeneralo con `--sobrescribir`. La
 logística y el gradient boosting aprenden de las visitas registradas. Cada uno
 ordena las casas por probabilidad de hallazgo (`prob`) o por kWh esperados de
-cobro (`valor`). El resumen de los pueblos de test queda en
-[`outputs/results/clasificador_e005.csv`](outputs/results/clasificador_e005.csv).
+cobro (`valor`). El resumen de validación (el split por defecto) queda en
+`outputs/results/clasificador_e005_validacion.csv`; `clasificador_e005.csv` es el de test (hoy, el
+resultado viejo sobre el test gastado).
 La corrida guarda también `clasificacion.csv` con AUC y log-loss sobre las visitas
-del historial y la precisión semanal top-3 en el simulador, para validación y test.
+del historial y la precisión semanal top-3 en el simulador, en el split evaluado, y `empates.csv` con
+qué tan seguido empatan los puntajes (los empates se sortean con semilla).
 Usá `--historial data/processed/historial/e020` para cambiar de variante, o
 `--semillas 0 --pueblos-test 1 --sin-copia` para una prueba corta. Cada modelo
 se evalúa también `_sin_revisita`, que no vuelve a casas inspeccionadas sin
@@ -284,7 +301,7 @@ PYTHONPATH=src python scripts/generar_historial.py --config configs/historial.ya
 PYTHONPATH=src python scripts/evaluar_reglas.py --historial data/processed/historial/e005
 ```
 
-Copia el resumen a `outputs/results/reglas_<variante>.csv`. Con `--solo-referencias` evalúa solo azar,
+Copia el resumen a `outputs/results/reglas_<variante>_validacion.csv` (con `--split test`, sin sufijo). Con `--solo-referencias` evalúa solo azar,
 criterio y oráculo y deja `outputs/results/referencias_<variante>.csv`. Ninguna regla supera al criterio sin
 exploración (20,2 %); IQL muestreada acierta 30,1 %.
 

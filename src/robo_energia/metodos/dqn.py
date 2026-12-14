@@ -7,6 +7,7 @@ sobreestime el valor: es lo que mide E2 contra IQL.
 
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 from torch import Tensor, nn
 
@@ -60,9 +61,9 @@ class DQNOffline:
         actualizar_suave(self.q_obj, self.q, self.config.tasa_objetivo)
         return {"perdida_q": perdida.item(), "q_medio": q.mean().item()}
 
-    def politica(self) -> PoliticaGreedy:
+    def politica(self, rng: np.random.Generator | None = None) -> PoliticaGreedy:
         """Política determinista: argmax de Q sobre las casas disponibles."""
-        return PoliticaGreedy(self.q, self.dispositivo)
+        return PoliticaGreedy(self.q, self.dispositivo, rng)
 
     @torch.no_grad()
     def estimar_valor(self, casas: Tensor, visitas: Tensor, accion: Tensor) -> dict[str, Tensor]:

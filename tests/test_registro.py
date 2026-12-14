@@ -53,7 +53,11 @@ def test_crear_corrida_registra_config_semilla_y_commit(repo, monkeypatch):
     assert primera.parent == segunda.parent == Path("runs")
     assert primera.name == "20261119T123000Z_prueba"
     assert segunda.name == "20261119T123000Z_prueba_2"
-    assert registro.cargar_config(primera / "config.yaml") == {
+    registrada = registro.cargar_config(primera / "config.yaml")
+    entorno = registrada.pop("entorno")
+    assert {"python", "numpy", "torch", "scikit_learn", "plataforma", "procesador", "dispositivo"} <= set(entorno)
+    assert entorno["torch"] == torch.__version__ and entorno["dispositivo"] == "cpu"
+    assert registrada == {
         "metodo": {"nombre": "imitación"},
         "semilla": 42,
         "commit": commit,
@@ -61,6 +65,13 @@ def test_crear_corrida_registra_config_semilla_y_commit(repo, monkeypatch):
     }
     assert registro.cargar_config(segunda / "config.yaml")["semilla"] == 84
     assert config["semilla"] == 0
+
+
+def test_entorno_registra_gpu_solo_con_cuda(monkeypatch):
+    assert "gpu" not in registro.entorno("cpu")
+    monkeypatch.setattr(registro.torch.cuda, "get_device_name", lambda: "GPU de prueba")
+    datos = registro.entorno("cuda")
+    assert datos["gpu"] == "GPU de prueba" and datos["dispositivo"] == "cuda" and "cuda" in datos
 
 
 @pytest.mark.parametrize(
@@ -104,6 +115,14 @@ def test_cargar_config_requiere_un_mapa(tmp_path):
         registro.cargar_config(ruta)
 
 
+def test_fijar_determinismo_prende_el_modo_determinista_y_la_variable_de_cublas(monkeypatch):
+    monkeypatch.delenv("CUBLAS_WORKSPACE_CONFIG", raising=False)
+    registro.fijar_determinismo(3)
+    assert torch.are_deterministic_algorithms_enabled()
+    assert registro.os.environ["CUBLAS_WORKSPACE_CONFIG"] == ":4096:8"
+    registro.os.environ.pop("CUBLAS_WORKSPACE_CONFIG", None)
+
+
 def test_fijar_semilla_repite_numpy_python_y_torch():
     registro.fijar_semilla(42)
     esperados = (np.random.rand(), random.random(), torch.rand(3).tolist())
@@ -138,3 +157,80 @@ def test_guardar_csv_une_las_columnas_en_orden_de_aparicion(tmp_path):
     registro.guardar_csv(ruta, [{"a": 1, "b": "x"}, {"a": 2, "c": 3.5}])
 
     assert ruta.read_text(encoding="utf-8").splitlines() == ["a,b,c", "1,x,", "2,,3.5"]
+
+
+def _commitear(*archivos):
+    subprocess.run(["git", "add", *archivos], check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Pruebas", "-c", "user.email=pruebas@example.com",
+         "-c", "commit.gpgsign=false", "commit", "-qm", "Config"],
+        check=True,
+    )
+
+
+def test_config_congelada_exige_la_marca(repo):
+    ruta = repo / "config.yaml"
+    ruta.write_text("congelada: false\n", encoding="utf-8")
+    _commitear("config.yaml")
+    with pytest.raises(ValueError, match="congelada: true"):
+        registro.verificar_config_congelada(ruta, {"congelada": False})
+    with pytest.raises(ValueError, match="congelada: true"):
+        registro.verificar_config_congelada(ruta, {})
+
+
+@pytest.mark.parametrize("agregada_al_indice", [False, True])
+def test_config_congelada_exige_archivo_commiteado(repo, agregada_al_indice):
+    ruta = repo / "config.yaml"
+    ruta.write_text("congelada: true\n", encoding="utf-8")
+    if agregada_al_indice:
+        subprocess.run(["git", "add", "config.yaml"], check=True)  # en el índice, nunca commiteada
+    with pytest.raises(ValueError, match="no está commiteada|cambios sin commitear"):
+        registro.verificar_config_congelada(ruta, {"congelada": True})
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_config_congelada_rechaza_cambios_sin_commitear(repo, staged):
+    ruta = repo / "config.yaml"
+    ruta.write_text("congelada: true\n", encoding="utf-8")
+    _commitear("config.yaml")
+    ruta.write_text("congelada: true\nhilos: 2\n", encoding="utf-8")
+    if staged:
+        subprocess.run(["git", "add", "config.yaml"], check=True)
+    with pytest.raises(ValueError, match="cambios sin commitear"):
+        registro.verificar_config_congelada(ruta, {"congelada": True})
+
+
+def test_config_congelada_commiteada_y_limpia_devuelve_el_hash(repo):
+    ruta = repo / "config.yaml"
+    ruta.write_text("congelada: true\n", encoding="utf-8")
+    _commitear("config.yaml")
+    hash_config = registro.verificar_config_congelada(ruta, {"congelada": True})
+    esperado = subprocess.check_output(["git", "hash-object", "config.yaml"], text=True).strip()
+    assert hash_config == esperado and len(hash_config) == 40
+
+
+def test_revisar_protocolo_en_validacion_solo_rechaza_pisar_una_config_congelada():
+    registro.revisar_protocolo({"congelada": False}, "c.yaml", "validacion", ["pasos"])
+    registro.revisar_protocolo({"congelada": True}, "c.yaml", "validacion", [])
+    with pytest.raises(ValueError, match="no se pisa"):
+        registro.revisar_protocolo({"congelada": True}, "c.yaml", "validacion", ["pasos"])
+
+
+def test_revisar_protocolo_en_test_verifica_la_config_y_deja_el_hash(monkeypatch):
+    monkeypatch.setattr(registro, "verificar_config_congelada", lambda ruta, config: "abc")
+    config = {"congelada": True, "evaluacion": {"pueblos_test": None}}
+    registro.revisar_protocolo(config, "c.yaml", "test", [])
+    assert config["hash_config"] == "abc" and config["ruta_config"] == "c.yaml"
+    with pytest.raises(ValueError, match="pueblos_test"):
+        registro.revisar_protocolo({"congelada": True, "evaluacion": {"pueblos_test": 2}}, "c.yaml", "test", [])
+
+
+def test_revisar_protocolo_propaga_el_error_de_la_config_no_congelada():
+    with pytest.raises(ValueError, match="congelada: true"):
+        registro.revisar_protocolo({"congelada": False}, "c.yaml", "test", [])
+
+
+def test_revisar_protocolo_al_reevaluar_pide_corrida_congelada_con_hash():
+    registro.revisar_protocolo({"congelada": True, "hash_config": "abc"}, None, "test", [])
+    with pytest.raises(ValueError, match="no es de una config congelada"):
+        registro.revisar_protocolo({"congelada": True}, None, "test", [])

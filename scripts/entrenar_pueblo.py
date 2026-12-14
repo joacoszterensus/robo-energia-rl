@@ -6,16 +6,24 @@ Uso:
     python scripts/entrenar_pueblo.py --dispositivo cuda --trabajos 3 --hilos 2  # GCP, una semilla por proceso
     python scripts/entrenar_pueblo.py --reevaluar runs/<corrida> --sin-copia     # evalúa sin entrenar
     python scripts/entrenar_pueblo.py --reevaluar runs/<corrida> --sin-revisita  # suma las variantes *_sin_revisita
+    python scripts/entrenar_pueblo.py --config configs/<congelada>.yaml --split test   # test, una sola vez
+    python scripts/entrenar_pueblo.py --reevaluar runs/<corrida> --split test    # solo corridas entrenadas con --split test
 
-Por cada (método, semilla) entrena sobre el historial de entrenamiento con las features normalizadas
-(estadísticas solo de ese split), guarda el checkpoint en `modelos/` y después evalúa SIEMPRE desde el
-checkpoint, en vivo, en los pueblos de test del manifiesto: las referencias (azar, criterio, oráculo) y
-las políticas aprendidas (greedy y muestreada de π; DQN solo greedy).
+Por cada (método, semilla) entrena sobre los pueblos de ajuste (los primeros 40 del split `entrenamiento`
+del manifiesto; los últimos 10 son la validación) con las features normalizadas (estadísticas solo de
+esos pueblos), guarda el checkpoint en `modelos/` y después evalúa SIEMPRE desde el checkpoint, en vivo:
+las referencias (azar, criterio, criterio sin azar, oráculo) y las políticas aprendidas (greedy y
+muestreada de π; DQN solo greedy). Por defecto evalúa en los pueblos de validación (`--split validacion`).
+
+El test se mira una sola vez: `--split test` exige una config con `congelada: true`, commiteada y sin
+cambios (su hash queda en `hash_config`), y una config congelada no se pisa desde la línea de comandos
+(`--historial`, `--pasos`, `--semillas`, `--pueblos-test`, `--sin-revisita`).
 
 Deja `runs/<fecha>_pueblo_<variante>/` con config, normalizador.json, modelos/*.pt, entrenamiento.csv
 (curvas y seg_por_paso), metricas.csv, valores.csv (E2: V y Q por paso contra el retorno real) y
-resumen.csv, y copia el resumen a `outputs/results/pueblo_<variante>.csv`. La config puede indicar
-un `nombre` para ambos destinos y usar `escala_recompensa: null` para calcular la escala al entrenar.
+resumen.csv, y copia el resumen a `outputs/results/pueblo_<variante>.csv` (con `_validacion` si el split
+es validación). La config puede indicar un `nombre` para ambos destinos y usar `escala_recompensa: null`
+para calcular la escala al entrenar (con los pueblos de ajuste).
 """
 
 import argparse
@@ -34,15 +42,15 @@ sys.path.insert(0, str(RAIZ / "src"))
 
 from robo_energia.datos import DatasetNormalizado, Normalizador  # noqa: E402
 from robo_energia.evaluacion import (  # noqa: E402
-    evaluar_politicas, politicas_de_modelo, pueblos_de_test, referencias, resumir, sin_estimador,
+    evaluar_politicas, fabrica_de_pueblos, politicas_de_modelo, referencias, resumir, sin_estimador,
 )
-from robo_energia.historial import DatasetHistorial  # noqa: E402
+from robo_energia.historial import PUEBLOS_VALIDACION, DatasetHistorial, splits_efectivos  # noqa: E402
 from robo_energia.metodos import (  # noqa: E402
     cargar_modelo, crear_metodo, guardar_modelo, resolver_dispositivo,
 )
 from robo_energia.metodos.comun import entrenar  # noqa: E402
 from robo_energia.registro import (  # noqa: E402
-    cargar_config, crear_corrida, fijar_semilla, guardar_csv, guardar_metricas,
+    cargar_config, crear_corrida, fijar_determinismo, guardar_csv, guardar_metricas, revisar_protocolo,
 )
 
 
@@ -55,7 +63,13 @@ def construir_parser() -> argparse.ArgumentParser:
     parser.add_argument("--hilos", type=int, help="hilos de torch por proceso")
     parser.add_argument("--trabajos", type=int, help="procesos en paralelo (método × semilla)")
     parser.add_argument("--semillas", type=int, nargs="+", help="pisa semillas")
-    parser.add_argument("--pueblos-test", type=int, help="solo los primeros K pueblos de test (pruebas)")
+    parser.add_argument(
+        "--split", choices=["validacion", "test"], default="validacion",
+        help="pueblos donde se evalúa; test solo con una config congelada y commiteada",
+    )
+    parser.add_argument(
+        "--pueblos-test", type=int, help="solo los primeros K pueblos del split evaluado (pruebas; no vale con test)",
+    )
     parser.add_argument(
         "--sin-revisita", action="store_true",
         help="además evalúa cada política con la regla de no revisitar (pisa evaluacion.sin_revisita)",
@@ -72,11 +86,11 @@ def entrenar_uno(tarea: dict) -> dict:
     nombre, semilla, dispositivo = tarea["nombre"], tarea["semilla"], tarea["dispositivo"]
     corrida = Path(tarea["corrida"])
     dataset = DatasetHistorial(
-        tarea["historial"], "entrenamiento", tarea["recompensa"],
+        tarea["historial"], "entrenamiento", tarea["recompensa"], semillas=tarea["semillas_ajuste"],
         escala_recompensa=tarea["escala_recompensa"],
     )
     normalizador = Normalizador.cargar(corrida / "normalizador.json")
-    fijar_semilla(semilla)
+    fijar_determinismo(semilla)
     metodo = crear_metodo(tarea["tipo"], tarea["params"], dataset.n_features, dispositivo)
     pasos = tarea["pasos"]
 
@@ -113,8 +127,8 @@ def indice_de_memoria(nombres_features: list[str]) -> int:
     return list(nombres_features).index("inspeccion_sin_hallazgo_reciente")
 
 
-def mostrar_resumen(resumen: list[dict], n_pueblos: int) -> None:
-    print(f"\nEvaluación en {n_pueblos} pueblos de test (media ± desvío entre semillas):")
+def mostrar_resumen(resumen: list[dict], n_pueblos: int, split: str) -> None:
+    print(f"\nEvaluación en {n_pueblos} pueblos de {split} (media ± desvío entre semillas):")
     for fila in resumen:
         print(
             f"  {fila['politica']:<18} aciertos {fila['aciertos_pct_media']:5.1f} ± {fila['aciertos_pct_desvio_semillas']:4.1f} %"
@@ -124,13 +138,15 @@ def mostrar_resumen(resumen: list[dict], n_pueblos: int) -> None:
 
 
 def evaluar_corrida(
-    corrida: Path, config: dict, manifiesto: dict, pueblos_test: int | None, sin_revisita: bool = False,
+    corrida: Path, config: dict, manifiesto: dict, split: str, pueblos_limite: int | None,
+    sin_revisita: bool = False,
 ) -> list[dict]:
-    """Evalúa las referencias (una vez) y cada `modelos/*.pt` en los pueblos de test del manifiesto."""
-    crear, semillas = pueblos_de_test(manifiesto)
-    pueblos_test = pueblos_test or config.get("evaluacion", {}).get("pueblos_test")
-    if pueblos_test:
-        semillas = semillas[:pueblos_test]
+    """Evalúa las referencias (una vez) y cada `modelos/*.pt` en los pueblos del `split`."""
+    crear = fabrica_de_pueblos(manifiesto, split)
+    semillas = config["splits_efectivos"][split]
+    pueblos_limite = pueblos_limite or config.get("evaluacion", {}).get("pueblos_test")
+    if pueblos_limite:
+        semillas = semillas[:pueblos_limite]
     modos = config.get("evaluacion", {}).get("modos", ["greedy", "muestreada"])
     sin_revisita = sin_revisita or config.get("evaluacion", {}).get("sin_revisita", False)
 
@@ -155,7 +171,7 @@ def evaluar_corrida(
     guardar_csv(corrida / "valores.csv", valores)
     resumen = resumir(metricas)
     guardar_csv(corrida / "resumen.csv", resumen)
-    mostrar_resumen(resumen, len(semillas))
+    mostrar_resumen(resumen, len(semillas), split)
     return resumen
 
 
@@ -171,7 +187,7 @@ def aplicar_opciones(config: dict, args: argparse.Namespace) -> None:
 
 
 def armar_tareas(config: dict, historial: Path, corrida: Path, dispositivo: str) -> list[dict]:
-    """Una tarea de entrenamiento por (semilla, método)."""
+    """Una tarea de entrenamiento por (semilla, método), sobre los pueblos de ajuste."""
     ent = config["entrenamiento"]
     tareas = []
     for semilla in config["semillas"]:
@@ -180,6 +196,7 @@ def armar_tareas(config: dict, historial: Path, corrida: Path, dispositivo: str)
                 "nombre": nombre, "tipo": params["tipo"], "params": params, "semilla": int(semilla),
                 "historial": str(historial), "recompensa": config["recompensa"], "corrida": str(corrida),
                 "escala_recompensa": config["escala_recompensa"],
+                "semillas_ajuste": config["splits_efectivos"]["entrenamiento"],
                 "pasos": ent["pasos"], "tam_lote": ent["tam_lote"], "cada": ent["cada"],
                 "dispositivo": dispositivo, "hilos": config["hilos"],
             })
@@ -198,30 +215,62 @@ def correr_tareas(tareas: list[dict], trabajos: int) -> list[dict]:
         return list(pool.map(entrenar_uno, tareas))
 
 
+def opciones_que_pisan(args: argparse.Namespace) -> list[str]:
+    """Opciones de la línea de comandos que cambian lo que dice la config (dispositivo e hilos no)."""
+    pisadas = []
+    for nombre in ("historial", "pasos", "semillas", "pueblos_test", "sin_revisita"):
+        valor = getattr(args, nombre)
+        if valor is not None and valor is not False:
+            pisadas.append(nombre)
+    return pisadas
+
+
+def validar_protocolo(parser: argparse.ArgumentParser, args: argparse.Namespace, config: dict) -> None:
+    """Aplica `revisar_protocolo`; al reevaluar no se verifica el archivo de config sino la corrida."""
+    ruta_config = None if args.reevaluar else args.config
+    try:
+        revisar_protocolo(config, ruta_config, args.split, opciones_que_pisan(args))
+    except ValueError as error:
+        parser.error(str(error))
+
+
 def main(argv: list[str] | None = None) -> Path:
-    args = construir_parser().parse_args(argv)
+    parser = construir_parser()
+    args = parser.parse_args(argv)
     config = cargar_config(Path(args.reevaluar) / "config.yaml" if args.reevaluar else args.config)
+    validar_protocolo(parser, args, config)
     aplicar_opciones(config, args)
     historial = RAIZ / config["historial"]  # una ruta absoluta se respeta tal cual
+    manifiesto = yaml.safe_load((historial / "manifiesto.yaml").read_text(encoding="utf-8"))
+    registrado = config.get("evaluacion", {}).get("split")
+    if args.reevaluar and registrado is not None and registrado != args.split:
+        parser.error(f"La corrida se evaluó en {registrado}: reevaluala con --split {registrado}.")
+    config.setdefault("evaluacion", {})["split"] = args.split
 
     if args.reevaluar:
+        if "splits_efectivos" not in config:
+            parser.error("Corrida vieja: entrenó con los 50 pueblos, su validación no vale.")
         corrida = Path(args.reevaluar)
-        manifiesto = yaml.safe_load((historial / "manifiesto.yaml").read_text(encoding="utf-8"))
-        evaluar_corrida(corrida, config, manifiesto, args.pueblos_test, args.sin_revisita)
+        evaluar_corrida(corrida, config, manifiesto, args.split, args.pueblos_test, args.sin_revisita)
         return corrida
+
+    try:
+        splits = splits_efectivos(manifiesto, config.get("pueblos_validacion", PUEBLOS_VALIDACION))
+    except ValueError as error:
+        parser.error(str(error))
+    config["splits_efectivos"] = splits
 
     dispositivo = resolver_dispositivo(config.get("dispositivo", "auto"))
     dataset = DatasetHistorial(
-        historial, "entrenamiento", config["recompensa"],
+        historial, "entrenamiento", config["recompensa"], semillas=splits["entrenamiento"],
         escala_recompensa=config.get("escala_recompensa", 1.0),
     )
-    manifiesto = dataset.manifiesto
     config["escala_recompensa"] = dataset.escala_recompensa
     nombre_corrida = config.get("nombre", f"pueblo_{historial.name}")
 
     corrida = crear_corrida(
-        nombre_corrida, {**config, "dispositivo_efectivo": dispositivo, "torch": str(torch.__version__)},
-        semilla=config["semillas"][0], raiz=args.raiz_runs,
+        nombre_corrida, {**config, "dispositivo_efectivo": dispositivo},
+        semilla=config["semillas"][0], raiz=args.raiz_runs, dispositivo=dispositivo,
     )
     print(f"Corrida: {corrida}  dispositivo: {dispositivo}", flush=True)
     print(f"Recompensa: {config['recompensa']}  escala: {dataset.escala_recompensa:.10g}", flush=True)
@@ -237,9 +286,10 @@ def main(argv: list[str] | None = None) -> Path:
         curvas.extend(resultado["curvas"])
     guardar_csv(corrida / "entrenamiento.csv", curvas)
 
-    evaluar_corrida(corrida, config, manifiesto, args.pueblos_test, args.sin_revisita)
+    evaluar_corrida(corrida, config, manifiesto, args.split, args.pueblos_test, args.sin_revisita)
     if not args.sin_copia:
-        destino = RAIZ / "outputs" / "results" / f"{nombre_corrida}.csv"
+        sufijo = "_validacion" if args.split == "validacion" else ""
+        destino = RAIZ / "outputs" / "results" / f"{nombre_corrida}{sufijo}.csv"
         destino.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(corrida / "resumen.csv", destino)
         print(f"Resumen copiado a {destino.relative_to(RAIZ)}")

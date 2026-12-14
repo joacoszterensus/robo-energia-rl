@@ -1,6 +1,6 @@
-"""Evaluación en vivo en los pueblos de test del historial.
+"""Evaluación en vivo en los pueblos de validación o de test del historial.
 
-Los pueblos de test se recrean con los parámetros del manifiesto y se corre cada
+Los pueblos se recrean con los parámetros del manifiesto y se corre cada
 política un episodio completo. Ojo: con la recompensa económica configurada, el
 `r` que devuelve `step` es el económico; las métricas de recompensa simple salen
 de `info["r_simple"]`. En el juguete `step` devuelve la simple directamente.
@@ -11,6 +11,7 @@ políticas pueblo a pueblo (diferencia pareada).
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -19,8 +20,10 @@ import torch
 from scipy.stats import t
 
 from .datos import Normalizador, PoliticaNormalizada
-from .historial import ConfigCriterio, CriterioActual, crear_pueblo, grupo_hogares_de_split
-from .metodos.comun import PoliticaSinRevisita
+from .historial import (
+    ConfigCriterio, CriterioActual, carpeta_de_split, crear_pueblo, grupo_hogares_de_split,
+)
+from .metodos.comun import PoliticaSinRevisita, rng_desempate
 from .pueblo import NOMBRE_FEATURE_MEMORIA, Observacion, Politica, PoliticaAzar, PoliticaOraculo, Pueblo
 
 SEMILLA_AZAR = 20261124  # independiente de las semillas de entrenamiento ⇒ mismo azar en todos los barridos
@@ -58,31 +61,42 @@ def es_visita_de_memoria_sin_antecedente(
     return bool(memoria > 0.5 and antecedente == 0)
 
 
-def pueblos_de_test(manifiesto: Mapping[str, Any]) -> tuple[Callable[[], Pueblo], list[int]]:
-    """Fábrica del pueblo (parámetros, grupo y fuente del manifiesto) y semillas de test."""
-    grupo = grupo_hogares_de_split(manifiesto.get("grupo_hogares"), "test")
+def fabrica_de_pueblos(manifiesto: Mapping[str, Any], split: str) -> Callable[[], Pueblo]:
+    """Fábrica del pueblo (parámetros y fuente del manifiesto, grupo de hogares del `split`)."""
+    grupo = grupo_hogares_de_split(manifiesto.get("grupo_hogares"), carpeta_de_split(split))
 
     def crear() -> Pueblo:
         return crear_pueblo(manifiesto["parametros"], grupo, manifiesto["fuente_consumos"])
 
+    return crear
+
+
+def pueblos_de_test(manifiesto: Mapping[str, Any]) -> tuple[Callable[[], Pueblo], list[int]]:
+    """Fábrica del pueblo (parámetros, grupo y fuente del manifiesto) y semillas de test."""
     semillas = []
     for semilla in manifiesto["splits"]["test"]:
         semillas.append(int(semilla))
-    return crear, semillas
+    return fabrica_de_pueblos(manifiesto, "test"), semillas
 
 
 def referencias(manifiesto: Mapping[str, Any]) -> dict[str, FabricaPolitica]:
-    """Azar, criterio actual y oráculo, con las semillas de la evaluación.
+    """Azar, criterio actual, criterio sin azar y oráculo, con las semillas de la evaluación.
 
-    El criterio sortea con `default_rng([semilla_criterio, semilla_pueblo])` como al generar
-    el historial, así que reproduce exactamente las acciones guardadas del test.
+    `criterio` (ε del manifiesto) sortea con `default_rng([semilla_criterio, semilla_pueblo])` como
+    al generar el historial, así que reproduce exactamente las acciones guardadas.
+    `criterio_e0` es el mismo criterio con ε = 0 (y la misma semilla): es lo que haría una
+    cooperativa y es el comparador principal de los resultados.
     """
     config_criterio = ConfigCriterio(**manifiesto["criterio"])
+    config_sin_azar = replace(config_criterio, epsilon=0.0)
     semilla_criterio = int(manifiesto["semilla_criterio"])
     return {
         "azar": lambda pueblo, semilla: PoliticaAzar(np.random.default_rng([SEMILLA_AZAR, semilla])),
         "criterio": lambda pueblo, semilla: CriterioActual(
             pueblo.nombres_features, config_criterio, np.random.default_rng([semilla_criterio, semilla])
+        ),
+        "criterio_e0": lambda pueblo, semilla: CriterioActual(
+            pueblo.nombres_features, config_sin_azar, np.random.default_rng([semilla_criterio, semilla])
         ),
         "oraculo": lambda pueblo, semilla: PoliticaOraculo(pueblo.verdad_oraculo),
     }
@@ -111,6 +125,7 @@ def politicas_de_modelo(
 ) -> dict[str, tuple[FabricaPolitica, Estimador | None]]:
     """Políticas a evaluar de un método entrenado, ya envueltas en PoliticaNormalizada.
 
+    Las greedy sortean los empates con `rng_desempate(semilla_modelo, semilla_pueblo)`.
     bc: `<nombre>_greedy`, `<nombre>_muestreada`; iql: además `<nombre>_argmax_q` (diagnóstico);
     dqn: `<nombre>_greedy`. Las de IQL y DQN llevan estimador de valor.
     Con `indice_memoria` (columna de la memoria de inspección), agrega de cada una la versión
@@ -127,7 +142,9 @@ def politicas_de_modelo(
 
     politicas: dict[str, tuple[FabricaPolitica, Estimador | None]] = {}
     if "greedy" in modos:
-        politicas[f"{nombre}_greedy"] = (lambda pueblo, semilla: envolver(metodo.politica()), estimador)
+        politicas[f"{nombre}_greedy"] = (
+            lambda pueblo, semilla: envolver(metodo.politica(rng_desempate(semilla_modelo, semilla))), estimador,
+        )
     if "muestreada" in modos and tipo in ("bc", "iql"):
         politicas[f"{nombre}_muestreada"] = (
             lambda pueblo, semilla: envolver(
@@ -136,7 +153,9 @@ def politicas_de_modelo(
             estimador,
         )
     if tipo == "iql":
-        politicas[f"{nombre}_argmax_q"] = (lambda pueblo, semilla: envolver(metodo.politica_q()), estimador)
+        politicas[f"{nombre}_argmax_q"] = (
+            lambda pueblo, semilla: envolver(metodo.politica_q(rng_desempate(semilla_modelo, semilla))), estimador,
+        )
     if indice_memoria is not None:
         # La regla mira la feature cruda: el envoltorio va por fuera de PoliticaNormalizada.
         for clave, (fabrica, est) in list(politicas.items()):

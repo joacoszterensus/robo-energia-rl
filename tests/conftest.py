@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+import torch
 
 from robo_energia.historial import (
     ConfigCriterio, crear_manifiesto, generar_pueblo, guardar_manifiesto, guardar_pueblo,
@@ -20,6 +21,14 @@ PARAMETROS_CHICO = dict(
 )
 CRITERIO_CHICO = ConfigCriterio(epsilon=0.1)
 SEMILLA_CRITERIO_CHICO = 7
+
+
+@pytest.fixture(autouse=True)
+def restaurar_modo_determinista():
+    """`fijar_determinismo` prende un modo global de torch: que no se filtre a otros tests."""
+    antes = torch.are_deterministic_algorithms_enabled()
+    yield
+    torch.use_deterministic_algorithms(antes)
 
 
 @pytest.fixture

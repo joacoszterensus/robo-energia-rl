@@ -1,4 +1,5 @@
 import math
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,10 +11,11 @@ from scipy.stats import t
 from robo_energia.datos import DatasetNormalizado, Normalizador, TIPOS_PUEBLO
 from robo_energia.evaluacion import (
     correr_episodio, diferencia_pareada, es_visita_de_memoria_sin_antecedente,
-    evaluar_comportamiento, evaluar_politicas, media_por_pueblo, politicas_de_modelo,
+    evaluar_comportamiento, evaluar_politicas, fabrica_de_pueblos, media_por_pueblo, politicas_de_modelo,
     pueblos_de_test, referencias, resumir, sin_estimador, PoliticaConRegistro, SEMILLA_AZAR,
 )
-from robo_energia.historial import cargar_pueblo, DatasetHistorial
+from robo_energia import evaluacion
+from robo_energia.historial import cargar_pueblo, splits_efectivos, DatasetHistorial
 from robo_energia.juguete import PuebloJuguete
 from robo_energia.metodos import crear_metodo
 from robo_energia.metodos.comun import entrenar
@@ -83,6 +85,68 @@ def test_criterio_reproduce_el_historial_de_test(mundo):
         metricas, pasos = correr_episodio(pueblo, semilla, criterio)
         assert metricas["hallazgos"] == arrays["hallazgo"].sum()
         assert _columna(pasos, "accion") == arrays["accion"].tolist()
+
+
+def test_referencias_incluye_criterio_e0_con_los_pesos_del_manifiesto(mundo):
+    _, manifiesto = mundo
+    fabricas = referencias(manifiesto)
+    assert list(fabricas) == ["azar", "criterio", "criterio_e0", "oraculo"]
+    pueblo = fabrica_de_pueblos(manifiesto, "test")()
+    pueblo.reset(99)
+    con_azar = fabricas["criterio"](pueblo, 99).config
+    sin_azar = fabricas["criterio_e0"](pueblo, 99).config
+    assert con_azar.epsilon == manifiesto["criterio"]["epsilon"] > 0
+    assert sin_azar.epsilon == 0
+    assert replace(con_azar, epsilon=0.0) == sin_azar  # los demás pesos son los del manifiesto
+
+
+def test_evaluar_dos_veces_el_mismo_modelo_da_las_mismas_metricas(mundo):
+    carpeta, manifiesto = mundo
+    crear, semillas = pueblos_de_test(manifiesto)
+    dataset = DatasetHistorial(carpeta, "entrenamiento")
+    normalizador = Normalizador.ajustar(dataset.matriz_features(), dataset.nombres_features, TIPOS_PUEBLO)
+    metodo = crear_metodo("iql", {}, dataset.n_features)
+    capa_final = metodo.pi.red_puntajes.cabeza[2]
+    torch.nn.init.zeros_(capa_final.weight)  # π da el mismo puntaje a todas las casas: todo empata
+    torch.nn.init.zeros_(capa_final.bias)
+    politicas = politicas_de_modelo("iql", "iql", metodo, normalizador, 0, ["greedy"])
+    resultados = []
+    for repeticion in range(2):
+        metricas, _ = evaluar_politicas(crear, semillas, politicas)
+        for fila in metricas:
+            del fila["segundos"]
+        resultados.append(metricas)
+    assert resultados[0] == resultados[1]
+
+
+def test_criterio_reproduce_el_historial_de_validacion(mundo):
+    carpeta, manifiesto = mundo
+    crear = fabrica_de_pueblos(manifiesto, "validacion")
+    semillas = splits_efectivos(manifiesto)["validacion"]
+    assert semillas == [6]
+    criterio = referencias(manifiesto)["criterio"]
+    pueblo = crear()
+    for semilla in semillas:
+        arrays = cargar_pueblo(carpeta / "entrenamiento" / f"pueblo_{semilla}.npz")
+        metricas, pasos = correr_episodio(pueblo, semilla, criterio)
+        assert metricas["hallazgos"] == arrays["hallazgo"].sum()
+        assert _columna(pasos, "accion") == arrays["accion"].tolist()
+
+
+def test_fabrica_de_pueblos_usa_el_grupo_de_hogares_del_split(monkeypatch):
+    usados = []
+
+    def falso(parametros, grupo_hogares=None, fuente_consumos="sintetica"):
+        usados.append(grupo_hogares)
+
+    monkeypatch.setattr(evaluacion, "crear_pueblo", falso)
+    manifiesto = {
+        "parametros": {}, "fuente_consumos": "ecd_uy", "grupo_hogares": {"entrenamiento": "A", "test": "B"},
+    }
+    fabrica_de_pueblos(manifiesto, "validacion")()
+    fabrica_de_pueblos(manifiesto, "entrenamiento")()
+    fabrica_de_pueblos(manifiesto, "test")()
+    assert usados == ["A", "A", "B"]
 
 
 def test_oraculo_supera_al_azar_y_azar_es_reproducible(mundo):

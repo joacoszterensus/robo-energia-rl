@@ -38,9 +38,9 @@ class BC:
         acierto = (logits.argmax(dim=-1) == lote.accion).float().mean()
         return {"perdida_pi": perdida.item(), "acierto_accion": acierto.item()}
 
-    def politica(self) -> PoliticaGreedy:
+    def politica(self, rng: np.random.Generator | None = None) -> PoliticaGreedy:
         """Política determinista: la casa disponible más probable según π."""
-        return PoliticaGreedy(lambda casas, visitas: self.pi.red_puntajes(casas, visitas), self.dispositivo)
+        return PoliticaGreedy(lambda casas, visitas: self.pi.red_puntajes(casas, visitas), self.dispositivo, rng)
 
     def politica_muestreada(self, rng: np.random.Generator) -> PoliticaMuestreada:
         """Política estocástica: sortea la casa con π(·|s) y el rng dado."""

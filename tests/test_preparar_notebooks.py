@@ -156,8 +156,8 @@ def test_las_referencias_escriben_senales_dinamica_y_bucle(historial, tmp_path, 
     assert pd.read_csv(senales)["grupo"].tolist() == [
         "ladrones", "honestas", "visita_con_denuncia", "visita_con_antecedente",
     ]
-    assert len(pd.read_csv(dinamica)) == 3 * manifiesto["semanas"]  # azar, criterio y oráculo
-    assert len(pd.read_csv(bucle)) == 3 + len(modulo.BUCLE_CLASIFICADORES)
+    assert len(pd.read_csv(dinamica)) == 4 * manifiesto["semanas"]  # azar, criterio, criterio_e0 y oráculo
+    assert len(pd.read_csv(bucle)) == 4 + len(modulo.BUCLE_CLASIFICADORES)
 
 
 def test_los_historiales_escriben_visitas_y_hueco(historial, tmp_path, monkeypatch):

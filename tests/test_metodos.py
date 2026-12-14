@@ -9,7 +9,9 @@ from robo_energia.metodos import (
     cargar_modelo, crear_metodo, guardar_modelo, perdida_expectil, resolver_dispositivo, BC,
     ConfigDQN, DQNOffline, IQL,
 )
-from robo_energia.metodos.comun import a_tensores, entrenar, PoliticaGreedy, PoliticaMuestreada
+from robo_energia.metodos.comun import (
+    a_tensores, elegir_maximo, entrenar, rng_desempate, PoliticaGreedy, PoliticaMuestreada,
+)
 from robo_energia.metodos.iql import pesos_awr
 from robo_energia.pueblo import Observacion, Transicion
 from robo_energia.redes import RedPolitica
@@ -101,6 +103,38 @@ def test_politica_greedy_respeta_mascara():
     politica = PoliticaGreedy(lambda casas, visitas: torch.tensor([[5.0, 1.0, 3.0]]))
     obs = Observacion(np.zeros((3, 1), np.float32), np.array([False, True, True]), 1)
     assert politica.elegir(obs) == 2
+
+
+def _politica_con_empate(rng):
+    return PoliticaGreedy(lambda casas, visitas: torch.tensor([[3.0, 5.0, 5.0, 1.0]]), rng=rng)
+
+
+def test_politica_greedy_sin_rng_desempata_por_menor_indice():
+    obs = Observacion(np.zeros((4, 1), np.float32), np.ones(4, dtype=bool), 1)
+    assert _politica_con_empate(None).elegir(obs) == 1
+
+
+def test_politica_greedy_con_rng_sortea_entre_las_empatadas_y_es_reproducible():
+    obs = Observacion(np.zeros((4, 1), np.float32), np.ones(4, dtype=bool), 1)
+    elegidas = set()
+    for semilla in range(20):
+        primera = _politica_con_empate(rng_desempate(0, semilla)).elegir(obs)
+        segunda = _politica_con_empate(rng_desempate(0, semilla)).elegir(obs)
+        assert primera == segunda
+        elegidas.add(primera)
+    assert elegidas == {1, 2}
+
+
+def test_politica_greedy_nunca_elige_una_empatada_enmascarada():
+    obs = Observacion(np.zeros((4, 1), np.float32), np.array([True, True, False, True]), 1)
+    for semilla in range(20):
+        assert _politica_con_empate(rng_desempate(0, semilla)).elegir(obs) == 1
+
+
+def test_elegir_maximo_sin_rng_es_argmax():
+    puntajes = np.array([1.0, 4.0, 4.0, 2.0])
+    assert elegir_maximo(puntajes, None) == int(np.argmax(puntajes)) == 1
+    assert elegir_maximo(np.array([1.0, 4.0, 2.0]), np.random.default_rng(0)) == 1
 
 
 def test_modulos_de_cada_metodo():
