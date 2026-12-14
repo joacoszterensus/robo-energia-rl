@@ -1200,6 +1200,12 @@ aparece el valor de largo plazo de inspeccionar.
 - **Configs nuevas.** `configs/pueblo_produccion.yaml` (copia de `pueblo_dinamica.yaml` sin cupo) y
   `configs/historial_produccion.yaml` (variante `prod_e005`). Las viejas no cambian: el informe se reproduce
   con ellas. Los números con `pueblo_produccion` no son comparables con los del informe (pueblo con cupo).
+- Las casas frenadas (por hallazgo con retorno o por vecino) no están expuestas a μ durante el freno: el
+  retorno efectivo es 0,5 y no 0,5·(1−μ)^26 ≈ 0,39.
+- Si un ex ladrón vuelve a entrar y lo encuentran dentro de los 12 meses, se le cobra también el robo del
+  tramo anterior que quedó en `_robo_kwh`.
+- `robo_kwh_total` usa la foto de quién roba al abrir cada mes: un hallado en la primera semana del mes suma
+  el mes completo.
 - **μ = 1/104 por semana es un supuesto a confirmar** (duración media del robo: 2 años). Sin dato publicado.
 - Sin calentamiento: se arranca con 5 %, que queda cerca del estado del criterio.
 
@@ -1248,5 +1254,7 @@ de las 104 semanas).
 - Agregar prevalencia y kWh robados a `analisis.METRICAS_PAREADAS` y a las figuras.
 - Revisar `pct_tramos_encontrados` y `semanas_hasta_encontrar_censurada`: un tramo que termina solo (por μ)
   cuenta como no encontrado y vale 104 semanas en la censurada.
+- Con recetas tdd2022, los que entran sortean receta con `_rng_recetas` y la cantidad de sorteos depende de
+  la política (ya pasaba con la reposición); no afecta a `pueblo_produccion`, que no usa recetas.
 - Variante ECD-UY / recetas del pueblo de producción.
 - Confirmar μ con un dato o con el profesor.

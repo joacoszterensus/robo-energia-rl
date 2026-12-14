@@ -8,9 +8,10 @@ import torch
 
 from conftest import CRITERIO_CHICO, PARAMETROS_CHICO
 from robo_energia.historial import (
-    calcular_escala_balance, calibrar, calibrar_entrada, carpeta_de_split, elegir_tasa_entrada, resumir_entrada, splits_efectivos, cargar_pueblo, config_criterio_de, crear_manifiesto,
-    crear_pueblo, elegir_combinacion, generar_pueblo, guardar_manifiesto, guardar_pueblo,
-    parametros_pueblo, resumir_calibracion, semillas_split, CLAVES_PUEBLO, ConfigCriterio,
+    calcular_escala_balance, calibrar, calibrar_entrada, carpeta_de_split, splits_efectivos,
+    cargar_pueblo, config_criterio_de, crear_manifiesto, crear_pueblo, elegir_combinacion,
+    elegir_tasa_entrada, generar_pueblo, guardar_manifiesto, guardar_pueblo, parametros_pueblo,
+    resumir_calibracion, resumir_entrada, semillas_split, CLAVES_PUEBLO, ConfigCriterio,
     ConfigRegla, CriterioActual, DatasetHistorial, ReglaPuntaje,
 )
 from robo_energia.metodos import BC, ConfigBC

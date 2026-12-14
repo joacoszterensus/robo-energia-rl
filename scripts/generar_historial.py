@@ -234,12 +234,15 @@ def calcular_referencias(config: dict, parametros: dict, criterio, ajuste: list[
 
 
 def mostrar_referencias(filas: list[dict]) -> None:
+    pueblos = set()
+    for fila in filas:
+        pueblos.add(fila["semilla_pueblo"])
     columnas = ("prevalencia_media_pct", "prevalencia_final_pct", "robo_kwh_total", "aciertos_pct")
     politicas = []
     for fila in filas:
         if fila["politica"] not in politicas:
             politicas.append(fila["politica"])
-    print("\nReferencias en 10 pueblos de ajuste (media):")
+    print(f"\nReferencias en {len(pueblos)} pueblos de ajuste (media):")
     for politica in politicas:
         partes = []
         for columna in columnas:
