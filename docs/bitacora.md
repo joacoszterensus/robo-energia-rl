@@ -1418,7 +1418,7 @@ fue calibrado solo para *baja*.
 **Síntoma.** La observación solo traía la denuncia de la semana: una casa denunciada tres veces en un mes se veía
 igual que una denunciada una vez, y la red no sabía cuándo se encontró a un reincidente (IQL visitaba reincidentes
 el 48 % de las veces sin saber hace cuánto se los halló). Además el último paso de cada episodio era terminal
-(`done = 1`), con V ≈ 30 en la penúltima semana y 0 en la última: un final artificial, porque en producción la
+(`done = 1`), y el valor real baja de ≈ 30 al comienzo a 0 al final, sin que la observación diga cuántas semanas quedan: un final artificial, porque en producción la
 cooperativa sigue operando.
 
 **Hipótesis.** (1) Un resumen de la historia de cada casa, hecho solo con lo que la cooperativa registra, da a la
@@ -1441,6 +1441,10 @@ saca la caída artificial de V sin tocar las fórmulas de IQL y DQN.
   `identidad` queda en (0, 1].
 - **Conteos con `identidad`, no `z`.** En producción las denuncias son rarísimas: `denuncias_12_semanas` vale 0 el
   99,5 % del tiempo (desvío 0,072) y con `z` un 1 sería z ≈ 14; las inspecciones previas llegan a 8 (z de 3 ≈ 7).
+- **Tope de 8 en `inspecciones_previas`.** 8 es el máximo que alcanza el criterio en producción; sin tope, una
+  política que vuelve a los reincidentes llega a 30 inspecciones de una casa en un episodio y sale del rango visto
+  en entrenamiento (columna `identidad`, pooling por máximo). La huella de producción no cambia por el tope (el
+  oráculo no llega a 8).
 - **Compatibilidad.** El estado nuevo se guarda siempre pero no sortea nada: con el flag prendido `info`, las
   columnas viejas y el estado de los tres generadores no cambian (test). Con el flag apagado las huellas viejas
   (`HUELLAS_V0`, `HUELLAS_DINAMICA`, historial, producción de #58) dan lo mismo. `inspecciones_previas` y no
@@ -1452,7 +1456,7 @@ saca la caída artificial de V sin tocar las fórmulas de IQL y DQN.
   cambian: solo se extrajo `objetivo_q` para poder testearlo con un lote armado a mano. `DatasetOffline` y la
   generación del historial no cambian (se sigue guardando `done = 1`).
 - **Aproximación de s′.** La foto final es la de la semana 104 con el balance del mes que se acaba de cerrar: no
-  incluye los hallazgos ni las inspecciones de las 3 visitas de esa semana, ni denuncias ni dinámica nuevas. Simular
+  incluye los hallazgos ni las inspecciones de las 3 visitas de esa semana, ni denuncias ni dinámica nuevas, y la factura y el cambio de consumo siguen siendo los del mes anterior (el balance es del último mes). Simular
   de verdad la semana 105 obligaría a sortear y a facturar un mes 24 que no existe, y cambiaría la foto final de los
   historiales viejos. Afecta a 1 transición de 312 por pueblo.
 - **Catálogo de tipos y checkpoints.** `TIPOS_PUEBLO` pasa a ser el catálogo de todas las features posibles (suma

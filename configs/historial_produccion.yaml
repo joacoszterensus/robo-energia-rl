@@ -1,4 +1,4 @@
-# Historial de producción (#57 y #58): pueblo sin cupo, con entrada y salida de ladrones. Se regenera en GCP
+# Historial de producción (#57, #58 y #59): pueblo sin cupo, con entrada y salida de ladrones. Se regenera en GCP
 # después de #58 y #59 con: python scripts/generar_historial.py --config configs/historial_produccion.yaml
 pueblo_base: configs/pueblo_produccion.yaml
 pueblo_overrides:

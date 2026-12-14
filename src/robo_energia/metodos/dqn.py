@@ -50,7 +50,7 @@ class DQNOffline:
         else:
             q_sig = self.q_obj(lote.sig_casas, lote.sig_visitas)
             max_sig = q_sig.masked_fill(~lote.sig_disponibles, -torch.inf).amax(dim=-1)
-        # En el paso terminal no hay disponibles (máximo −inf); con el final truncado done = 0 y hay 2000.
+        # En el paso terminal no hay disponibles (máximo −inf); con el final truncado done = 0 y todas las casas están disponibles.
         max_sig = torch.where(lote.done.bool(), torch.zeros_like(max_sig), max_sig)
         return lote.recompensa + lote.gamma * (1 - lote.done) * max_sig
 

@@ -137,6 +137,9 @@ NOMBRES_FEATURES_HISTORIA = (
     "denuncias_4_semanas", "denuncias_12_semanas", "anios_desde_hallazgo", "inspecciones_previas",
 )
 _VENTANAS_DENUNCIAS = (4, 12)  # semanas, contando la actual; en el orden de NOMBRES_FEATURES_HISTORIA
+# 8 es el máximo que alcanza el criterio en producción; sin tope, una política que vuelve a los reincidentes
+# llega a 30 en un episodio y sale del rango visto en entrenamiento (columna identidad, pooling por máximo).
+_TOPE_INSPECCIONES = 8
 
 _MESES_POR_ANIO = 12
 _HALLAZGOS_PREVIOS_PRIOR = 1
@@ -304,7 +307,7 @@ class Pueblo:
     Las denuncias se generan al comenzar cada semana. Los antecedentes y la
     tasa de la zona resumen las inspecciones de las semanas anteriores.
     Con `usar_historia_casa` (#59), cada casa suma sus denuncias de las últimas 4 y 12 semanas, los años
-    desde su último hallazgo (tope 1) y sus inspecciones previas; hallazgos e inspecciones entran al cerrar
+    desde su último hallazgo (tope 1) y sus inspecciones previas (tope 8); hallazgos e inspecciones entran al cerrar
     la semana.
     """
 
@@ -754,10 +757,10 @@ class Pueblo:
         return np.where(negativa >= 0, np.maximum(0, memoria), 0).astype(np.float32)
 
     def _historia_casa(self, semana: int) -> tuple[NDArray[np.float32], ...]:
-        """Denuncias en las últimas 4 y 12 semanas (con la actual), años desde el último hallazgo e inspecciones.
+        """Denuncias en las últimas 4 y 12 semanas (con la actual), años desde el último hallazgo e inspecciones (con tope).
 
         Solo usa el registro de la cooperativa: denuncias de las semanas ya abiertas e inspecciones (y su
-        resultado) de las semanas ya cerradas. Sin hallazgo, o si pasó un año o más, los años valen 1.
+        resultado) de las semanas ya cerradas. Las inspecciones previas se topan en 8. Sin hallazgo, o si pasó un año o más, los años valen 1.
         """
         columnas = ()
         for ventana in _VENTANAS_DENUNCIAS:
@@ -766,7 +769,7 @@ class Pueblo:
             columnas += (denuncias.astype(np.float32),)
         anios = np.minimum((semana - self._semana_ultimo_hallazgo) / self.configuracion.semanas_por_anio, 1.0)
         anios[self._semana_ultimo_hallazgo < 0] = 1.0
-        columnas += (anios.astype(np.float32), self._inspecciones.astype(np.float32))
+        columnas += (anios.astype(np.float32), np.minimum(self._inspecciones, _TOPE_INSPECCIONES).astype(np.float32))
         return columnas
 
     def _cambio_consumo_propio(self, mes: int) -> NDArray[np.float32]:

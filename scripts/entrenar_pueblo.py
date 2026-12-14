@@ -191,6 +191,9 @@ def aplicar_opciones(config: dict, args: argparse.Namespace) -> None:
 def armar_tareas(config: dict, historial: Path, corrida: Path, dispositivo: str) -> list[dict]:
     """Una tarea de entrenamiento por (semilla, método), sobre los pueblos de ajuste."""
     ent = config["entrenamiento"]
+    truncar_final = ent.get("truncar_final", False)
+    if not isinstance(truncar_final, bool):
+        raise ValueError("entrenamiento.truncar_final debe ser booleano.")
     tareas = []
     for semilla in config["semillas"]:
         for nombre, params in config["metodos"].items():
@@ -199,7 +202,7 @@ def armar_tareas(config: dict, historial: Path, corrida: Path, dispositivo: str)
                 "historial": str(historial), "recompensa": config["recompensa"], "corrida": str(corrida),
                 "escala_recompensa": config["escala_recompensa"],
                 "semillas_ajuste": config["splits_efectivos"]["entrenamiento"],
-                "truncar_final": bool(ent.get("truncar_final", False)),
+                "truncar_final": truncar_final,
                 "pasos": ent["pasos"], "tam_lote": ent["tam_lote"], "cada": ent["cada"],
                 "dispositivo": dispositivo, "hilos": config["hilos"],
             })

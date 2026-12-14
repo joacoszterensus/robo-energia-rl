@@ -407,6 +407,12 @@ def test_truncar_final_solo_cambia_la_ultima_transicion(tmp_path):
     assert DatasetHistorial(tmp_path).truncar_final is False
 
 
+def test_truncar_final_debe_ser_booleano(tmp_path):
+    for valor in (1, "true"):
+        with pytest.raises(ValueError, match="truncar_final"):
+            DatasetHistorial(tmp_path, truncar_final=valor)
+
+
 def test_objetivo_iql_con_el_final_truncado_usa_la_foto_final(tmp_path):
     _escribir_historial(tmp_path)
     pasos = Pueblo(**_PARAMETROS).configuracion.visitas_por_episodio

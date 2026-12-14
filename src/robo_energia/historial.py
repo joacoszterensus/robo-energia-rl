@@ -512,7 +512,9 @@ class DatasetHistorial:
         escala_recompensa: float | None = 1.0,
         truncar_final: bool = False,
     ) -> None:
-        self.truncar_final = bool(truncar_final)
+        if not isinstance(truncar_final, bool):
+            raise ValueError("truncar_final debe ser booleano.")
+        self.truncar_final = truncar_final
         if recompensa not in ("simple", "cobro", "economica"):
             raise ValueError("recompensa debe ser 'simple', 'cobro' o 'economica'.")
         if escala_recompensa is None and split != "entrenamiento":

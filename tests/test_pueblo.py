@@ -1647,6 +1647,16 @@ def test_inspecciones_previas_a_mano():
     assert inspecciones[[0, 1, 2]].sum() == 0
 
 
+def test_inspecciones_previas_tienen_tope():
+    pueblo = Pueblo(**_CHICO_HISTORIA)
+    obs = pueblo.reset(0)
+    for semana in range(12):
+        inspecciones = _columna(pueblo, obs, "inspecciones_previas")
+        assert inspecciones[3] == min(semana, 8)
+        obs = _jugar_semana(pueblo, obs, (3, 4 + semana % 6))
+    assert _columna(pueblo, obs, "inspecciones_previas")[3] == 8
+
+
 def _historia_desde_el_registro(denuncias, visitas, semana, semanas_por_anio):
     """Recalcula las 4 columnas con lo anotado hasta el comienzo de `semana`.
 
@@ -1664,7 +1674,7 @@ def _historia_desde_el_registro(denuncias, visitas, semana, semanas_por_anio):
     inspecciones = np.zeros(n_casas)
     for w, casa, hallazgo in visitas:
         if w < semana:
-            inspecciones[casa] += 1
+            inspecciones[casa] = min(inspecciones[casa] + 1, 8)
             if hallazgo:
                 ultimo[casa] = w
     anios = np.ones(n_casas)
@@ -1701,6 +1711,9 @@ def test_historia_casa_se_reconstruye_con_el_registro_de_la_cooperativa(semilla)
         visitas.append((semana, casa, info["hallazgo"]))
         paso += 1
     assert nombres[-4:] == NOMBRES_FEATURES_HISTORIA
+    esperado = _historia_desde_el_registro(denuncias, visitas, semana, 52)
+    for nombre, columna in zip(NOMBRES_FEATURES_HISTORIA, esperado):
+        np.testing.assert_allclose(_columna(pueblo, obs, nombre), columna, rtol=0, atol=1e-7)
 
 
 @pytest.mark.parametrize("valor", [0, 1, "true"])
