@@ -228,6 +228,11 @@ HUELLAS_DINAMICA = (
 )
 
 
+# Pueblo de producción (configs/pueblo_produccion.yaml, 2 años, semilla 0), tomada en el commit de #58
+# que agrega esta huella, con el oráculo; cuida el pueblo de producción desde acá en adelante.
+HUELLA_PRODUCCION = "eba2c6804a62f86bed3e0a7d03f27e2de0fe16253332752a09f11fb694f69bd3"
+
+
 def _huella(parametros, semilla, *, portable=True):
     pueblo = Pueblo(**parametros)
     obs = pueblo.reset(semilla)
@@ -1523,3 +1528,9 @@ def test_info_informa_el_tipo_de_la_casa_visitada():
     sin.reset(0)
     _, _, _, _, info = sin.step(3)
     assert "conexion_directa" not in info
+
+
+def test_huella_del_pueblo_de_produccion():
+    raiz = Path(__file__).resolve().parents[1]
+    config = yaml.safe_load((raiz / "configs" / "pueblo_produccion.yaml").read_text())
+    assert _huella({**config["pueblo"], "anios": 2}, 0) == HUELLA_PRODUCCION
