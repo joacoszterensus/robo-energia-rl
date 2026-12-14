@@ -88,13 +88,13 @@ y evalúa va en `src/robo_energia/`. [Plantilla de organización de TP2](docs/fo
 | [`metodos/__init__.py`](src/robo_energia/metodos/__init__.py) | Creación de los métodos y sus checkpoints |
 | [`evaluacion.py`](src/robo_energia/evaluacion.py) | Evaluación en vivo en los pueblos de validación o de test: referencias, episodios, resúmenes y registro de las casas elegidas |
 | [`analisis.py`](src/robo_energia/analisis.py) | Lectura de corridas: tablas de resultados, diferencias pareadas, sobreestimación de Q (E2), recompensas y neto semanal |
-| [`registro.py`](src/robo_energia/registro.py) | Configuración, semillas y registro de cada corrida en `runs/` |
+| [`registro.py`](src/robo_energia/registro.py) | Configuración, semillas y registro de cada corrida en `runs/`; comparación bit a bit de corridas |
 | [`juguete.py`](src/robo_energia/juguete.py) | Pueblo de juguete de 50 casas para validar los métodos |
 
 ### Pipeline de `scripts/`
 
 Los scripts se corren desde la raíz con `PYTHONPATH=src`, en este orden (los detalles de cada uno
-están más abajo; entrenar y evaluar se corre en la VM, no en una laptop):
+están más abajo; entrenar y evaluar se corre en la máquina con GPU, ver `docs/tanda-gpu.md`, no en una laptop):
 
 | Paso | Script | Qué hace | Deja |
 |---|---|---|---|
@@ -288,7 +288,7 @@ Con `entrenamiento.truncar_final: true` (#59) el último paso de cada episodio n
 siguiente es la foto final, sin marcas de visitadas y con todas las casas disponibles y una semana de visitas, y
 `done = 0`, así IQL y DQN bootstrapean con ella (en producción la cooperativa sigue operando). Es una opción de
 entrenamiento: sirve con cualquier historial, sin regenerarlo, y por defecto es `false` (terminal, como antes).
-Para un historial de producción (14 features) el bloque `normalizacion` de la config es:
+Para un historial de producción (14 features) el bloque `normalizacion` es el de `configs/prod_e005.yaml`:
 
 ```yaml
 normalizacion:
@@ -307,6 +307,20 @@ normalizacion:
   anios_desde_hallazgo: identidad
   inspecciones_previas: identidad
 ```
+
+**Preparación para entrenar en producción (#61, #43).**
+- `entrenamiento.cada_checkpoint: N` (null por defecto) guarda un corte cada N pasos en `checkpoints/`, sin
+  cambiar el modelo final. Con `--split validacion` (el default) se evalúan todos los cortes en los mismos
+  pueblos de validación y quedan `curva_validacion.csv` y `corte_validacion.csv`; la regla, fijada en
+  `entrenamiento.corte`, elige por política el primer paso a `tolerancia` (0,5 puntos) o menos del máximo de la
+  métrica (`aciertos_pct`). Los cortes se evalúan sin estimador de valor. En test `cada_checkpoint` tiene que ser
+  null.
+- Cada método puede traer su propio `pasos` (`metodos.<m>.pasos`): la config congelada para test lo usa para
+  reentrenar hasta el corte elegido en validación (`congelada: true`, `cada_checkpoint: null`, sin `corte`).
+- `entrenamiento.gamma_entre_semanas` y `gamma_dentro_semana` (null = el γ del historial) pisan el γ del último
+  paso de cada semana y el de los demás (#43).
+- Configs `configs/prod_*.yaml` (14 features, 100.000 pasos, `dispositivo: cuda`) y lanzador
+  `scripts/tanda.sh`; el paso a paso está en `docs/tanda-gpu.md`.
 
 ### Qué casas elige cada política
 
