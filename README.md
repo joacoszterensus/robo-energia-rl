@@ -17,11 +17,11 @@ contra otras políticas en un simulador propio.
 | Pueblo | 2.000 casas, 100 transformadores de 20 casas, 3 inspecciones por semana (7,8 % del pueblo por año) |
 | Paso / año | Un paso = una visita; un año = 156 pasos |
 | Consumos | Sintéticos por defecto (lognormal con estacionalidad). Con `fuente_consumos: ecd_uy`, series mensuales reales de [ECD-UY](https://www.nature.com/articles/s41597-022-01122-x): 10.000 hogares con datos completos (6.000 de entrenamiento, 4.000 de test), de enero de 2019 a octubre de 2020 |
-| Robos con medidor | Por defecto, fracción fija de 0,65 del consumo base (si se activa el balance, solo la parte adulterada del robo reduce la factura). Con `recetas_robo: tdd2022`, cada tramo sortea una de las cuatro recetas de [TDD2022](https://data.mendeley.com/datasets/c3c7329tjj/3) que pueden reducir el total mensual. |
-| Robos sin medidor | Con `usar_balance`, el 30 % de los kWh robados por cada infractor se consume fuera del medidor. El transformador mide el balance al cierre de cada mes, con 7 % de pérdidas técnicas sobre la entrada y ruido configurable. |
+| Robos con medidor | Por defecto, fracción fija de 0,65 del consumo base (si se activa el balance, solo la parte adulterada del robo reduce la factura). Con `recetas_robo: tdd2022`, cada tramo sortea una de las cuatro recetas de [TDD2022](https://data.mendeley.com/datasets/c3c7329tjj/3) que pueden reducir el total mensual. En producción (#58, `robo_por_casa`) cada ladrón es de un tipo fijo (70 % medidor, 30 % colgado de la red) con intensidad Beta de media 0,35 (supuestos). |
+| Robos sin medidor | Con `usar_balance`, el 30 % de los kWh robados por cada infractor se consume fuera del medidor. El transformador mide el balance al cierre de cada mes, con 7 % de pérdidas técnicas sobre la entrada y ruido configurable. En producción (#58) el colgado factura normal y solo aparece en el balance, que ve el robo de los dos tipos; las denuncias dependen del tipo y son escasas (0,5 por 1000 usuarios por semana, supuesto). |
 | Dinámica | 5 % roba al inicio. Al encontrado lo frenamos 26 semanas y vuelve con prob. 0,5. Por cada 3 robos encontrados, 1 vecino del transformador deja de robar 8 semanas (Rincke y Traxler, 2011). Se reponen ladrones para que la cantidad quede estable. En producción (`configs/pueblo_produccion.yaml`, #57) no hay cupo: cada semana una casa libre empieza a robar con prob. λ (calibrada para 5 % con el criterio) y un ladrón deja por su cuenta con prob. μ = 1/104 (supuesto: 2 años de robo en promedio); el informe usa la reposición. Cobro hacia atrás: hasta 12 meses, se cobra la mitad |
 | Historial | 2 años de visitas con el criterio actual (zona + reincidencia + denuncias con ruido) + fracción ε al azar. 50 pueblos de entrenamiento (40 de ajuste y 10 de validación) y 10 de test (hogares distintos) |
-| Calibración | El criterio actual acierta entre 13 y 25 de cada 100 visitas |
+| Calibración | El criterio actual acierta entre 13 y 25 de cada 100 visitas. El de producción suma la caída de consumo propio y el balance del transformador (pesos 0,5 y 0,5 calibrados en #58) |
 | Estado (POMDP) | Por casa (9 features): factura del último mes cerrado, promedio de su transformador, denuncia de la semana, antecedente positivo, tasa de hallazgos de la zona, balance del transformador y si ya está disponible, si ya fue elegida esta semana y memoria de inspección sin hallazgo (se apaga en 26 semanas). Con `usar_cambio_consumo`, además el cambio de consumo propio (E5, E7) |
 | Acción | Elegir las 3 casas de la semana de a una, sin repetir |
 | Descuento | 1 dentro de la semana, 0,98 entre semanas |
@@ -99,7 +99,7 @@ están más abajo; entrenar y evaluar se corre en la VM, no en una laptop):
 | Paso | Script | Qué hace | Deja |
 |---|---|---|---|
 | 0 | [`descargar_ecd_uy.py`](scripts/descargar_ecd_uy.py) | Baja y consolida los consumos reales (solo si se usa ECD-UY) | `data/processed/ecd_uy/` |
-| 1 | [`generar_historial.py`](scripts/generar_historial.py) | Genera el historial con el criterio actual (`e000`, `e005`, `e020`, ...) o lo calibra (`--calibrar`, `--calibrar-entrada`) | `data/processed/historial/` |
+| 1 | [`generar_historial.py`](scripts/generar_historial.py) | Genera el historial con el criterio actual (`e000`, `e005`, `e020`, ...) o lo calibra (`--calibrar`, `--calibrar-entrada`) o barre niveles de denuncias (`--barrido-denuncias`) | `data/processed/historial/` |
 | 2 | [`entrenar_pueblo.py`](scripts/entrenar_pueblo.py) | Entrena y evalúa BC, DQN e IQL | `runs/<corrida>/` |
 | 3 | [`entrenar_clasificador.py`](scripts/entrenar_clasificador.py) | Entrena y evalúa el clasificador con top-k | `outputs/results/clasificador_*.csv` |
 | 4 | [`evaluar_reglas.py`](scripts/evaluar_reglas.py) | Evalúa azar, criterio, oráculo y las reglas a mano | `outputs/results/reglas_*.csv` y `referencias_*.csv` |
@@ -107,6 +107,36 @@ están más abajo; entrenar y evaluar se corre en la VM, no en una laptop):
 | 6 | [`preparar_notebooks.py`](scripts/preparar_notebooks.py) | Calcula los CSV que piden simulación o historiales (`p1_*`, `p2_*`, `p4_*`) | `outputs/results/p*.csv` |
 
 Aparte, [`validar_juguete.py`](scripts/validar_juguete.py) prueba los tres métodos en el pueblo de juguete.
+
+### Parámetros del pueblo de producción
+
+Los de [`pueblo_produccion.yaml`](configs/pueblo_produccion.yaml) y [`historial_produccion.yaml`](configs/historial_produccion.yaml);
+"supuesto" quiere decir que no hay dato y hay que confirmarlo, "calibrado" que lo fijó una regla escrita antes
+de mirar (detalle en la [bitácora](docs/bitacora.md)).
+
+| Parámetro | Valor | Origen | Dónde |
+|---|---|---|---|
+| Casas y transformadores | 2.000 = 100 × 20 | supuesto provisorio (#46) | `pueblo_produccion.yaml` |
+| Visitas por semana | 3 | supuesto | `pueblo_produccion.yaml` |
+| Prevalencia objetivo | 5 % | supuesto (#4) | `pueblo_produccion.yaml` |
+| Intensidad media del robo | 0,35 del consumo base | supuesto (#4) | `fraccion_facturada` |
+| Concentración de la intensidad | κ = 10 (Beta(3,5; 6,5)) | supuesto (#58) | `concentracion_intensidad` |
+| Colgados (conexión directa) | 30 % | supuesto (#5, #58) | `fraccion_conexion_directa` |
+| Pérdida técnica y ruido del balance | 7 % y 1 % | supuesto (#5) | `pueblo_produccion.yaml` |
+| Variación mensual y estacionalidad | σ = 0,15 y 18 % | supuesto | `pueblo.py` |
+| Denuncias | 0,5 por 1000 usuarios por semana (nivel *baja*) | supuesto, a confirmar en #46 | `prob_denuncia_*` |
+| P(roba \| denuncia) y razón colgado:medidor | 1/3 y 10:1 | supuesto, a confirmar en #46 | `prob_denuncia_*` |
+| Rango de aciertos del criterio | 13–25 % | dato publicado | `calibracion.rango` |
+| Pesos del criterio: denuncia, antecedente, memoria, temperatura | 2, 1, 2, 0,05 | antecedente fijo por diseño | `historial_produccion.yaml` |
+| Peso de la zona | 0,1 | calibrado (#7) | `historial_produccion.yaml` |
+| Peso de la caída de consumo y del balance | 0,5 y 0,5 | calibrado (#58) | `historial_produccion.yaml` |
+| Escala del balance | 200 kWh | supuesto (#58) | `escala_balance_kwh` |
+| λ (entrada de ladrones) | 0,0007 por semana | calibrado (#57), re-chequeado en #58 | `tasa_entrada_ladrones` |
+| μ (salida de ladrones) | 1/104 por semana | supuesto (#57) | `tasa_salida_ladrones` |
+| Freno al hallado y retorno | 26 semanas y 0,5 | supuesto | `pueblo_produccion.yaml` |
+| Vecinos | 3 hallazgos frenan 1 vecino 8 semanas | Rincke y Traxler (2011) | `pueblo_produccion.yaml` |
+| Cobro retroactivo | 12 meses, 50 % | supuesto | `pueblo_produccion.yaml` |
+| Tarifa y costo de visita | 150 ARS/kWh y 30.000 ARS | supuesto provisorio | `pueblo_produccion.yaml` |
 
 ## Reparto
 
