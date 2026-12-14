@@ -1,0 +1,34 @@
+# Pueblo de producción (#57). Copia de pueblo_dinamica.yaml sin cupo. El informe se reproduce con pueblo_dinamica.yaml.
+semillas: [0, 1, 2]
+pueblo:
+  n_transformadores: 100  # PROVISORIO, a confirmar: vecinos por transformador (20 casas)
+  casas_por_transformador: 20
+  visitas_por_semana: 3
+  semanas_por_anio: 52
+  prevalencia: 0.05
+  fraccion_facturada: 0.65
+  descuento_entre_semanas: 0.98
+  prob_denuncia_con_robo: 0.30  # calibrado en #7 (antes 0.15); ver outputs/results/calibracion_criterio.csv
+  prob_denuncia_sin_robo: 0.05
+  usar_balance: true
+  fraccion_robo_sin_medidor: 0.30
+  perdida_tecnica: 0.07
+  ruido_balance_relativo: 0.01
+  usar_memoria_inspeccion: true
+  memoria_inspeccion_semanas: 26
+  frenar_hallados: true
+  semanas_freno_hallado: 26
+  prob_retorno_hallado: 0.5
+  efecto_vecinos: true
+  hallazgos_por_vecino_frenado: 3
+  semanas_freno_vecino: 8
+  reponer_ladrones: false  # #57: sin cupo; entran y salen ladrones
+  tasa_entrada_ladrones: 0.0007  # PROVISORIO hasta correr --calibrar-entrada (λ por semana)
+  tasa_salida_ladrones: 0.0096154  # SUPUESTO a confirmar: duración media del robo 2 años (μ = 1/104 por semana)
+  cobro_retroactivo: true
+  fraccion_cobro: 0.5
+  meses_cobro: 12
+  recompensa: economica
+  tarifa_kwh: 150.0  # PROVISORIO, a confirmar (ARS/kWh)
+  costo_visita: 30000.0  # PROVISORIO, a confirmar (ARS por visita)
+  factura_mes_cerrado: true
