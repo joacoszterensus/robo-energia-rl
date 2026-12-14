@@ -38,7 +38,7 @@ METRICAS_RESUMEN = _METRICAS_ANTERIORES + (
     "semanas_hasta_encontrar_censurada",
     "prevalencia_media_pct", "prevalencia_final_pct", "robo_kwh_total",
     "pct_visitas_denunciadas", "denuncias_por_mil_semana", "pct_denuncias_con_robo",
-    "pct_hallazgos_conexion_directa",
+    "pct_hallazgos_conexion_directa", "pct_tramos_terminados_solos",
 )
 METRICAS_CORTE = ("aciertos_pct", "infractores_distintos", "resultado_inspecciones_ars")
 METRICA_CORTE = "aciertos_pct"  # métrica y tolerancia por defecto de la regla de corte (#61)
@@ -184,6 +184,7 @@ class _TramosRobo:
         self._activos: dict[int, int | None] = {}  # casa → semana de inicio, None si ya se encontró
         self._demoras: list[int] = []
         self._demoras_nuevos: list[int] = []
+        self._terminados: list[int] = []  # lo que robaron los tramos que terminaron solos (μ) sin ser encontrados
 
     def registrar(self, info: Mapping[str, Any]) -> None:
         """Actualiza los tramos con lo que pasó en una visita."""
@@ -210,6 +211,12 @@ class _TramosRobo:
                 if inicio > 1:
                     self._demoras_nuevos.append(semana - inicio)
 
+        for casa in info.get("salieron", ()):
+            inicio = self._activos.get(int(casa))
+            if inicio is not None:
+                self._activos[int(casa)] = None
+                self._terminados.append(semana + 1 - inicio)
+
     def metricas(self) -> dict[str, float]:
         """Demora media en encontrar los tramos y porcentaje encontrado (NaN si faltan datos)."""
         return {
@@ -223,9 +230,17 @@ class _TramosRobo:
                 100 * len(self._demoras) / self._total if self._completo and self._total else np.nan
             ),
             # Todos los tramos cuentan: el no encontrado vale SEMANAS_CENSURA, así que encontrar más no castiga.
+            # El que terminó solo (μ) vale lo que robó sin ser encontrado, que es mayor que cualquier demora con
+            # la que se lo habría encontrado. El que frena un vecino sigue valiendo SEMANAS_CENSURA.
             "semanas_hasta_encontrar_censurada": (
-                (sum(self._demoras) + SEMANAS_CENSURA * (self._total - len(self._demoras))) / self._total
+                (
+                    sum(self._demoras) + sum(self._terminados)
+                    + SEMANAS_CENSURA * (self._total - len(self._demoras) - len(self._terminados))
+                ) / self._total
                 if self._completo and self._total else np.nan
+            ),
+            "pct_tramos_terminados_solos": (
+                100 * len(self._terminados) / self._total if self._completo and self._total else np.nan
             ),
         }
 
@@ -240,6 +255,8 @@ def correr_episodio(
     tramos activos en la semana 1 se mide desde esa semana y se excluye de la media
     de tramos nuevos por censura a izquierda. Las métricas de prevalencia y de kWh
     robados dependen de la política solo si el pueblo tiene dinámica.
+    Un tramo que termina solo (μ, `info["salieron"]`) sigue contando como no encontrado, se informa aparte en
+    `pct_tramos_terminados_solos` y en la demora censurada vale lo que robó sin ser encontrado (no 104).
     Sobre las denuncias (#58, NaN si no se pueden calcular): `pct_visitas_denunciadas` es el % de visitas
     a casas denunciadas esa semana; `denuncias_por_mil_semana` y `pct_denuncias_con_robo` salen de las
     denuncias de cada semana (volumen cada 1000 casas y P(roba | denuncia)); `pct_hallazgos_conexion_directa`

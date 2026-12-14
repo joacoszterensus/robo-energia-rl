@@ -409,6 +409,7 @@ class Pueblo:
                 0, 25, size=iniciales.size
             )
         self._frenada_hasta = np.full(config.n_casas, -1, dtype=np.int64)
+        self._salieron = np.empty(0, dtype=np.intp)
         self._volvera = np.zeros(config.n_casas, dtype=bool)
         self._frenada_por_vecino = np.zeros(config.n_casas, dtype=bool)
         self._hallazgos_transformador = np.zeros(config.n_transformadores, dtype=np.int64)
@@ -456,6 +457,8 @@ class Pueblo:
         la recompensa devuelta es la que indica `configuracion.recompensa`.
         La `verdad` se arma antes del cierre de semana, sin los cambios de esa semana.
         Con `robo_por_casa`, `conexion_directa` dice si la casa visitada roba colgándose de la red.
+        Con `tasa_salida_ladrones > 0`, en el último paso de cada semana (salvo el del episodio) `salieron`
+        trae las casas cuyo ladrón dejó de robar solo (μ) al cerrar la semana.
         """
         config = self.configuracion
         if self._visitas is None or self._visitas == config.visitas_por_episodio:
@@ -497,6 +500,8 @@ class Pueblo:
         }
         if config.robo_por_casa:
             info["conexion_directa"] = bool(self._conexion_directa[casa])
+        if fin_semana and not done and config.tasa_salida_ladrones > 0:
+            info["salieron"] = self._salieron.copy()  # ladrones que dejaron solos (μ) al cerrar esta semana
         recompensa = r_simple
         if config.usar_balance:
             info["balances_cerrados_kwh"] = {}
@@ -700,10 +705,12 @@ class Pueblo:
         previa al episodio; el que entra arranca sin antigüedad y, con recetas, sortea su tramo.
         """
         config = self.configuracion
+        self._salieron = np.empty(0, dtype=np.intp)
         sorteo = self._rng_entrada_salida.random(config.n_casas)
         libres = ~self._robando & (self._frenada_hasta < 0)
         salen = np.flatnonzero(self._robando & (sorteo < config.tasa_salida_ladrones))
         entran = np.flatnonzero(libres & (sorteo < config.tasa_entrada_ladrones))
+        self._salieron = salen
         self._robando[salen] = False
         self._meses_previos[salen] = 0
         self._robando[entran] = True

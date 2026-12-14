@@ -1727,3 +1727,32 @@ def test_produccion_sin_historia_conserva_la_huella_de_58():
     config = yaml.safe_load((raiz / "configs" / "pueblo_produccion.yaml").read_text(encoding="utf-8"))
     parametros = {**config["pueblo"], "anios": 2, "usar_historia_casa": False}
     assert _huella(parametros, 0) == HUELLA_PRODUCCION_58
+
+
+def test_info_salieron_son_ladrones_que_dejan_solos():
+    pueblo = Pueblo(**_CHICO, tasa_salida_ladrones=0.2, tasa_entrada_ladrones=0.0, frenar_hallados=True)
+    azar = np.random.default_rng(0)
+    pueblo.reset(3)
+    verdad_anterior, salieron_anterior, done, hubo = None, None, False, 0
+    while not done:
+        disponibles = np.flatnonzero(~pueblo._visitadas)
+        _, _, _, done, info = pueblo.step(int(azar.choice(disponibles)))
+        if verdad_anterior is not None and salieron_anterior is not None:
+            for casa in salieron_anterior:
+                assert verdad_anterior[casa] and not info["verdad"][casa]
+            salieron_anterior = None
+        if "salieron" in info:
+            hubo += len(info["salieron"])
+            for casa in info["salieron"]:
+                assert info["verdad"][casa]
+            salieron_anterior = info["salieron"]
+        verdad_anterior = info["verdad"]
+    assert hubo > 0
+
+    sin_tasas = Pueblo(**_CHICO)
+    sin_tasas.reset(3)
+    done = False
+    while not done:
+        disponibles = np.flatnonzero(~sin_tasas._visitadas)
+        _, _, _, done, info = sin_tasas.step(int(disponibles[0]))
+        assert "salieron" not in info
