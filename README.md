@@ -319,7 +319,7 @@ normalizacion:
   reentrenar hasta el corte elegido en validación (`congelada: true`, `cada_checkpoint: null`, sin `corte`).
 - `entrenamiento.gamma_entre_semanas` y `gamma_dentro_semana` (null = el γ del historial) pisan el γ del último
   paso de cada semana y el de los demás (#43).
-- Configs `configs/prod_*.yaml` (14 features, 100.000 pasos, `dispositivo: cuda`) y lanzador
+- Configs `configs/prod_*.yaml` (14 features, 100.000 pasos, 50.000 las de γ = 0; `dispositivo: cuda`) y lanzador
   `scripts/tanda.sh`; el paso a paso está en `docs/tanda-gpu.md`.
 
 ### Qué casas elige cada política

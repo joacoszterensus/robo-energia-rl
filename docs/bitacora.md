@@ -1532,13 +1532,14 @@ terminaba solo por μ. Y no había config de entrenamiento de producción ni lan
 tests viejos no cambiaron. Entrenar con checkpoints da el mismo modelo; el checkpoint k es igual a entrenar k pasos;
 la misma corrida dos veces en CPU da lo mismo, incluidos los cortes (`diferencias_entre_corridas`). Tests nuevos de
 cortes, curva, γ, tramos, configs de producción (coherentes con `TIPOS_PUEBLO` y con las configs que nombra
-`tanda.sh`) y una corrida chica de punta a punta. `pytest` y `ruff`: ver el PR.
+`tanda.sh`) y una corrida chica de punta a punta. `pytest -q --ignore=tests/test_ecd_uy.py`: 392 pasan y 5 errores previos de `pyarrow` en la Mac; `ruff check src scripts tests` limpio.
 
 **Riesgos.**
 - Velocidad en la GPU de escritorio sin medir: el paso 6 del runbook la mide antes de lanzar.
 - Determinismo en CUDA: solo se garantiza en la misma máquina y con las mismas versiones.
 - 10 pueblos y 3 semillas: la tolerancia reduce el sesgo de elegir el máximo, pero no lo anula.
 - Los cortes se evalúan sin estimador: la E2 por corte no queda (sale de la evaluación final).
+- E2 (`valores.csv`) no es comparable en las configs `prod_e005_gamma0*`: Q se entrenó con γ = 0 y se compara contra el retorno con el γ del pueblo.
 - β = 30 para γ = 0 es una apuesta; si ninguno iguala el peso medio, se agrega otro β.
 - `truncar_final` hace crecer la Q: 100.000 pasos pueden no alcanzar. No hay reanudación desde los cortes (no guardan
   optimizadores ni redes objetivo).

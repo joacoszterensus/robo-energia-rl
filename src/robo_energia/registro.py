@@ -167,6 +167,21 @@ def verificar_config_congelada(ruta: str | Path, config: Mapping[str, Any]) -> s
     return _git(ruta, "hash-object", "--", ruta.name)
 
 
+def _rechazar_cortes_repetidos(metodos: Mapping[str, Any]) -> None:
+    """En test, dos métodos iguales salvo `pasos` serían dos cortes del mismo modelo con otro nombre."""
+    vistos = []
+    for nombre, params in metodos.items():
+        sin_pasos = {}
+        for clave, valor in params.items():
+            if clave != "pasos":
+                sin_pasos[clave] = valor
+        if sin_pasos in vistos:
+            raise ValueError(
+                f"En test no se miran varios cortes: {nombre} repite un método con otros pasos."
+            )
+        vistos.append(sin_pasos)
+
+
 def revisar_protocolo(
     config: dict[str, Any], ruta_config: str | Path | None, split: str, pisadas: Sequence[str],
 ) -> None:
@@ -188,6 +203,7 @@ def revisar_protocolo(
         raise ValueError(
             "En test no se guardan ni se evalúan cortes: entrenamiento.cada_checkpoint tiene que ser null."
         )
+    _rechazar_cortes_repetidos(config.get("metodos", {}))
     if ruta_config is None:
         if config.get("congelada") is not True or not config.get("hash_config"):
             raise ValueError(
@@ -279,13 +295,22 @@ def _filas_sin_tiempo(ruta: Path) -> list[dict]:
 def diferencias_entre_corridas(a: Path, b: Path) -> list[str]:
     """Archivos de la corrida `a` que faltan o difieren en `b` (modelos, checkpoints y CSV sin los tiempos).
 
-    No compara bytes: `torch.save` no da el mismo archivo dos veces con los mismos tensores.
+    No compara bytes: `torch.save` no da el mismo archivo dos veces con los mismos tensores. Una carpeta que
+    no existe, sin modelos o sin `entrenamiento.csv` no cuenta como igual: devuelve el motivo.
     """
     a, b = Path(a), Path(b)
     diferentes = []
+    for carpeta in (a, b):
+        if not carpeta.is_dir():
+            diferentes.append(f"{carpeta} no es una carpeta de corrida")
+    if diferentes:
+        return diferentes
+    comparados = 0
     for carpeta in ("modelos", "checkpoints"):
         for ruta in sorted((a / carpeta).glob("*.pt")):
             otra = b / carpeta / ruta.name
+            if carpeta == "modelos":
+                comparados += 1
             if not otra.exists():
                 diferentes.append(f"{carpeta}/{ruta.name} (falta en {b})")
             elif not estructuras_iguales(
@@ -295,6 +320,11 @@ def diferencias_entre_corridas(a: Path, b: Path) -> list[str]:
         for ruta in sorted((b / carpeta).glob("*.pt")):
             if not (a / carpeta / ruta.name).exists():
                 diferentes.append(f"{carpeta}/{ruta.name} (falta en {a})")
+    if comparados == 0:
+        diferentes.append("modelos/ (sin modelos que comparar)")
+    for carpeta in (a, b):
+        if not (carpeta / "entrenamiento.csv").exists():
+            diferentes.append(f"entrenamiento.csv (falta en {carpeta})")
     for nombre in CSV_COMPARABLES:
         if not (a / nombre).exists() and not (b / nombre).exists():
             continue

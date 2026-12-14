@@ -256,7 +256,8 @@ def correr_episodio(
     de tramos nuevos por censura a izquierda. Las métricas de prevalencia y de kWh
     robados dependen de la política solo si el pueblo tiene dinámica.
     Un tramo que termina solo (μ, `info["salieron"]`) sigue contando como no encontrado, se informa aparte en
-    `pct_tramos_terminados_solos` y en la demora censurada vale lo que robó sin ser encontrado (no 104).
+    `pct_tramos_terminados_solos` (0 y no NaN si μ = 0) y en la demora censurada vale lo que
+    robó sin ser encontrado (no 104).
     Sobre las denuncias (#58, NaN si no se pueden calcular): `pct_visitas_denunciadas` es el % de visitas
     a casas denunciadas esa semana; `denuncias_por_mil_semana` y `pct_denuncias_con_robo` salen de las
     denuncias de cada semana (volumen cada 1000 casas y P(roba | denuncia)); `pct_hallazgos_conexion_directa`

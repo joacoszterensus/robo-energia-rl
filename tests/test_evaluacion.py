@@ -619,7 +619,10 @@ def test_resumir_por_paso_y_elegir_corte():
                 "aciertos_pct": acierto,
             })
     curva = evaluacion.resumir_por_paso(filas)
-    assert [fila["paso"] for fila in curva] == [1, 2, 3]
+    pasos = []
+    for fila in curva:
+        pasos.append(fila["paso"])
+    assert pasos == [1, 2, 3]
     assert curva[1]["aciertos_pct_media"] == pytest.approx(14.7)
 
     elegido = evaluacion.elegir_corte(curva, "aciertos_pct", 0.5)

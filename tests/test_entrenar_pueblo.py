@@ -280,6 +280,15 @@ def test_armar_tareas_rechaza_cada_checkpoint_invalido():
             modulo.armar_tareas(config, Path("hist"), Path("corrida"), "cpu")
 
 
+def test_armar_tareas_rechaza_corte_invalido():
+    for invalido in ("aciertos_pct", {"metrica": "retorno"}, {"tolerancia": -1}, {"tolerancia": True}):
+        config = yaml.safe_load((RAIZ / "configs" / "pueblo_e005.yaml").read_text(encoding="utf-8"))
+        config.update(hilos=1, escala_recompensa=1.0, splits_efectivos={"entrenamiento": [5]})
+        config["entrenamiento"]["corte"] = invalido
+        with pytest.raises(ValueError, match="corte"):
+            modulo.armar_tareas(config, Path("hist"), Path("corrida"), "cpu")
+
+
 def test_pasos_por_metodo():
     config = yaml.safe_load((RAIZ / "configs" / "pueblo_e005.yaml").read_text(encoding="utf-8"))
     config.update(

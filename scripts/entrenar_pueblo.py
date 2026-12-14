@@ -54,7 +54,7 @@ sys.path.insert(0, str(RAIZ / "src"))
 
 from robo_energia.datos import DatasetNormalizado, Normalizador  # noqa: E402
 from robo_energia.evaluacion import (  # noqa: E402
-    METRICA_CORTE, TOLERANCIA_CORTE, elegir_corte, evaluar_politicas, fabrica_de_pueblos, politicas_de_modelo,
+    METRICA_CORTE, METRICAS_CORTE, TOLERANCIA_CORTE, elegir_corte, evaluar_politicas, fabrica_de_pueblos, politicas_de_modelo,
     referencias, resumir, resumir_por_paso, sin_estimador,
 )
 from robo_energia.historial import PUEBLOS_VALIDACION, DatasetHistorial, splits_efectivos  # noqa: E402
@@ -243,11 +243,10 @@ def evaluar_cortes(
     for filas in correr_tareas(evaluar_corte, tareas, config.get("trabajos", 1)):
         metricas.extend(filas)
     corte = config["entrenamiento"].get("corte") or {}
-    cortes = elegir_corte(
-        resumir_por_paso(metricas), corte.get("metrica", METRICA_CORTE), corte.get("tolerancia", TOLERANCIA_CORTE),
-    )
+    curva = resumir_por_paso(metricas)
+    cortes = elegir_corte(curva, corte.get("metrica", METRICA_CORTE), corte.get("tolerancia", TOLERANCIA_CORTE))
     guardar_csv(corrida / "cortes_metricas.csv", metricas)
-    guardar_csv(corrida / "curva_validacion.csv", resumir_por_paso(metricas))
+    guardar_csv(corrida / "curva_validacion.csv", curva)
     guardar_csv(corrida / "corte_validacion.csv", cortes)
     print("\nCorte elegido en validación (primer paso a la tolerancia del máximo):")
     for fila in cortes:
@@ -272,6 +271,20 @@ def aplicar_opciones(config: dict, args: argparse.Namespace) -> None:
             config[clave] = getattr(args, clave)
 
 
+def validar_corte(corte) -> None:
+    """`entrenamiento.corte` es null o {metrica, tolerancia}: se revisa antes de entrenar, no al evaluar."""
+    if corte is None:
+        return
+    if not isinstance(corte, dict):
+        raise ValueError("entrenamiento.corte debe ser null o un mapa con metrica y tolerancia.")
+    metrica = corte.get("metrica", METRICA_CORTE)
+    tolerancia = corte.get("tolerancia", TOLERANCIA_CORTE)
+    if metrica not in METRICAS_CORTE:
+        raise ValueError(f"entrenamiento.corte.metrica debe ser una de {METRICAS_CORTE}.")
+    if isinstance(tolerancia, bool) or not isinstance(tolerancia, (int, float)) or tolerancia < 0:
+        raise ValueError("entrenamiento.corte.tolerancia debe ser un número mayor o igual que 0.")
+
+
 def armar_tareas(config: dict, historial: Path, corrida: Path, dispositivo: str) -> list[dict]:
     """Una tarea de entrenamiento por (semilla, método), sobre los pueblos de ajuste."""
     ent = config["entrenamiento"]
@@ -283,6 +296,7 @@ def armar_tareas(config: dict, historial: Path, corrida: Path, dispositivo: str)
         isinstance(cada_checkpoint, bool) or not isinstance(cada_checkpoint, int) or cada_checkpoint <= 0
     ):
         raise ValueError("entrenamiento.cada_checkpoint debe ser null o un entero positivo.")
+    validar_corte(ent.get("corte"))
     tareas = []
     for semilla in config["semillas"]:
         for nombre, params_config in config["metodos"].items():

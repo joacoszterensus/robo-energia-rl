@@ -252,6 +252,7 @@ def test_diferencias_entre_corridas(tmp_path):
         carpeta = tmp_path / nombre
         (carpeta / "modelos").mkdir(parents=True)
         torch.save({"estado": {"w": torch.ones(3)}, "pasos": 4}, carpeta / "modelos" / "m.pt")
+        (carpeta / "entrenamiento.csv").write_text("metodo,paso,seg_por_paso\niql,2,0.1\n", encoding="utf-8")
         (carpeta / "metricas.csv").write_text(f"politica,aciertos_pct,segundos\nazar,10,{segundos}\n", encoding="utf-8")
         carpetas.append(carpeta)
     a, b = carpetas
@@ -259,3 +260,20 @@ def test_diferencias_entre_corridas(tmp_path):
 
     torch.save({"estado": {"w": torch.zeros(3)}, "pasos": 4}, b / "modelos" / "m.pt")
     assert registro.diferencias_entre_corridas(a, b) == ["modelos/m.pt"]
+
+
+def test_diferencias_entre_corridas_no_da_falso_positivo(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    assert registro.diferencias_entre_corridas(tmp_path / "a", tmp_path / "b") != []
+    assert registro.diferencias_entre_corridas(tmp_path / "x", tmp_path / "y") != []
+
+
+def test_test_rechaza_dos_metodos_iguales_salvo_los_pasos(monkeypatch):
+    monkeypatch.setattr(registro, "verificar_config_congelada", lambda ruta, config: "abc")
+    config = {"congelada": True, "metodos": {"iql": {"tipo": "iql", "beta": 10.0, "pasos": 5000},
+                                             "iql_otro": {"tipo": "iql", "beta": 10.0, "pasos": 10000}}}
+    with pytest.raises(ValueError, match="varios cortes"):
+        registro.revisar_protocolo(config, "c.yaml", "test", [])
+    config["metodos"]["iql_otro"]["beta"] = 30.0
+    registro.revisar_protocolo(config, "c.yaml", "test", [])

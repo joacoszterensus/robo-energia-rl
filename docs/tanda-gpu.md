@@ -6,7 +6,24 @@ de WSL2 con el driver de NVIDIA de Windows (no se instala CUDA dentro de Ubuntu)
 para Windows nativo.
 
 Variables que usa el doc (reemplazarlas por los valores reales): `MAC=usuario@ip-de-la-mac`,
-`ESCRITORIO=usuario@ip-del-escritorio`, `REPO=~/TPF_RL`.
+`ESCRITORIO=usuario@ip-del-escritorio`. En el escritorio (Ubuntu) el repo está en `REPO=~/TPF_RL`; en los comandos
+que se corren desde la Mac, como `rsync`, usar `REPO=TPF_RL` (rsync lo toma relativo al home remoto) o
+`REPO='~/TPF_RL'` con comillas simples: sin ellas, la Mac expande `~` a su propio home.
+
+## Estimación de horas
+
+Sale de ≈ 40 ms por paso para IQL y ≈ 20 ms por paso para BC y DQN, en una GPU tipo RTX 3060 a 4070 con 3 procesos
+(rango razonable ×0,7 a ×1,5). El paso 6 la reemplaza por lo medido.
+
+| Config | Horas |
+|---|---:|
+| `prod_e005` | ≈ 7 |
+| `prod_e000` | ≈ 5,2 |
+| `prod_e020` | ≈ 5,2 |
+| `prod_e005_gamma0` | ≈ 3,5 |
+| `prod_e005_gamma0_semana` | ≈ 1,9 |
+| **Total** | **≈ 23 (rango 16 a 34)** |
+| `prod_e005_tasa_objetivo` (opcional) | ≈ 7 |
 
 ## 0. Requisitos
 
@@ -22,10 +39,21 @@ Variables que usa el doc (reemplazarlas por los valores reales): `MAC=usuario@ip
 2. Abrir "Ubuntu" desde el menú de inicio, crear usuario y contraseña.
 3. Dentro de Ubuntu: `nvidia-smi`. Tiene que mostrar la placa y la versión de CUDA que soporta el driver. Si
    falla, actualizar el driver de NVIDIA en Windows y ejecutar `wsl --shutdown` en PowerShell.
-4. Paquetes: `sudo apt update && sudo apt install -y git tmux python3-venv python3-pip`. Revisar
+4. Paquetes: `sudo apt update && sudo apt install -y git gh tmux zip unzip python3-venv python3-pip`. Revisar
    `python3 --version`: tiene que ser 3.11 o 3.12 (Ubuntu 24.04 trae 3.12). Si es otra, instalar 3.11 con el PPA
    deadsnakes (`sudo add-apt-repository ppa:deadsnakes/ppa`, `sudo apt install python3.11 python3.11-venv`) y usar
    `python3.11` en el paso 3.
+5. Límite de memoria de WSL: por defecto WSL2 usa como máximo la mitad de la RAM de Windows. Con `TRABAJOS=3`
+   hacen falta ≈ 6 GB (más con más trabajos). Crear `%UserProfile%\.wslconfig` en Windows con
+
+   ```ini
+   [wsl2]
+   memory=16GB
+   networkingMode=mirrored
+   ```
+
+   y aplicar con `wsl --update` y `wsl --shutdown` en PowerShell. `networkingMode=mirrored` hace que WSL comparta la
+   IP de Windows, que sirve para entrar por SSH a Ubuntu (paso 4, opción A).
 
 ## 2. Clonar el repo en el filesystem de Linux
 
@@ -58,7 +86,7 @@ muestra `nvidia-smi`, por ejemplo `pip install torch --index-url https://downloa
 python -m pytest -q --ignore=tests/test_ecd_uy.py
 ```
 
-Faltan los consumos de ECD-UY: son esperables 5 errores en `tests/test_consumos_ecd_uy.py`.
+Acá `pyarrow` se instala con `requirements.txt`, así que esos tests tienen que pasar (en la Mac fallan 5 por falta de `pyarrow`).
 
 ## 4. Copiar desde la Mac lo que no está en git (solo si hace falta)
 
@@ -69,7 +97,8 @@ para reproducir el informe y para `--reevaluar` corridas viejas:
 - `data/processed/historial/` (≈ 61 MB): los historiales viejos `e000`, `e005`, `e020` y `e005_sin_vecinos`.
 
 Opción A, por red (hace falta `sudo apt install openssh-server` y `sudo service ssh start` en Ubuntu, y que la
-PC sea alcanzable por la IP; en WSL2 puede requerir reenviar el puerto desde Windows). Desde la Mac:
+PC sea alcanzable por la IP; con `networkingMode=mirrored` (paso 1) el puerto 22 de Ubuntu es el de la IP de
+Windows, y puede hacer falta abrirlo en el firewall de Windows). Desde la Mac:
 
 ```bash
 rsync -av runs/ $ESCRITORIO:$REPO/runs/
@@ -103,7 +132,7 @@ Dos corridas cortas iguales:
 export PYTHONPATH=src CUBLAS_WORKSPACE_CONFIG=:4096:8
 for r in a b; do
   python scripts/entrenar_pueblo.py --config configs/prod_e005.yaml --pasos 500 --semillas 0 \
-    --pueblos-test 2 --sin-copia --raiz-runs runs/verificacion_$r
+    --pueblos-test 2 --sin-copia --raiz-runs runs/verificacion_$r || exit 1
 done
 python scripts/analizar_resultados.py iguales runs/verificacion_a/* runs/verificacion_b/*
 ```
@@ -112,7 +141,7 @@ python scripts/analizar_resultados.py iguales runs/verificacion_a/* runs/verific
   entenderlo (por ejemplo, una operación de CUDA no determinista que torch no avisa).
 - El tiempo por paso sale de `[iql s0] listo: X ms por paso` y de la columna `seg_por_paso` de
   `runs/verificacion_a/*/entrenamiento.csv`. Estimación de horas: pasos × `seg_por_paso` por modelo, dividido por
-  los procesos en paralelo. Con un solo proceso la medición es optimista frente a 3 compartiendo la GPU.
+  los procesos en paralelo. Con `--semillas 0` corren 3 tareas en paralelo (BC, DQN e IQL, `trabajos: 3`); con las 3 semillas de la tanda serían 9 tareas en tandas de 3 y la GPU se reparte igual, así que la medición puede ser algo optimista.
 - Opcional: la misma corrida con `--dispositivo cpu`; se espera que difiera de la de GPU, solo se anota.
 - Borrar `runs/verificacion_*` después.
 
@@ -124,15 +153,7 @@ python scripts/analizar_resultados.py iguales runs/verificacion_a/* runs/verific
 - Si igual se reinicia: abrir Ubuntu otra vez y volver a correr el mismo comando de `tanda.sh` (paso 8); retoma.
 - WSL se apaga solo cuando no queda ninguna terminal abierta: dejar la ventana de Ubuntu abierta, o usar `tmux`
   dentro de una terminal abierta (cerrar la ventana de la terminal apaga WSL aunque `tmux` esté corriendo).
-- Por defecto WSL2 usa como máximo la mitad de la RAM de Windows. Si hace falta más (≈ 6 GB para `TRABAJOS=3`, más
-  con más trabajos), crear `%UserProfile%\.wslconfig` en Windows con:
-
-  ```ini
-  [wsl2]
-  memory=16GB
-  ```
-
-  y aplicar con `wsl --shutdown` en PowerShell.
+- Memoria de WSL: ver `.wslconfig` en el paso 1.
 
 ## 8. Lanzar la tanda en segundo plano
 
@@ -152,8 +173,9 @@ bash scripts/tanda.sh 2>&1 | tee -a runs/tanda/tanda.log
   - `nvidia-smi` (en Ubuntu) y `ls runs/tanda/*.hecho`.
 - **Reanudar si se corta** (luz, reinicio): `cd $REPO && source .venv/bin/activate && bash scripts/tanda.sh`.
   Saltea las configs con `.hecho`. Borrar la carpeta a medias de la config cortada: es la que no tiene
-  `resumen.csv`.
-- Si se cortó solo la evaluación (hay `modelos/` completos pero no `resumen.csv`):
+  `corte_validacion.csv`. Si una config falla, la tanda se corta: arreglar el problema y volver a lanzar el mismo
+  comando.
+- Si se cortó solo la evaluación (hay `modelos/` completos pero no `corte_validacion.csv`):
   `python scripts/entrenar_pueblo.py --reevaluar runs/<corrida> --sin-copia`; esto también rehace la curva de
   validación. Después, `echo runs/<corrida> > runs/tanda/<nombre>.hecho` a mano.
 - La opcional se lanza aparte: `bash scripts/tanda.sh configs/prod_e005_tasa_objetivo.yaml`.
@@ -181,19 +203,21 @@ la corrida y el commit de la tanda en la bitácora (entrada "Qué se eligió en 
 - Escribir la config congelada (README, protocolo de #62: `congelada: true`, `cada_checkpoint: null`,
   `metodos.<m>.pasos` con el paso elegido, `pasos` igual al máximo de los elegidos y sin `corte`) y commitearla.
 - `tanda.sh` no pasa `--split test`; correr a mano, en la misma máquina:
-  `python scripts/entrenar_pueblo.py --config configs/<congelada>.yaml --split test --trabajos 3`.
+  `python scripts/entrenar_pueblo.py --config configs/<congelada>.yaml --split test --trabajos 3 --sin-copia`.
+  Con `--sin-copia` no se escribe en `outputs/results/` (así dos congeladas seguidas no dejan el árbol sucio);
+  copiar `resumen.csv` a mano. Usar el mismo entorno y la misma versión de torch que en validación.
 - Verificar que el modelo de test es igual al checkpoint elegido de validación:
 
   ```python
   import torch
   from robo_energia import registro
 
-  corte = torch.load("runs/<validacion>/checkpoints/iql_s0_p<paso>.pt", weights_only=True)
+  corte = torch.load("runs/<validacion>/checkpoints/iql_s0_p035000.pt", weights_only=True)
   final = torch.load("runs/<test>/modelos/iql_s0.pt", weights_only=True)
   print(registro.estructuras_iguales(corte["estado"], final["estado"]))
   ```
 
-  Tiene que imprimir `True`. Repetirlo para cada método y semilla en un bucle `for`.
+  (El paso del checkpoint lleva 6 dígitos: `p035000` es el paso 35.000.) Tiene que imprimir `True`. Repetirlo para cada método y semilla en un bucle `for`.
 
 ## Alternativa: Windows nativo (sin WSL2)
 
