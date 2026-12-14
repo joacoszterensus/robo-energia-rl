@@ -33,7 +33,6 @@ from robo_energia.datos import Normalizador  # noqa: E402
 from robo_energia.evaluacion import (  # noqa: E402
     SEMILLA_AZAR, SEMILLA_MUESTREO, evaluar_comportamiento, fabrica_de_pueblos, politicas_de_modelo, referencias,
 )
-from robo_energia.historial import PUEBLOS_VALIDACION, splits_efectivos  # noqa: E402
 from robo_energia.metodos import cargar_modelo  # noqa: E402
 from robo_energia.metodos.clasificador import fabrica_topk  # noqa: E402
 from robo_energia.registro import cargar_config, crear_corrida  # noqa: E402
@@ -164,7 +163,9 @@ def main(argv: list[str] | None = None) -> Path:
     evaluacion = config.get("evaluacion", {})
     split = evaluacion.get("split", "validacion")
     crear = fabrica_de_pueblos(manifiesto, split)
-    semillas = splits_efectivos(manifiesto, config.get("pueblos_validacion", PUEBLOS_VALIDACION))[split]
+    if "splits_efectivos" not in config:
+        parser.error("Corrida vieja: entrenó con los 50 pueblos, su validación no vale.")
+    semillas = config["splits_efectivos"][split]
     limite = args.pueblos_test if args.pueblos_test is not None else evaluacion.get("pueblos_test")
     if limite is not None and limite < 1:
         parser.error("--pueblos-test debe ser mayor que cero.")

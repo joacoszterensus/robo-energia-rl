@@ -1130,9 +1130,10 @@ se compila con tectonic (XeLaTeX). A4, 11 pt: 9 páginas de cuerpo y las referen
 
 ### 2026-12-14 — Protocolo de validación y reproducibilidad (#62, #64)
 **Síntoma.** Las elecciones (regla de no revisitar, política del titular, hiperparámetros) se hicieron
-mirando los 10 pueblos de test, que ya no sirven para estimar nada; IQL no tenía validación propia; y dos
-corridas iguales del clasificador no daban lo mismo, porque los empates se resolvían por índice y torch no
-era determinista.
+mirando los 10 pueblos de test, que ya no sirven para estimar nada; IQL no tenía validación propia; el GBM
+`prob` dio 13,0 % en la tabla principal y otro número en la corrida económica (causa sin verificar: se
+repiten las corridas en GCP); IQL dio 30,1 o 30,4 % según la máquina; y los empates se resolvían por menor
+índice, lo que sesga hacia las primeras casas y transformadores.
 
 **Qué cambió.**
 - **Splits desde el manifiesto, sin regenerar.** Ajuste = los primeros 40 pueblos del split `entrenamiento`;
@@ -1142,7 +1143,8 @@ era determinista.
 - **Test una sola vez.** `--split test` exige `congelada: true` en la config, el archivo commiteado y sin
   cambios (`registro.verificar_config_congelada`); el hash del archivo queda en `hash_config`. Una config
   congelada no se pisa desde la línea de comandos (`--pasos`, `--semillas`, `--historial`, `--pueblos-test`,
-  `--sin-revisita`) y `--reevaluar ... --split test` solo vale con corridas de una config congelada. Las
+  `--sin-revisita`) y `--reevaluar ... --split test` solo vale con corridas entrenadas con `--split test` (tienen
+  `hash_config`); una corrida se reevalúa en el split en que se evaluó. Las
   corridas viejas (entrenaron con los 50) no se reevalúan en validación.
 - **Test nuevo.** `configs/historial.yaml` pasa a 910000–910009 (nunca mirado). El test viejo 900000–900009
   quedó gastado. Los historiales actuales siguen con el viejo hasta regenerarlos (#57–#59).
@@ -1162,11 +1164,14 @@ era determinista.
 **Lo que falta (fuera de este cambio).**
 - Regenerar los historiales con el test 910000 tras #57–#59 y elegir de verdad en validación; congelar la
   primera config.
-- `evaluar_reglas.py` y `preparar_notebooks.py` (`SEMILLA_PUEBLO_SINTETICO = 900000`) siguen en el test viejo.
+- `evaluar_reglas.py` ahora tiene `--split` (validación por defecto); `preparar_notebooks.py`
+  (`SEMILLA_PUEBLO_SINTETICO = 900000`) sigue en el test viejo.
 - `calcular_escala_balance` usa los 50 pueblos de entrenamiento (solo afecta a `regla_balance`, que no
   entrena).
 - Temperatura y umbral de "no inspeccionar" todavía no existen como parámetros.
 - Correr el clasificador en GCP (deja `empates.csv`), repetir las dos corridas del GBM, verificar el modo
   determinista en CUDA y medir IQL entre máquinas con `entorno`. `PoliticaReglaFija` y el juguete siguen
   con argmax.
+- Con ECD-UY la validación usa el mismo grupo de hogares que el ajuste y el test usa hogares distintos: en
+  E7 la validación puede salir optimista frente al test.
 - Los números anteriores (40 contra 50 pueblos, validación, desempates) no son comparables con los nuevos.

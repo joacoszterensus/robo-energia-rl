@@ -245,7 +245,7 @@ mira una sola vez, con esa config:
 
 ```bash
 python scripts/entrenar_pueblo.py --config configs/<congelada>.yaml --split test
-python scripts/entrenar_pueblo.py --reevaluar runs/<corrida> --split test   # solo corridas de una config congelada
+python scripts/entrenar_pueblo.py --reevaluar runs/<corrida> --split test   # solo corridas entrenadas con --split test
 python scripts/analizar_resultados.py pareada runs/<corrida>               # contra criterio_e0 (criterio sin azar)
 ```
 
@@ -277,8 +277,9 @@ python scripts/entrenar_clasificador.py --config configs/<congelada>.yaml --spli
 Si ya tenés un historial sin `cobro_kwh`, regeneralo con `--sobrescribir`. La
 logística y el gradient boosting aprenden de las visitas registradas. Cada uno
 ordena las casas por probabilidad de hallazgo (`prob`) o por kWh esperados de
-cobro (`valor`). El resumen del split evaluado (validación por defecto, con sufijo `_validacion`) queda en
-[`outputs/results/clasificador_e005.csv`](outputs/results/clasificador_e005.csv).
+cobro (`valor`). El resumen de validación (el split por defecto) queda en
+`outputs/results/clasificador_e005_validacion.csv`; `clasificador_e005.csv` es el de test (hoy, el
+resultado viejo sobre el test gastado).
 La corrida guarda también `clasificacion.csv` con AUC y log-loss sobre las visitas
 del historial y la precisión semanal top-3 en el simulador, en el split evaluado, y `empates.csv` con
 qué tan seguido empatan los puntajes (los empates se sortean con semilla).
@@ -300,7 +301,7 @@ PYTHONPATH=src python scripts/generar_historial.py --config configs/historial.ya
 PYTHONPATH=src python scripts/evaluar_reglas.py --historial data/processed/historial/e005
 ```
 
-Copia el resumen a `outputs/results/reglas_<variante>.csv`. Con `--solo-referencias` evalúa solo azar,
+Copia el resumen a `outputs/results/reglas_<variante>_validacion.csv` (con `--split test`, sin sufijo). Con `--solo-referencias` evalúa solo azar,
 criterio y oráculo y deja `outputs/results/referencias_<variante>.csv`. Ninguna regla supera al criterio sin
 exploración (20,2 %); IQL muestreada acierta 30,1 %.
 
