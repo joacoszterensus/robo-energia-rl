@@ -2,7 +2,8 @@ import numpy as np
 import pytest
 import torch
 
-from robo_energia.datos import DatasetNormalizado, DatasetOffline, Normalizador, TIPOS_PUEBLO
+from conftest import tipos_de
+from robo_energia.datos import DatasetNormalizado, DatasetOffline, Normalizador
 from robo_energia.historial import DatasetHistorial
 from robo_energia.juguete import generar_historial, PuebloJuguete
 from robo_energia.metodos import (
@@ -207,12 +208,31 @@ def test_sin_revisita_nunca_elige_casa_con_memoria_si_hay_otra():
 _PARAMS = {"bc": {"tipo": "bc"}, "dqn": {"tipo": "dqn"}, "iql": {"tipo": "iql", "tau": 0.7, "beta": 10.0}}
 
 
+def test_checkpoint_verifica_las_features(tmp_path, escribir_historial):
+    manifiesto = escribir_historial(tmp_path / "hist")
+    nombres = tuple(manifiesto["features"])
+    ds = DatasetHistorial(tmp_path / "hist", "entrenamiento")
+    norm = Normalizador.ajustar(ds.matriz_features(), nombres, tipos_de(nombres))
+    metodo = crear_metodo("bc", _PARAMS["bc"], len(nombres))
+    ruta = tmp_path / "modelo.pt"
+    datos = dict(nombre="bc", tipo="bc", params=_PARAMS["bc"], metodo=metodo, normalizador=norm, semilla=0, pasos=1)
+    with pytest.raises(ValueError, match="features distintas"):
+        guardar_modelo(ruta, nombres_features=nombres[::-1], **datos)
+
+    guardar_modelo(ruta, nombres_features=nombres, **datos)
+    cargar_modelo(ruta, nombres_features=nombres)
+    with pytest.raises(ValueError, match="otras features"):
+        cargar_modelo(ruta, nombres_features=nombres[::-1])
+    with pytest.raises(ValueError, match="otras features"):
+        cargar_modelo(ruta, nombres_features=nombres[:-1])
+
+
 @pytest.mark.parametrize("tipo", ["bc", "dqn", "iql"])
 def test_guardar_cargar_da_la_misma_politica(tipo, tmp_path, escribir_historial):
     manifiesto = escribir_historial(tmp_path / "hist")
     nombres = tuple(manifiesto["features"])
     ds = DatasetHistorial(tmp_path / "hist", "entrenamiento")
-    norm = Normalizador.ajustar(ds.matriz_features(), nombres, TIPOS_PUEBLO)
+    norm = Normalizador.ajustar(ds.matriz_features(), nombres, tipos_de(nombres))
 
     torch.manual_seed(0)
     metodo = crear_metodo(tipo, _PARAMS[tipo], len(nombres))

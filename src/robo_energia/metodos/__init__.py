@@ -39,6 +39,8 @@ def guardar_modelo(
     nombres_features: Sequence[str], semilla: int, pasos: int,
 ) -> None:
     """Guarda con `torch.save` un dict plano con los pesos de `metodo.modulos()` pasados a CPU."""
+    if tuple(normalizador.nombres) != tuple(nombres_features):
+        raise ValueError("El normalizador y el modelo tienen features distintas.")
     ruta = Path(ruta)
     ruta.parent.mkdir(parents=True, exist_ok=True)
     estado = {}
@@ -67,8 +69,13 @@ def guardar_modelo(
     )
 
 
-def cargar_modelo(ruta: Path, dispositivo: str = "cpu") -> tuple[Any, Normalizador, dict]:
+def cargar_modelo(
+    ruta: Path, dispositivo: str = "cpu", nombres_features: Sequence[str] | None = None
+) -> tuple[Any, Normalizador, dict]:
     """Reconstruye el método de un checkpoint, con las redes en `eval()`.
+
+    Si se pasa `nombres_features` (las del pueblo donde se va a evaluar), verifica que el checkpoint se
+    entrenó con las mismas, en el mismo orden.
 
     Devuelve `(metodo, normalizador, meta)`, con `meta` = el resto del checkpoint
     (nombre, tipo, semilla, pasos, nombres de las features).
@@ -84,6 +91,10 @@ def cargar_modelo(ruta: Path, dispositivo: str = "cpu") -> tuple[Any, Normalizad
         red.load_state_dict(datos["estado"][nombre])
         red.eval()
     normalizador = Normalizador.desde_dict(datos["normalizador"])
+    if nombres_features is not None:
+        esperadas = tuple(nombres_features)
+        if tuple(datos["nombres_features"]) != esperadas or tuple(normalizador.nombres) != esperadas:
+            raise ValueError(f"{ruta} se entrenó con otras features que las del pueblo.")
     meta = {}
     for clave, valor in datos.items():
         if clave not in ("estado", "normalizador"):

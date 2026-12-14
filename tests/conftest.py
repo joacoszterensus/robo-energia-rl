@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 import torch
 
+from robo_energia.datos import TIPOS_PUEBLO
 from robo_energia.historial import (
     ConfigCriterio, crear_manifiesto, generar_pueblo, guardar_manifiesto, guardar_pueblo,
 )
@@ -23,6 +24,14 @@ CRITERIO_CHICO = ConfigCriterio(epsilon=0.1)
 SEMILLA_CRITERIO_CHICO = 7
 
 
+def tipos_de(nombres):
+    """Tipos de normalización de `TIPOS_PUEBLO` para las features `nombres`, en orden."""
+    tipos = {}
+    for nombre in nombres:
+        tipos[nombre] = TIPOS_PUEBLO[nombre]
+    return tipos
+
+
 @pytest.fixture(autouse=True)
 def restaurar_modo_determinista():
     """`fijar_determinismo` prende un modo global de torch: que no se filtre a otros tests."""
@@ -35,13 +44,13 @@ def restaurar_modo_determinista():
 def escribir_historial():
     """Devuelve una función que genera y guarda pueblos en ambos splits y el manifiesto."""
 
-    def _escribir(carpeta, entrenamiento=(5, 6), test=(99,)):
+    def _escribir(carpeta, entrenamiento=(5, 6), test=(99,), parametros=PARAMETROS_CHICO):
         for split, semillas in (("entrenamiento", entrenamiento), ("test", test)):
             for semilla in semillas:
-                arrays = generar_pueblo(PARAMETROS_CHICO, CRITERIO_CHICO, semilla, SEMILLA_CRITERIO_CHICO)
+                arrays = generar_pueblo(parametros, CRITERIO_CHICO, semilla, SEMILLA_CRITERIO_CHICO)
                 guardar_pueblo(carpeta / split / f"pueblo_{semilla}.npz", arrays)
         manifiesto = crear_manifiesto(
-            PARAMETROS_CHICO, CRITERIO_CHICO, SEMILLA_CRITERIO_CHICO,
+            parametros, CRITERIO_CHICO, SEMILLA_CRITERIO_CHICO,
             {"entrenamiento": list(entrenamiento), "test": list(test)},
         )
         guardar_manifiesto(carpeta, manifiesto)
