@@ -141,7 +141,11 @@ _VISITAS_PREVIAS_PRIOR = 20
 
 @dataclass(frozen=True, kw_only=True)
 class ConfiguracionPueblo:
-    """Parámetros del episodio y de la receta de robo."""
+    """Parámetros del episodio y de la receta de robo.
+
+    `fraccion_robo_sin_medidor` y `prob_denuncia_con_robo` solo se usan sin `robo_por_casa`
+    (la segunda, con `robo_por_casa`, es el valor por defecto de las dos probabilidades por tipo).
+    """
 
     n_transformadores: int = 20
     casas_por_transformador: int = 100
@@ -177,6 +181,11 @@ class ConfiguracionPueblo:
     costo_visita: float = 30000.0  # ARS por visita, a confirmar
     recetas_robo: str = "fija"
     usar_cambio_consumo: bool = False
+    robo_por_casa: bool = False  # #58: tipo (medidor o conexión directa) e intensidad por casa
+    fraccion_conexion_directa: float = 0.30  # con robo_por_casa: fracción de casas que roban colgándose de la red
+    concentracion_intensidad: float = 10.0  # con robo_por_casa: κ de la Beta de la intensidad (media 1 − fraccion_facturada)
+    prob_denuncia_conexion_directa: float | None = None  # None ⇒ prob_denuncia_con_robo
+    prob_denuncia_medidor: float | None = None  # None ⇒ prob_denuncia_con_robo
 
     def __post_init__(self) -> None:
         for nombre in (
@@ -203,6 +212,7 @@ class ConfiguracionPueblo:
             "prevalencia", "fraccion_facturada", "descuento_entre_semanas",
             "prob_denuncia_con_robo", "prob_denuncia_sin_robo", "fraccion_robo_sin_medidor",
             "prob_retorno_hallado", "fraccion_cobro", "tasa_entrada_ladrones", "tasa_salida_ladrones",
+            "fraccion_conexion_directa",
         ):
             if not 0 <= getattr(self, nombre) <= 1:
                 raise ValueError(f"{nombre} debe estar entre 0 y 1.")
@@ -212,7 +222,7 @@ class ConfiguracionPueblo:
         for nombre in (
             "usar_balance", "usar_memoria_inspeccion", "frenar_hallados", "efecto_vecinos",
             "reponer_ladrones", "cobro_retroactivo",
-            "factura_mes_cerrado", "usar_cambio_consumo",
+            "factura_mes_cerrado", "usar_cambio_consumo", "robo_por_casa",
         ):
             if not isinstance(getattr(self, nombre), (bool, np.bool_)):
                 raise ValueError(f"{nombre} debe ser booleano.")
@@ -225,6 +235,20 @@ class ConfiguracionPueblo:
         for nombre in ("tarifa_kwh", "costo_visita"):
             if not np.isfinite(getattr(self, nombre)) or getattr(self, nombre) < 0:
                 raise ValueError(f"{nombre} debe ser finito y mayor o igual a 0.")
+        for nombre in ("prob_denuncia_conexion_directa", "prob_denuncia_medidor"):
+            valor = getattr(self, nombre)
+            if valor is None:
+                continue
+            if not 0 <= valor <= 1:
+                raise ValueError(f"{nombre} debe estar entre 0 y 1.")
+            if not self.robo_por_casa:
+                raise ValueError("Las probabilidades de denuncia por tipo requieren robo_por_casa.")
+        if not np.isfinite(self.concentracion_intensidad) or self.concentracion_intensidad <= 0:
+            raise ValueError("concentracion_intensidad debe ser finita y mayor que 0.")
+        if self.robo_por_casa and self.recetas_robo == "tdd2022":
+            raise ValueError("robo_por_casa y las recetas tdd2022 son excluyentes.")
+        if self.robo_por_casa and not 0 < self.fraccion_facturada < 1:
+            raise ValueError("robo_por_casa necesita una fraccion_facturada entre 0 y 1 (sin los extremos).")
         if not 0 <= self.perdida_tecnica < 1:
             raise ValueError("perdida_tecnica debe ser mayor o igual a 0 y menor que 1.")
         if not np.isfinite(self.ruido_balance_relativo) or self.ruido_balance_relativo < 0:
@@ -269,6 +293,8 @@ class Pueblo:
     Cada inspección revela si la casa roba. Los robos persisten todo el episodio
     (salvo que haya dinámica: frenos, reposición o entrada y salida de ladrones)
     y la casa vuelve a estar disponible al comenzar la siguiente semana.
+    Con `robo_por_casa`, cada casa tiene un tipo de robo fijo (medidor o conexión directa) y una
+    intensidad Beta; las denuncias dependen del tipo (#58).
     Las denuncias se generan al comenzar cada semana. Los antecedentes y la
     tasa de la zona resumen las inspecciones de las semanas anteriores.
     """
@@ -314,9 +340,9 @@ class Pueblo:
         self._prevalencias = [float(self._robando.mean())]
         self._robo_total_kwh = 0.0
 
-        # La séptima semilla es para ECD-UY y la octava para la entrada y salida de ladrones;
-        # las anteriores conservan su posición.
-        semillas = np.random.SeedSequence(seed).spawn(8)
+        # La séptima semilla es para ECD-UY, la octava para la entrada y salida de ladrones y la
+        # novena para el tipo y la intensidad del robo; las anteriores conservan su posición.
+        semillas = np.random.SeedSequence(seed).spawn(9)
         if self._consumos_hogares is None:
             consumo_tipico = rng.lognormal(mean=np.log(250), sigma=0.45, size=config.n_casas)
             meses = np.arange(config.meses_por_episodio)[:, None]
@@ -333,6 +359,8 @@ class Pueblo:
 
         self._rng_dinamica = np.random.default_rng(semillas[3])
         self._rng_entrada_salida = np.random.default_rng(semillas[7])
+        if config.robo_por_casa:
+            self._sortear_tipo_e_intensidad(np.random.default_rng(semillas[8]))
         self._consumo_base = consumo_base
         self._consumo_tipico = consumo_tipico
         forma = (config.meses_por_episodio, config.n_casas)
@@ -357,6 +385,8 @@ class Pueblo:
             self._facturas_receta = np.zeros(forma)
             self._robo_previo_kwh = np.zeros(config.n_casas)
             self._asignar_recetas(iniciales)
+        elif config.robo_por_casa:
+            self._robo_previo_kwh = consumo_tipico * self._intensidad
         else:
             self._robo_previo_kwh = consumo_tipico * (1 - config.fraccion_facturada)
         if config.cobro_retroactivo:
@@ -382,6 +412,21 @@ class Pueblo:
         self._visitas = 0
         return self._observacion(0)
 
+    def _sortear_tipo_e_intensidad(self, rng: np.random.Generator) -> None:
+        """Sortea el tipo de robo, la intensidad y la prob. de denuncia de cada casa (fijos en el episodio)."""
+        config = self.configuracion
+        self._conexion_directa = rng.random(config.n_casas) < config.fraccion_conexion_directa
+        media = 1 - config.fraccion_facturada
+        k = config.concentracion_intensidad
+        self._intensidad = rng.beta(media * k, (1 - media) * k, size=config.n_casas)
+        directa = config.prob_denuncia_conexion_directa
+        if directa is None:
+            directa = config.prob_denuncia_con_robo
+        medidor = config.prob_denuncia_medidor
+        if medidor is None:
+            medidor = config.prob_denuncia_con_robo
+        self._prob_denuncia_robo = np.where(self._conexion_directa, directa, medidor)
+
     def step(self, casa: int) -> tuple[Observacion, float, float, bool, dict]:
         """Inspecciona una casa disponible y devuelve la transición.
 
@@ -393,6 +438,7 @@ class Pueblo:
         y `cobro_kwh` informan la recompensa económica y la energía cobrada, y
         la recompensa devuelta es la que indica `configuracion.recompensa`.
         La `verdad` se arma antes del cierre de semana, sin los cambios de esa semana.
+        Con `robo_por_casa`, `conexion_directa` dice si la casa visitada roba colgándose de la red.
         """
         config = self.configuracion
         if self._visitas is None or self._visitas == config.visitas_por_episodio:
@@ -432,6 +478,8 @@ class Pueblo:
             "verdad": verdad,
             "r_simple": r_simple,
         }
+        if config.robo_por_casa:
+            info["conexion_directa"] = bool(self._conexion_directa[casa])
         recompensa = r_simple
         if config.usar_balance:
             info["balances_cerrados_kwh"] = {}
@@ -509,7 +557,11 @@ class Pueblo:
             self._meses_facturados += 1
 
     def _facturar_mes(self, mes: int) -> None:
-        """Fija factura, promedio, balance y robo del mes con la foto de quién roba al abrirlo."""
+        """Fija factura, promedio, balance y robo del mes con la foto de quién roba al abrirlo.
+
+        Con `robo_por_casa`, la intensidad `q` de cada casa es kWh robados por kWh base: el medidor
+        adulterado factura (1 − q)·base y el colgado factura la base, pero se le entrega (1 + q)·base.
+        """
         config = self.configuracion
         foto = self._robando.copy()
         base = self._consumo_base[mes]
@@ -523,6 +575,13 @@ class Pueblo:
                 fuera_medidor = config.fraccion_robo_sin_medidor * robo
                 consumo_entregado = base + fuera_medidor
                 factura = base - (1 - config.fraccion_robo_sin_medidor) * robo
+        elif config.robo_por_casa:
+            robo = base * self._intensidad * foto
+            self._robo_kwh[mes] = robo
+            # El medidor adulterado factura menos; el colgado factura normal y consume por fuera del medidor.
+            adulterado = foto & ~self._conexion_directa
+            factura[adulterado] -= robo[adulterado]
+            consumo_entregado = base + robo * self._conexion_directa
         else:
             self._robo_kwh[mes] = base * (1 - config.fraccion_facturada) * foto
             if config.usar_balance:
@@ -649,9 +708,10 @@ class Pueblo:
     def _refrescar_denuncias(self) -> None:
         """Sortea las denuncias de la semana: más probables en las casas que roban."""
         config = self.configuracion
-        probabilidades = np.where(
-            self._robando, config.prob_denuncia_con_robo, config.prob_denuncia_sin_robo
-        )
+        con_robo = config.prob_denuncia_con_robo
+        if config.robo_por_casa:
+            con_robo = self._prob_denuncia_robo
+        probabilidades = np.where(self._robando, con_robo, config.prob_denuncia_sin_robo)
         self._denuncias = self._rng_denuncias.random(config.n_casas) < probabilidades
 
     def _actualizar_historial(self) -> None:

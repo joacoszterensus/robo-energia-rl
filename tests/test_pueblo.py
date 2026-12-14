@@ -1352,3 +1352,174 @@ def test_hallados_frenados_no_salen_ni_entran_hasta_que_vence_el_freno():
     despues = pueblo.verdad_oraculo()
     assert despues[halladas].all()
     np.testing.assert_array_equal(despues[resto], ~antes[resto])
+
+
+# Robo distinto por casa y denuncias según el tipo (#58)
+
+_ROBO_CHICO = dict(
+    n_transformadores=3, casas_por_transformador=4, visitas_por_semana=1, semanas_por_anio=12,
+    prevalencia=0.5, usar_balance=True, ruido_balance_relativo=0, robo_por_casa=True,
+    fraccion_conexion_directa=0.5,
+)
+
+
+def _pueblo_con_los_dos_tipos(**extra):
+    """Pueblo chico con al menos un ladrón de cada tipo (busca la semilla)."""
+    for semilla in range(50):
+        pueblo = Pueblo(**_ROBO_CHICO, **extra)
+        pueblo.reset(semilla)
+        verdad = pueblo.verdad_oraculo()
+        if (verdad & pueblo._conexion_directa).any() and (verdad & ~pueblo._conexion_directa).any():
+            return pueblo, semilla
+    pytest.fail("Ninguna semilla da ladrones de los dos tipos.")
+
+
+def test_robo_por_casa_cierra_factura_balance_y_robo_por_tipo():
+    pueblo, semilla = _pueblo_con_los_dos_tipos()
+    obs = pueblo.reset(semilla)
+    verdad = pueblo.verdad_oraculo()
+    activo = verdad.astype(float)
+    q = pueblo._intensidad
+    directa = pueblo._conexion_directa
+    for mes in range(3):
+        base = pueblo._consumo_base[mes]
+        factura = obs.features[:, 0]
+        esperada = base * (1 - q * activo * ~directa)
+        np.testing.assert_allclose(factura, esperada, rtol=1e-6)
+        np.testing.assert_allclose(factura[directa], base[directa], rtol=1e-6)
+        np.testing.assert_allclose(factura[~verdad], base[~verdad], rtol=1e-6)
+        robo = base * q * activo
+        np.testing.assert_allclose(pueblo._robo_kwh[mes], robo)
+        obs, _, _, _, info = pueblo.step(0)
+        np.testing.assert_allclose(
+            info["balances_cerrados_kwh"][mes + 1], robo.reshape(3, 4).sum(axis=1), atol=1e-9,
+        )
+
+
+def test_cobro_por_casa_usa_la_intensidad_de_la_casa():
+    pueblo, semilla = _pueblo_con_los_dos_tipos(cobro_retroactivo=True)
+    pueblo.reset(semilla)
+    verdad = pueblo.verdad_oraculo()
+    limpia = int(np.flatnonzero(~verdad)[0])
+    for directa in (True, False):
+        pueblo.reset(semilla)
+        candidatos = np.flatnonzero(verdad & (pueblo._conexion_directa == directa))
+        ladron = int(candidatos[0])
+        pueblo._meses_previos[ladron] = 4
+        robos = 0.0
+        for mes in range(2):
+            robos += pueblo._robo_kwh[mes, ladron]
+            pueblo.step(limpia)
+        previo = 4 * pueblo._consumo_tipico[ladron] * pueblo._intensidad[ladron]
+        _, _, _, _, info = pueblo.step(ladron)
+        assert info["cobro_kwh"] == pytest.approx(0.5 * (robos + previo))
+
+
+def test_tipo_e_intensidad_siguen_la_config_y_no_cambian_en_el_episodio():
+    grande = Pueblo(n_transformadores=100, casas_por_transformador=100, robo_por_casa=True)
+    grande.reset(3)
+    q = grande._intensidad
+    media = 0.35
+    kappa = 10
+    assert q.mean() == pytest.approx(media, abs=0.01)
+    assert q.var() == pytest.approx(media * (1 - media) / (kappa + 1), rel=0.1)
+    assert 0 < q.min() and q.max() < 1
+    assert grande._conexion_directa.mean() == pytest.approx(0.30, abs=0.02)
+    otro = Pueblo(n_transformadores=100, casas_por_transformador=100, robo_por_casa=True)
+    otro.reset(3)
+    np.testing.assert_array_equal(otro._intensidad, q)
+    np.testing.assert_array_equal(otro._conexion_directa, grande._conexion_directa)
+    otro.reset(4)
+    assert not np.array_equal(otro._intensidad, q)
+
+    chico = Pueblo(
+        n_transformadores=3, casas_por_transformador=10, prevalencia=0.3, robo_por_casa=True,
+        frenar_hallados=True, efecto_vecinos=True, hallazgos_por_vecino_frenado=1,
+        tasa_entrada_ladrones=0.05, tasa_salida_ladrones=0.05, anios=2,
+    )
+    chico.reset(1)
+    q0 = chico._intensidad.copy()
+    d0 = chico._conexion_directa.copy()
+    oraculo = PoliticaOraculo(chico.verdad_oraculo)
+    obs = chico._observacion(0)
+    done = False
+    while not done:
+        obs, _, _, done, _ = chico.step(oraculo.elegir(obs))
+        np.testing.assert_array_equal(chico._intensidad, q0)
+        np.testing.assert_array_equal(chico._conexion_directa, d0)
+
+
+def test_robo_por_casa_no_mueve_los_sorteos_existentes():
+    base = {**_parametros_dinamica(), "reponer_ladrones": False, "usar_balance": True}
+    base = {**base, "tasa_entrada_ladrones": 0.001, "tasa_salida_ladrones": 0.01}
+    sin = Pueblo(**base)
+    con = Pueblo(**base, robo_por_casa=True)
+    obs_sin, obs_con = sin.reset(0), con.reset(0)
+    indice = sin.nombres_features.index("denuncia_semana")
+    oraculo = PoliticaOraculo(sin.verdad_oraculo)
+    done = False
+    while not done:
+        np.testing.assert_array_equal(sin.verdad_oraculo(), con.verdad_oraculo())
+        np.testing.assert_array_equal(obs_sin.features[:, indice], obs_con.features[:, indice])
+        np.testing.assert_array_equal(sin._consumo_base, con._consumo_base)
+        np.testing.assert_array_equal(sin._ruido_estandar, con._ruido_estandar)
+        np.testing.assert_array_equal(sin._meses_previos, con._meses_previos)
+        casa = oraculo.elegir(obs_sin)
+        obs_sin, _, _, done, _ = sin.step(casa)
+        obs_con, _, _, _, _ = con.step(casa)
+
+
+@pytest.mark.parametrize("semilla", [0, 1, 2])
+def test_robo_por_casa_apagado_explicito_conserva_la_huella(semilla):
+    apagado = dict(robo_por_casa=False, fraccion_conexion_directa=0.3, concentracion_intensidad=10.0)
+    assert _huella(apagado, semilla) == HUELLAS_V0[semilla]
+    assert _huella({**_parametros_dinamica(), **apagado}, semilla) == HUELLAS_DINAMICA[semilla]
+
+
+@pytest.mark.parametrize("directa", [True, False])
+def test_denuncias_segun_el_tipo(directa):
+    pueblo = Pueblo(
+        n_transformadores=3, casas_por_transformador=10, prevalencia=0.3, robo_por_casa=True,
+        prob_denuncia_conexion_directa=float(directa), prob_denuncia_medidor=float(not directa),
+        prob_denuncia_sin_robo=0.0, tasa_entrada_ladrones=0.05, tasa_salida_ladrones=0.05, anios=2,
+    )
+    obs = pueblo.reset(2)
+    indice = pueblo.nombres_features.index("denuncia_semana")
+    oraculo = PoliticaOraculo(pueblo.verdad_oraculo)
+    esperado_tipo = pueblo._conexion_directa
+    if not directa:
+        esperado_tipo = ~pueblo._conexion_directa
+    done = False
+    while not done:
+        denunciadas = obs.features[:, indice] > 0
+        np.testing.assert_array_equal(denunciadas, pueblo.verdad_oraculo() & esperado_tipo)
+        obs, _, _, done, _ = pueblo.step(oraculo.elegir(obs))
+
+
+@pytest.mark.parametrize(
+    "parametros",
+    [
+        dict(robo_por_casa=True, recetas_robo="tdd2022"),
+        dict(prob_denuncia_medidor=0.1),
+        dict(robo_por_casa=True, fraccion_conexion_directa=1.5),
+        dict(robo_por_casa=True, concentracion_intensidad=0),
+        dict(robo_por_casa=True, concentracion_intensidad=-1),
+        dict(robo_por_casa=True, concentracion_intensidad=float("inf")),
+        dict(robo_por_casa=True, prob_denuncia_conexion_directa=1.2),
+        dict(robo_por_casa=True, fraccion_facturada=1.0),
+    ],
+)
+def test_valida_robo_por_casa(parametros):
+    with pytest.raises(ValueError):
+        ConfiguracionPueblo(**parametros)
+
+
+def test_info_informa_el_tipo_de_la_casa_visitada():
+    pueblo = Pueblo(n_transformadores=2, casas_por_transformador=5, robo_por_casa=True)
+    pueblo.reset(0)
+    _, _, _, _, info = pueblo.step(3)
+    assert info["conexion_directa"] == bool(pueblo._conexion_directa[3])
+    sin = Pueblo(n_transformadores=2, casas_por_transformador=5)
+    sin.reset(0)
+    _, _, _, _, info = sin.step(3)
+    assert "conexion_directa" not in info
