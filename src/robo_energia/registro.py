@@ -136,6 +136,37 @@ def crear_corrida(
     return corrida
 
 
+def _git(ruta: Path, *argumentos: str) -> str:
+    """Corre git desde la carpeta de `ruta` y devuelve la salida; los errores de Git son `ValueError`."""
+    try:
+        return subprocess.run(
+            ["git", *argumentos], check=True, capture_output=True, text=True, cwd=ruta.resolve().parent,
+        ).stdout.strip()
+    except (FileNotFoundError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"No se pudo consultar Git sobre {ruta}: {error}") from error
+
+
+def verificar_config_congelada(ruta: str | Path, config: Mapping[str, Any]) -> str:
+    """Exige una config congelada (`congelada: true`) y commiteada sin cambios; devuelve su hash de Git.
+
+    Es la condición para evaluar en test: la config se elige en validación, se commitea y recién
+    entonces se mira el test. Lanza `ValueError` si no está congelada, no está commiteada o tiene cambios.
+    """
+    ruta = Path(ruta)
+    if config.get("congelada") is not True:
+        raise ValueError(
+            "Para evaluar en test la config tiene que decir congelada: true "
+            "(se elige en validación y se commitea antes de mirar el test)."
+        )
+    try:
+        _git(ruta, "ls-files", "--error-unmatch", "--", ruta.name)
+    except ValueError as error:
+        raise ValueError(f"La config {ruta} no está commiteada.") from error
+    if _git(ruta, "status", "--porcelain", "--", ruta.name):
+        raise ValueError(f"La config {ruta} tiene cambios sin commitear.")
+    return _git(ruta, "hash-object", "--", ruta.name)
+
+
 def guardar_metricas(corrida: str | Path, filas: Sequence[Mapping[str, Any]]) -> None:
     """Guardar las filas en `metricas.csv`, sustituyendo la versión anterior.
 

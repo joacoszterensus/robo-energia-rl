@@ -157,3 +157,50 @@ def test_guardar_csv_une_las_columnas_en_orden_de_aparicion(tmp_path):
     registro.guardar_csv(ruta, [{"a": 1, "b": "x"}, {"a": 2, "c": 3.5}])
 
     assert ruta.read_text(encoding="utf-8").splitlines() == ["a,b,c", "1,x,", "2,,3.5"]
+
+
+def _commitear(*archivos):
+    subprocess.run(["git", "add", *archivos], check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Pruebas", "-c", "user.email=pruebas@example.com",
+         "-c", "commit.gpgsign=false", "commit", "-qm", "Config"],
+        check=True,
+    )
+
+
+def test_config_congelada_exige_la_marca(repo):
+    ruta = repo / "config.yaml"
+    ruta.write_text("congelada: false\n", encoding="utf-8")
+    _commitear("config.yaml")
+    with pytest.raises(ValueError, match="congelada: true"):
+        registro.verificar_config_congelada(ruta, {"congelada": False})
+    with pytest.raises(ValueError, match="congelada: true"):
+        registro.verificar_config_congelada(ruta, {})
+
+
+def test_config_congelada_exige_archivo_commiteado(repo):
+    ruta = repo / "config.yaml"
+    ruta.write_text("congelada: true\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="no está commiteada"):
+        registro.verificar_config_congelada(ruta, {"congelada": True})
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_config_congelada_rechaza_cambios_sin_commitear(repo, staged):
+    ruta = repo / "config.yaml"
+    ruta.write_text("congelada: true\n", encoding="utf-8")
+    _commitear("config.yaml")
+    ruta.write_text("congelada: true\nhilos: 2\n", encoding="utf-8")
+    if staged:
+        subprocess.run(["git", "add", "config.yaml"], check=True)
+    with pytest.raises(ValueError, match="cambios sin commitear"):
+        registro.verificar_config_congelada(ruta, {"congelada": True})
+
+
+def test_config_congelada_commiteada_y_limpia_devuelve_el_hash(repo):
+    ruta = repo / "config.yaml"
+    ruta.write_text("congelada: true\n", encoding="utf-8")
+    _commitear("config.yaml")
+    hash_config = registro.verificar_config_congelada(ruta, {"congelada": True})
+    esperado = subprocess.check_output(["git", "hash-object", "config.yaml"], text=True).strip()
+    assert hash_config == esperado and len(hash_config) == 40

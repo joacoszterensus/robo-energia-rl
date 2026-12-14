@@ -1,5 +1,6 @@
 # Supervisado + top-k (#9). Hiperparámetros fijos para todos los historiales.
 historial: data/processed/historial/e005
+congelada: false      # true solo en la config elegida en validación, commiteada; habilita `--split test`
 semillas: [0, 1, 2]
 hilos: 1
 pueblos_validacion: 10  # últimos pueblos del split de entrenamiento, separados del ajuste
