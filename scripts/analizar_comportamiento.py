@@ -5,7 +5,8 @@ Uso:
     python scripts/analizar_comportamiento.py --corrida runs/<corrida_torch> --pueblos-test 2   # prueba corta
 
 Vuelve a evaluar en vivo los checkpoints de la corrida de Torch (y, con --clasificador, el GBM y la
-logística) en los mismos pueblos de test y con las mismas semillas, y registra las features de cada casa
+logística) en los mismos pueblos del split de la corrida (`evaluacion.split`; validación si no lo dice)
+y con las mismas semillas, y registra las features de cada casa
 elegida junto con la media de las casas disponibles en ese paso. Deja el detalle en la corrida de Torch,
 una tabla y una figura con su nombre en `outputs/results/` y `outputs/figures/`, y `neto_semanal_<corrida>.csv`
 con el resultado neto acumulado por semana.
@@ -30,9 +31,11 @@ sys.path.insert(0, str(RAIZ / "src"))
 from robo_energia.analisis import comportamiento_a_markdown, neto_semanal, resumir_visitas  # noqa: E402
 from robo_energia.datos import Normalizador  # noqa: E402
 from robo_energia.evaluacion import (  # noqa: E402
-    SEMILLA_AZAR, SEMILLA_MUESTREO, evaluar_comportamiento, politicas_de_modelo, pueblos_de_test, referencias,
+    SEMILLA_AZAR, SEMILLA_MUESTREO, evaluar_comportamiento, fabrica_de_pueblos, politicas_de_modelo, referencias,
 )
+from robo_energia.historial import PUEBLOS_VALIDACION, splits_efectivos  # noqa: E402
 from robo_energia.metodos import cargar_modelo  # noqa: E402
+from robo_energia.metodos.clasificador import fabrica_topk  # noqa: E402
 from robo_energia.registro import cargar_config, crear_corrida  # noqa: E402
 
 VARIANTES_GBM = ("prob", "prob_sin_revisita")
@@ -94,7 +97,7 @@ def evaluar_torch(crear, semillas, checkpoints, nombres, modos) -> list[dict]:
     for ruta in checkpoints:
         metodo, normalizador, meta = cargar_modelo(ruta)
         if tuple(meta["nombres_features"]) != nombres or normalizador.nombres != nombres:
-            raise ValueError(f"Las features de {ruta} no coinciden con las del pueblo de test.")
+            raise ValueError(f"Las features de {ruta} no coinciden con las del pueblo.")
         politicas = politicas_de_modelo(meta["nombre"], meta["tipo"], metodo, normalizador, meta["semilla"], modos)
         fabricas = {}
         for nombre, (fabrica, _) in politicas.items():
@@ -104,19 +107,15 @@ def evaluar_torch(crear, semillas, checkpoints, nombres, modos) -> list[dict]:
     return visitas
 
 
-def fabrica_fija(politica):
-    """Fábrica que devuelve siempre la misma política ya entrenada."""
-    return lambda pueblo, semilla: politica
-
-
 def evaluar_clasificador(crear, semillas, ruta: Path, variantes) -> list[dict]:
     politicas = joblib.load(ruta)
     modelo = ruta.stem.rsplit("_s", 1)[0]
+    semilla_modelo = semilla_del_checkpoint(ruta)
     fabricas = {}
     for variante in variantes:
-        fabricas[f"clf_{modelo}_{variante}"] = fabrica_fija(politicas[variante])
+        fabricas[f"clf_{modelo}_{variante}"] = fabrica_topk(politicas[variante], semilla_modelo)
     with threadpool_limits(limits=1):
-        visitas = evaluar_comportamiento(crear, semillas, fabricas, semilla_del_checkpoint(ruta))
+        visitas = evaluar_comportamiento(crear, semillas, fabricas, semilla_modelo)
     print(f"Evaluado {ruta.name}", flush=True)
     return visitas
 
@@ -149,7 +148,7 @@ def buscar_modelos_del_clasificador(parser: argparse.ArgumentParser, carpeta: Pa
         parser.error(f"No encontré checkpoints del GBM en {carpeta / 'modelos'}.")
     logistica = min((carpeta / "modelos").glob("logistica_s*.joblib"), key=semilla_del_checkpoint, default=None)
     if Normalizador.cargar(carpeta / "normalizador.json").nombres != nombres:
-        parser.error("Las features del clasificador no coinciden con las del pueblo de test.")
+        parser.error("Las features del clasificador no coinciden con las del pueblo.")
     return gbm, logistica
 
 
@@ -157,19 +156,21 @@ def main(argv: list[str] | None = None) -> Path:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--corrida", type=Path, required=True, help="corrida con modelos de Torch")
     parser.add_argument("--clasificador", type=Path, help="corrida con los modelos del clasificador (GBM y logística)")
-    parser.add_argument("--pueblos-test", type=int, help="solo los primeros K pueblos de test")
+    parser.add_argument("--pueblos-test", type=int, help="solo los primeros K pueblos del split")
     args = parser.parse_args(argv)
 
     config = cargar_config(args.corrida / "config.yaml")
     manifiesto = cargar_config(RAIZ / config["historial"] / "manifiesto.yaml")
-    crear, semillas = pueblos_de_test(manifiesto)
     evaluacion = config.get("evaluacion", {})
+    split = evaluacion.get("split", "validacion")
+    crear = fabrica_de_pueblos(manifiesto, split)
+    semillas = splits_efectivos(manifiesto, config.get("pueblos_validacion", PUEBLOS_VALIDACION))[split]
     limite = args.pueblos_test if args.pueblos_test is not None else evaluacion.get("pueblos_test")
     if limite is not None and limite < 1:
         parser.error("--pueblos-test debe ser mayor que cero.")
     semillas = semillas[:limite]
     if not semillas:
-        parser.error("El manifiesto no tiene pueblos de test.")
+        parser.error(f"El manifiesto no tiene pueblos de {split}.")
     modos = evaluacion.get("modos", ["greedy", "muestreada"])
     nombres = crear().nombres_features
     checkpoints = sorted((args.corrida / "modelos").glob("*.pt"))
@@ -188,6 +189,7 @@ def main(argv: list[str] | None = None) -> Path:
         {
             "historial": config["historial"],
             "manifiesto": manifiesto,
+            "split": split,
             "semillas_pueblo": semillas,
             "modos": modos,
             "semilla_azar": SEMILLA_AZAR,

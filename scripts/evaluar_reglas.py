@@ -4,9 +4,9 @@ Uso:
     python scripts/evaluar_reglas.py --historial data/processed/historial/e005
     python scripts/evaluar_reglas.py --historial data/processed/historial/e005 --solo-referencias
 
-Por defecto evalúa azar, criterio, oráculo y las reglas de puntaje, y deja la corrida en
+Por defecto evalúa azar, criterio, criterio_e0 (sin azar), oráculo y las reglas de puntaje, y deja la corrida en
 `runs/<fecha>_reglas_<variante>/` con el resumen copiado a `outputs/results/reglas_<variante>.csv`.
-Con --solo-referencias evalúa solo azar, criterio y oráculo, con todas las métricas, y deja
+Con --solo-referencias evalúa solo azar, criterio, criterio_e0 y oráculo, con todas las métricas, y deja
 `runs/<fecha>_referencias_<variante>/` y `outputs/results/referencias_<variante>.csv`.
 """
 
@@ -38,15 +38,16 @@ def fabrica_politica(config: ConfigCriterio, semilla_politica: int) -> FabricaPo
 
 
 def armar_reglas(manifiesto: dict, escala_balance: float) -> dict:
-    """El criterio sin exploración y las tres reglas, con los pesos fijados antes de correr."""
+    """Las tres reglas, con los pesos fijados antes de correr.
+
+    Parten del criterio sin exploración (ε = 0), que ya es la referencia `criterio_e0` de `referencias`
+    y por eso no se devuelve acá.
+    """
     criterio_e0 = replace(ConfigCriterio(**manifiesto["criterio"]), epsilon=0.0)
     reincidentes = ConfigRegla(**{**asdict(criterio_e0), "peso_antecedente": 2.0})
     factura = replace(reincidentes, peso_factura=2.0)
     balance = replace(factura, peso_balance=1.0, escala_balance_kwh=escala_balance)
-    return {
-        "criterio_e0": criterio_e0, "regla_reincidentes": reincidentes,
-        "regla_factura": factura, "regla_balance": balance,
-    }
+    return {"regla_reincidentes": reincidentes, "regla_factura": factura, "regla_balance": balance}
 
 
 def guardar_resumen(corrida: Path, metricas: list[dict], nombre_copia: str) -> None:
@@ -105,7 +106,7 @@ def evaluar_con_reglas(historial: Path, ruta: Path, manifiesto: dict) -> Path:
 def main(argv: list[str] | None = None) -> Path:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--historial", type=Path, required=True, help="carpeta de la variante del historial")
-    parser.add_argument("--solo-referencias", action="store_true", help="solo azar, criterio y oráculo")
+    parser.add_argument("--solo-referencias", action="store_true", help="solo las referencias (azar, criterio, criterio_e0, oráculo)")
     args = parser.parse_args(argv)
 
     historial = RAIZ / args.historial
