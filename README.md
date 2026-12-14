@@ -22,9 +22,9 @@ contra otras políticas en un simulador propio.
 | Dinámica | 5 % roba al inicio. Al encontrado lo frenamos 26 semanas y vuelve con prob. 0,5. Por cada 3 robos encontrados, 1 vecino del transformador deja de robar 8 semanas (Rincke y Traxler, 2011). Se reponen ladrones para que la cantidad quede estable. En producción (`configs/pueblo_produccion.yaml`, #57) no hay cupo: cada semana una casa libre empieza a robar con prob. λ (calibrada para 5 % con el criterio) y un ladrón deja por su cuenta con prob. μ = 1/104 (supuesto: 2 años de robo en promedio); el informe usa la reposición. Cobro hacia atrás: hasta 12 meses, se cobra la mitad |
 | Historial | 2 años de visitas con el criterio actual (zona + reincidencia + denuncias con ruido) + fracción ε al azar. 50 pueblos de entrenamiento (40 de ajuste y 10 de validación) y 10 de test (hogares distintos) |
 | Calibración | El criterio actual acierta entre 13 y 25 de cada 100 visitas. El de producción suma la caída de consumo propio y el balance del transformador (pesos 0,5 y 0,5 calibrados en #58) |
-| Estado (POMDP) | Por casa (9 features; 10 en producción, #58): factura del último mes cerrado, promedio de su transformador, denuncia de la semana, antecedente positivo, tasa de hallazgos de la zona, balance del transformador y si ya está disponible, si ya fue elegida esta semana y memoria de inspección sin hallazgo (se apaga en 26 semanas). Con `usar_cambio_consumo`, además el cambio de consumo propio (E5, E7) |
+| Estado (POMDP) | Por casa (9 features; 14 en producción, #58 y #59): factura del último mes cerrado, promedio de su transformador, denuncia de la semana, antecedente positivo, tasa de hallazgos de la zona, balance del transformador y si ya está disponible, si ya fue elegida esta semana y memoria de inspección sin hallazgo (se apaga en 26 semanas). Con `usar_cambio_consumo`, además el cambio de consumo propio (E5, E7). Con `usar_historia_casa` (#59): denuncias de las últimas 4 y 12 semanas, años desde el último hallazgo (tope 1; 1 si nunca) e inspecciones previas; hallazgos e inspecciones entran al cerrar la semana |
 | Acción | Elegir las 3 casas de la semana de a una, sin repetir |
-| Descuento | 1 dentro de la semana, 0,98 entre semanas |
+| Descuento | 1 dentro de la semana, 0,98 entre semanas; con `entrenamiento.truncar_final: true` el último paso no es terminal y bootstrapea con la foto final (#59) |
 | Red | Deep Sets: Q(s,i) = f(casa i, resumen del pueblo); V(s) = g(resumen); política = softmax sobre casas no elegidas |
 | Recompensa | Entrenamos con la simple: +1 por robo encontrado, −0,1 por visita vacía. El simulador también calcula la económica (cobrado − costo de visita − energía perdida) y E6 compara las dos con el cobro por visita |
 
@@ -124,6 +124,7 @@ de mirar (detalle en la [bitácora](docs/bitacora.md)).
 | Colgados (conexión directa) | 30 % | supuesto (#5, #58) | `fraccion_conexion_directa` |
 | Pérdida técnica y ruido del balance | 7 % y 1 % | supuesto (#5) | `pueblo_produccion.yaml` |
 | Variación mensual y estacionalidad | σ = 0,15 y 18 % | supuesto | `pueblo.py` |
+| Historia de la casa | denuncias 4 y 12 semanas, tope de 1 año | diseño (#59) | `usar_historia_casa` |
 | Denuncias | 0,5 por 1000 usuarios por semana (nivel *baja*) | supuesto, a confirmar en #46 | `prob_denuncia_*` |
 | P(roba \| denuncia) y razón colgado:medidor | 1/3 y 10:1 | supuesto, a confirmar en #46 | `prob_denuncia_*` |
 | Rango de aciertos del criterio | 13–25 % | dato publicado | `calibracion.rango` |
@@ -282,6 +283,30 @@ python scripts/analizar_resultados.py pareada runs/<corrida>               # con
 Una config congelada no se pisa desde la línea de comandos. Cada corrida registra el `entorno`
 (versiones y dispositivo) y entrena en modo determinista de torch: el mismo resultado vale en la misma
 máquina y con las mismas versiones, no entre hardware distinto.
+
+Con `entrenamiento.truncar_final: true` (#59) el último paso de cada episodio no es terminal: la observación
+siguiente es la foto final, sin marcas de visitadas y con todas las casas disponibles y una semana de visitas, y
+`done = 0`, así IQL y DQN bootstrapean con ella (en producción la cooperativa sigue operando). Es una opción de
+entrenamiento: sirve con cualquier historial, sin regenerarlo, y por defecto es `false` (terminal, como antes).
+Para un historial de producción (14 features) el bloque `normalizacion` de la config es:
+
+```yaml
+normalizacion:
+  consumo_facturado_kwh: log_z
+  consumo_facturado_promedio_transformador_kwh: log_z
+  visitada_esta_semana: identidad
+  denuncia_semana: identidad
+  antecedente_positivo: identidad
+  tasa_hallazgos_zona: z
+  balance_transformador_kwh: z
+  balance_disponible: identidad
+  inspeccion_sin_hallazgo_reciente: identidad
+  cambio_consumo_propio: log_z
+  denuncias_4_semanas: identidad
+  denuncias_12_semanas: identidad
+  anios_desde_hallazgo: identidad
+  inspecciones_previas: identidad
+```
 
 ### Qué casas elige cada política
 

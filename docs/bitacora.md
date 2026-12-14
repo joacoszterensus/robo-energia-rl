@@ -27,6 +27,7 @@ diagnóstico del informe, y para preparar la defensa: cada fila del mapa lleva a
 | El cupo fijo reponía ladrones al encontrarlos e inspeccionar no bajaba el robo | Entrada y salida de ladrones (λ, μ) sin cupo; λ calibrada para 5 % ± 1 con el criterio | 14/12, entrada y salida de ladrones |
 | Denuncias demasiado buenas (125 por semana; el criterio acertaba con ellas y IQL ordenaba 120 casas) y ladrones idénticos | Tipo (medidor o colgado) e intensidad Beta por casa; denuncias según el tipo a 0,5 por 1000 usuarios por semana (supuesto); criterio recalibrado con caída de consumo y balance | 14/12, robo distinto por casa (#58) |
 | Desempates por índice y corridas que no coinciden | Desempate sorteado con semilla por (modelo, pueblo), modo determinista de torch y entorno registrado en cada corrida | 14/12, protocolo de validación |
+| La red veía solo la denuncia de la semana y no sabía cuándo se encontró a un reincidente; el final del episodio cortaba el bootstrap | Historia por casa (denuncias en 4 y 12 semanas, años desde el hallazgo, inspecciones previas) y opción `truncar_final` | 14/12, historia de la casa (#59) |
 
 ## Plantilla
 
@@ -1412,3 +1413,77 @@ fue calibrado solo para *baja*.
 - Recetas tdd2022 con robo por casa (hoy excluyentes); ECD-UY con robo por casa está permitido pero no se probó.
 - Agregar las métricas nuevas a `analisis.METRICAS_PAREADAS` y a las figuras.
 - Revisar las reglas a mano (`evaluar_reglas.py`) con el criterio de producción.
+
+### 2026-12-14 — Historia de la casa en la observación y final como truncamiento (#59)
+**Síntoma.** La observación solo traía la denuncia de la semana: una casa denunciada tres veces en un mes se veía
+igual que una denunciada una vez, y la red no sabía cuándo se encontró a un reincidente (IQL visitaba reincidentes
+el 48 % de las veces sin saber hace cuánto se los halló). Además el último paso de cada episodio era terminal
+(`done = 1`), con V ≈ 30 en la penúltima semana y 0 en la última: un final artificial, porque en producción la
+cooperativa sigue operando.
+
+**Hipótesis.** (1) Un resumen de la historia de cada casa, hecho solo con lo que la cooperativa registra, da a la
+red lo que hoy tiene que adivinar. (2) Tratar el final como truncamiento (bootstrapear con V(s′) de la foto final)
+saca la caída artificial de V sin tocar las fórmulas de IQL y DQN.
+
+**Decisión.**
+- **Cuatro columnas nuevas, detrás de `usar_historia_casa` (apagado por defecto),** al final de
+  `nombres_features`: `denuncias_4_semanas` y `denuncias_12_semanas` (cuentan la semana actual, así que son ≥ que
+  `denuncia_semana`), `anios_desde_hallazgo` (años desde el último hallazgo, tope 1; 1 si nunca) e
+  `inspecciones_previas` (con y sin hallazgo). Las denuncias se anotan al sortearlas; hallazgos e inspecciones
+  entran al cerrar la semana, igual que `antecedente_positivo`, así que dentro de la semana no cambian y la foto
+  semanal del historial sigue reconstruyendo la observación viva (`verificar=True` pasa). Nada mira `_robando`,
+  el tipo, la intensidad ni los frenos (test que recalcula las columnas solo con el registro).
+- **Ventanas de denuncias en vez de decaimiento:** es un conteo que la cooperativa tiene y se explica en una
+  frase.
+- **Años con tope 1 y "nunca" = 1,** no semanas con `z` ni "0 si nunca": con 0 la feature no es monótona (0 =
+  nunca, 1 = recién hallada). En semanas con `z` la columna tenía media 51,7 y desvío 3,2 en el prototipo, y una
+  casa hallada hace una semana quedaba en z ≈ −16, un extremo que domina el máximo de Deep Sets. En años con
+  `identidad` queda en (0, 1].
+- **Conteos con `identidad`, no `z`.** En producción las denuncias son rarísimas: `denuncias_12_semanas` vale 0 el
+  99,5 % del tiempo (desvío 0,072) y con `z` un 1 sería z ≈ 14; las inspecciones previas llegan a 8 (z de 3 ≈ 7).
+- **Compatibilidad.** El estado nuevo se guarda siempre pero no sortea nada: con el flag prendido `info`, las
+  columnas viejas y el estado de los tres generadores no cambian (test). Con el flag apagado las huellas viejas
+  (`HUELLAS_V0`, `HUELLAS_DINAMICA`, historial, producción de #58) dan lo mismo. `inspecciones_previas` y no
+  `visitas_previas`, porque `PoliticaConRegistro` ya escribe esa clave.
+- **`truncar_final` es una opción de entrenamiento, no del historial** (`DatasetHistorial(..., truncar_final)` y
+  `entrenamiento.truncar_final`, por defecto `false`): sirve con cualquier historial porque el `.npz` ya guarda la
+  foto final. La última transición se arma como un cambio de semana: s′ = foto final sin marcas, todas las casas
+  disponibles, una semana de visitas y `done = 0`, con el γ de la transición (0,98). Las fórmulas de IQL y DQN no
+  cambian: solo se extrajo `objetivo_q` para poder testearlo con un lote armado a mano. `DatasetOffline` y la
+  generación del historial no cambian (se sigue guardando `done = 1`).
+- **Aproximación de s′.** La foto final es la de la semana 104 con el balance del mes que se acaba de cerrar: no
+  incluye los hallazgos ni las inspecciones de las 3 visitas de esa semana, ni denuncias ni dinámica nuevas. Simular
+  de verdad la semana 105 obligaría a sortear y a facturar un mes 24 que no existe, y cambiaría la foto final de los
+  historiales viejos. Afecta a 1 transición de 312 por pueblo.
+- **Catálogo de tipos y checkpoints.** `TIPOS_PUEBLO` pasa a ser el catálogo de todas las features posibles (suma
+  `cambio_consumo_propio` y las cuatro nuevas); como `Normalizador.ajustar` exige tipos y features iguales, los
+  tests toman el subconjunto con `tipos_de`. `guardar_modelo` verifica que el normalizador tenga las features del
+  modelo y `cargar_modelo` acepta `nombres_features` para verificar contra el pueblo donde se evalúa.
+- **Producción.** `pueblo_produccion.yaml` prende `usar_historia_casa`.
+
+**Verificación.** Con el flag prendido, en los 40 pueblos de ajuste y con los dos criterios (ε = 0 y 0,05):
+`accion`, `prob_accion`, `hallazgo`, `r_economica`, `cobro_kwh` y las 10 columnas viejas de `fotos` idénticas bit a
+bit. Las calibraciones de #57 y #58 siguen valiendo: `calibrar` con (0,5; 0,5) da media 19,26 % y 100 % en rango, y
+`calibrar_entrada` con λ = 0,0007 da prevalencia media 5,07 % y final 5,14 %, idénticas con y sin el flag. La huella
+del pueblo de producción cambia a propósito (entran 4 columnas al hash): `15dcf14b…a5ea`; con el flag apagado
+recupera la de #58 (`eba2c680…9bd3`), así que la trayectoria es la misma.
+
+**Riesgos.**
+- V(s′) puede quedar apenas alto: un ladrón hallado en la última semana sigue "sin antecedente" en la foto final.
+- Con γ = 0,98 por semana el horizonte efectivo es ≈ 50 semanas: los valores crecen respecto del entrenamiento
+  terminal (útil al leer las curvas). El override de γ es del PR de #43.
+- E2 (`valores.csv`) compara Q con el retorno truncado a 2 años; con `truncar_final` Q estima el valor sin final y
+  cerca del final Q > retorno real por diseño: la comparación deja de ser directa.
+- Memoria en GCP: las fotos pasan de 10 a 14 features (40 pueblos × 105 × 2000 × 14 × 4 B ≈ 470 MB por proceso,
+  antes ≈ 336 MB; con `trabajos > 1` cada proceso carga su copia) y el `.npz` crece ≈ 40 %.
+- Señal débil: con denuncias *baja* (≈ 1 por semana en el pueblo) las ventanas valen casi siempre 0 o 1.
+- `inspecciones_previas` y `antecedente_positivo` cuentan desde el inicio del episodio (2 años); en producción
+  habría que contarlas en una ventana de 2 años para no salir del rango de entrenamiento. Al empezar el episodio
+  nadie tiene historia, a diferencia de una cooperativa real.
+
+**Pendiente.**
+- Ablación (IQL y logística con y sin cada grupo de features, en validación) en GCP, con la tanda de entrenamiento;
+  su resultado cierra el "terminado cuando" del issue.
+- Regenerar `historial_produccion` en GCP (con el flag ya prendido) y la config de entrenamiento de producción, que
+  tiene que declarar los tipos de las 14 features y decidir `truncar_final: true`.
+- Simular una semana 105 real, contar `inspecciones_previas` en ventana fija y la cola de denuncias abiertas (#46).
