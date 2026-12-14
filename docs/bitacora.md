@@ -1226,9 +1226,9 @@ provisorio):
 | 0,00075 | 5,18 % | 5,51 % | 20,1 % |
 | 0,0008 | 5,33 % | 5,75 % | 19,8 % |
 
-Tabla completa en `outputs/results/calibracion_entrada.csv`.
+Tabla completa en `outputs/results/calibracion_entrada.csv` (la de #57: `git show 3126547:outputs/results/calibracion_entrada.csv`; desde #58 el archivo tiene el re-chequeo).
 
-**Evidencia.** Referencias con λ = 0,0007 en 10 pueblos de ajuste (`outputs/results/prevalencia_referencias.csv`):
+**Evidencia.** Referencias con λ = 0,0007 en 10 pueblos de ajuste (`outputs/results/prevalencia_referencias.csv`; la de #57: `git show 3126547:outputs/results/prevalencia_referencias.csv`; desde #58 el archivo tiene el re-chequeo):
 
 | política | prevalencia media | final | kWh robados | aciertos |
 |---|---|---|---|---|
@@ -1280,7 +1280,7 @@ pérdidas por transformador).
   intensidad independiente del tipo, conserva en esperanza el 70/30 por energía de #5.
 - **Intensidad (supuesto).** `q` = kWh robados por kWh de consumo base ~ Beta(m·κ, (1 − m)·κ), con
   m = 1 − `fraccion_facturada` = 0,35 y κ = 10 (SUPUESTO) ⇒ Beta(3,5; 6,5): p5 = 0,13, mediana 0,34,
-  p95 = 0,61. Misma distribución para los dos tipos. La media es la de antes.
+  p95 = 0,60. Misma distribución para los dos tipos. La media es la de antes.
 - **Qué ve la factura y qué el balance.** Medidor: factura (1 − q)·base, entregado = base. Conexión directa:
   factura = base (normal), entregado = (1 + q)·base. Es la convención de antes con `fraccion_robo_sin_medidor`
   en 0 o 1 por casa. El balance (entregado − facturado) ve el robo de los dos tipos, como en la física real; la
@@ -1322,8 +1322,9 @@ pérdidas por transformador).
 - **Compatibilidad.** Con `robo_por_casa: false` y pesos 0 las huellas no cambian (`HUELLAS_V0`,
   `HUELLAS_DINAMICA`, `pueblo_v0.csv`, huella del historial y los tests de que el criterio reproduce el
   historial pasan sin cambiar los valores esperados). Los manifiestos viejos cargan (los pesos nuevos valen 0).
-- **`--calibrar` ahora usa los 40 pueblos de ajuste** (antes los 50, validación incluida; #62), así que volver a
-  correrlo con `historial.yaml` ya no reproduce la tabla del 24/11. La copia de salida es configurable
+- **`--calibrar` usa los 40 pueblos de ajuste** (antes los 50, validación incluida; #62) salvo que la config
+  diga `calibracion.pueblos: entrenamiento`: `historial.yaml` sigue con los 50 para reproducir la tabla del
+  24/11 e `historial_produccion.yaml` usa los 40 de ajuste. La copia de salida es configurable
   (`calibracion.salida`).
 - **Métricas nuevas** por episodio: `pct_visitas_denunciadas`, `denuncias_por_mil_semana`,
   `pct_denuncias_con_robo` (P(roba | denuncia) empírica) y `pct_hallazgos_conexion_directa`.
@@ -1408,6 +1409,6 @@ fue calibrado solo para *baja*.
 - Confirmar X, P(roba | denuncia), 10:1, la fracción de colgados y la intensidad con la cooperativa (#46).
 - Todo lo de #46 (máscaras, balance degradado, curva de historial). Con `robo_por_casa`, #46 tiene que usar las
   probabilidades por tipo.
-- Recetas tdd2022 o ECD-UY con robo por casa (hoy son excluyentes).
+- Recetas tdd2022 con robo por casa (hoy excluyentes); ECD-UY con robo por casa está permitido pero no se probó.
 - Agregar las métricas nuevas a `analisis.METRICAS_PAREADAS` y a las figuras.
 - Revisar las reglas a mano (`evaluar_reglas.py`) con el criterio de producción.

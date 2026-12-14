@@ -121,3 +121,21 @@ def test_calibrar_criterio_usa_ajuste_y_la_salida_de_la_config(tmp_path, monkeyp
     for fila in _leer(corridas[0] / "metricas.csv"):
         semillas.add(int(fila["semilla"]))
     assert semillas == set(range(5, 5 + 12 - 10))
+
+
+def test_calibrar_con_pueblos_entrenamiento_usa_todo_el_split(tmp_path, monkeypatch):
+    calibracion = {
+        "rango": [13.0, 25.0], "objetivo": 19.0, "minimo_pct_en_rango": 90.0, "pueblos": "entrenamiento",
+        "grilla": {"peso_zona": [0.0, 0.1], "efecto_vecinos": [True, False]},
+    }
+    ruta = _config_chica(tmp_path, calibracion=calibracion)
+    monkeypatch.setattr(modulo, "RAIZ", tmp_path)
+
+    modulo.main(["--config", str(ruta), "--calibrar", "--procesos", "1", "--sin-copia"])
+
+    corridas = list((tmp_path / "runs").glob("*_calibracion_criterio"))
+    assert len(corridas) == 1
+    semillas = set()
+    for fila in _leer(corridas[0] / "metricas.csv"):
+        semillas.add(int(fila["semilla"]))
+    assert semillas == set(range(5, 17))

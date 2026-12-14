@@ -22,7 +22,7 @@ contra otras políticas en un simulador propio.
 | Dinámica | 5 % roba al inicio. Al encontrado lo frenamos 26 semanas y vuelve con prob. 0,5. Por cada 3 robos encontrados, 1 vecino del transformador deja de robar 8 semanas (Rincke y Traxler, 2011). Se reponen ladrones para que la cantidad quede estable. En producción (`configs/pueblo_produccion.yaml`, #57) no hay cupo: cada semana una casa libre empieza a robar con prob. λ (calibrada para 5 % con el criterio) y un ladrón deja por su cuenta con prob. μ = 1/104 (supuesto: 2 años de robo en promedio); el informe usa la reposición. Cobro hacia atrás: hasta 12 meses, se cobra la mitad |
 | Historial | 2 años de visitas con el criterio actual (zona + reincidencia + denuncias con ruido) + fracción ε al azar. 50 pueblos de entrenamiento (40 de ajuste y 10 de validación) y 10 de test (hogares distintos) |
 | Calibración | El criterio actual acierta entre 13 y 25 de cada 100 visitas. El de producción suma la caída de consumo propio y el balance del transformador (pesos 0,5 y 0,5 calibrados en #58) |
-| Estado (POMDP) | Por casa (9 features): factura del último mes cerrado, promedio de su transformador, denuncia de la semana, antecedente positivo, tasa de hallazgos de la zona, balance del transformador y si ya está disponible, si ya fue elegida esta semana y memoria de inspección sin hallazgo (se apaga en 26 semanas). Con `usar_cambio_consumo`, además el cambio de consumo propio (E5, E7) |
+| Estado (POMDP) | Por casa (9 features; 10 en producción, #58): factura del último mes cerrado, promedio de su transformador, denuncia de la semana, antecedente positivo, tasa de hallazgos de la zona, balance del transformador y si ya está disponible, si ya fue elegida esta semana y memoria de inspección sin hallazgo (se apaga en 26 semanas). Con `usar_cambio_consumo`, además el cambio de consumo propio (E5, E7) |
 | Acción | Elegir las 3 casas de la semana de a una, sin repetir |
 | Descuento | 1 dentro de la semana, 0,98 entre semanas |
 | Red | Deep Sets: Q(s,i) = f(casa i, resumen del pueblo); V(s) = g(resumen); política = softmax sobre casas no elegidas |
@@ -127,7 +127,7 @@ de mirar (detalle en la [bitácora](docs/bitacora.md)).
 | Denuncias | 0,5 por 1000 usuarios por semana (nivel *baja*) | supuesto, a confirmar en #46 | `prob_denuncia_*` |
 | P(roba \| denuncia) y razón colgado:medidor | 1/3 y 10:1 | supuesto, a confirmar en #46 | `prob_denuncia_*` |
 | Rango de aciertos del criterio | 13–25 % | dato publicado | `calibracion.rango` |
-| Pesos del criterio: denuncia, antecedente, memoria, temperatura | 2, 1, 2, 0,05 | antecedente fijo por diseño | `historial_produccion.yaml` |
+| Pesos del criterio: denuncia, antecedente, memoria, temperatura | 2, 1, 2, 0,05 | de #7, no calibrados; antecedente fijo por diseño | `historial_produccion.yaml` |
 | Peso de la zona | 0,1 | calibrado (#7) | `historial_produccion.yaml` |
 | Peso de la caída de consumo y del balance | 0,5 y 0,5 | calibrado (#58) | `historial_produccion.yaml` |
 | Escala del balance | 200 kWh | supuesto (#58) | `escala_balance_kwh` |

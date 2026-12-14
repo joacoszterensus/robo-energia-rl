@@ -797,8 +797,9 @@ def elegir_combinacion(
     variantes la media está dentro de `rango` y al menos `minimo_pct` % de los
     pueblos también. Entre las que cumplen gana la media promedio más cercana a
     `objetivo`; el empate lo desempata el menor `prob_denuncia_con_robo`, después
-    el mayor `peso_zona`, después el menor `peso_caida + peso_balance` y el menor `peso_balance`. Si ninguna cumple, devuelve la más cercana (mayor
-    mínimo de `pct_en_rango` entre variantes, después media más cercana a
+    el mayor `peso_zona`, después el menor `peso_caida + peso_balance` y el menor `peso_balance`.
+    Si ninguna cumple, devuelve la más cercana (mayor mínimo de `pct_en_rango` entre variantes,
+    después media más cercana a
     `objetivo`) con `cumple=False`.
     """
     combinaciones: dict[tuple, list[Mapping[str, Any]]] = defaultdict(list)

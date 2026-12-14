@@ -258,7 +258,7 @@ def correr_episodio(
     nombres = pueblo.nombres_features
     indice_denuncia = None
     if "denuncia_semana" in nombres:
-        indice_denuncia = list(nombres).index("denuncia_semana")
+        indice_denuncia = nombres.index("denuncia_semana")
     visitas_denunciadas = denuncias = denuncias_con_robo = semanas_contadas = hallazgos_directa = 0
     con_tipo = False
     n_casas = obs.disponibles.size

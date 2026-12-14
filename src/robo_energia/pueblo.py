@@ -183,7 +183,8 @@ class ConfiguracionPueblo:
     usar_cambio_consumo: bool = False
     robo_por_casa: bool = False  # #58: tipo (medidor o conexión directa) e intensidad por casa
     fraccion_conexion_directa: float = 0.30  # con robo_por_casa: fracción de casas que roban colgándose de la red
-    concentracion_intensidad: float = 10.0  # con robo_por_casa: κ de la Beta de la intensidad (media 1 − fraccion_facturada)
+    # con robo_por_casa: κ de la Beta de la intensidad (media 1 − fraccion_facturada)
+    concentracion_intensidad: float = 10.0
     prob_denuncia_conexion_directa: float | None = None  # None ⇒ prob_denuncia_con_robo
     prob_denuncia_medidor: float | None = None  # None ⇒ prob_denuncia_con_robo
 

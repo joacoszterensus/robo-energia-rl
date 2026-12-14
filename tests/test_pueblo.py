@@ -1380,13 +1380,15 @@ def _pueblo_con_los_dos_tipos(**extra):
 
 
 def test_robo_por_casa_cierra_factura_balance_y_robo_por_tipo():
-    pueblo, semilla = _pueblo_con_los_dos_tipos()
+    # Con entrada y salida de ladrones: cada mes se compara con la foto de quién roba al abrirlo.
+    dinamica = dict(tasa_entrada_ladrones=0.1, tasa_salida_ladrones=0.1)
+    pueblo, semilla = _pueblo_con_los_dos_tipos(**dinamica)
     obs = pueblo.reset(semilla)
-    verdad = pueblo.verdad_oraculo()
-    activo = verdad.astype(float)
     q = pueblo._intensidad
     directa = pueblo._conexion_directa
-    for mes in range(3):
+    for mes in range(6):
+        verdad = pueblo.verdad_oraculo()
+        activo = verdad.astype(float)
         base = pueblo._consumo_base[mes]
         factura = obs.features[:, 0]
         esperada = base * (1 - q * activo * ~directa)
@@ -1532,5 +1534,5 @@ def test_info_informa_el_tipo_de_la_casa_visitada():
 
 def test_huella_del_pueblo_de_produccion():
     raiz = Path(__file__).resolve().parents[1]
-    config = yaml.safe_load((raiz / "configs" / "pueblo_produccion.yaml").read_text())
+    config = yaml.safe_load((raiz / "configs" / "pueblo_produccion.yaml").read_text(encoding="utf-8"))
     assert _huella({**config["pueblo"], "anios": 2}, 0) == HUELLA_PRODUCCION

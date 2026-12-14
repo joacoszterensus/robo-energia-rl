@@ -14,9 +14,9 @@ corrida. Los aciertos por pueblo quedan en `runs/<fecha>_historial_<variante>/me
 `data/processed/` no se versiona: la procedencia está en la corrida y en la copia de la config.
 
 Con --calibrar corre la grilla de `calibracion.grilla` con epsilon = 0 sobre los pueblos de
-pueblos de ajuste (los 40 primeros de entrenamiento: desde #58 no entra la validación, así que con
-`historial.yaml` ya no reproduce la tabla del 24/11, que usaba 50), aplica la regla de selección de la
-config y muestra la combinación elegida. Deja `runs/<fecha>_calibracion_criterio/` con la config, el
+ajuste (los 40 primeros de entrenamiento: desde #58 no entra la validación; `historial_produccion.yaml`).
+Con `calibracion.pueblos: entrenamiento` usa los 50 de entrenamiento, como la tabla del 24/11
+(`historial.yaml`). Aplica la regla de selección de la config y muestra la combinación elegida. Deja `runs/<fecha>_calibracion_criterio/` con la config, el
 commit, `metricas.csv` (una fila por combinación y pueblo) y la tabla agregada, que copia a
 `outputs/results/<calibracion.salida>.csv` (por defecto `calibracion_criterio`; salvo --sin-copia).
 
@@ -185,7 +185,10 @@ def pueblos_de_ajuste(config: dict, cantidad: int | None) -> list[int]:
 def avisar_borde_superior(elegida: dict, grilla: dict) -> None:
     """Avisa si la combinación elegida tiene el valor máximo de alguna clave con más de un valor."""
     for clave, valores in grilla.items():
-        if len(valores) > 1 and elegida[clave] == max(valores):
+        # `elegir_combinacion` saca de la elegida la clave de variante (p. ej. efecto_vecinos).
+        if clave not in elegida or len(valores) < 2:
+            continue
+        if elegida[clave] == max(valores):
             print(f"Está en el borde superior de la grilla en {clave}: ampliarla.")
 
 
@@ -193,7 +196,11 @@ def calibrar_criterio(args: argparse.Namespace) -> None:
     config = cargar_config(args.config)
     calibracion = config["calibracion"]
     rango = tuple(calibracion["rango"])
-    semillas = pueblos_de_ajuste(config, args.pueblos)
+    if calibracion.get("pueblos") == "entrenamiento":
+        # historial.yaml (#7): la tabla entregada el 24/11 usó los 50 de entrenamiento; se conserva para reproducirla.
+        semillas = semillas_split(config)["entrenamiento"][: args.pueblos]
+    else:
+        semillas = pueblos_de_ajuste(config, args.pueblos)
     criterio = replace(config_criterio_de(config), epsilon=0.0)
     semilla_criterio = config["semillas"]["criterio"]
 
