@@ -569,7 +569,10 @@ def test_calibrar_entrada_mas_lambda_mas_prevalencia():
     for fila in filas:
         assert set(fila) == claves
     resumen = resumir_entrada(filas)
-    assert [fila["tasa_entrada_ladrones"] for fila in resumen] == [0.0, 0.02]
+    tasas = []
+    for fila in resumen:
+        tasas.append(fila["tasa_entrada_ladrones"])
+    assert tasas == [0.0, 0.02]
     assert resumen[1]["prevalencia_final_pct"] > resumen[0]["prevalencia_final_pct"]
     en_paralelo = calibrar_entrada(parametros, [0.0, 0.02], range(5), ConfigCriterio(epsilon=0.05), 7, procesos=2)
     assert en_paralelo == filas

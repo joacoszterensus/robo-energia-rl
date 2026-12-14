@@ -43,7 +43,11 @@ def test_calibrar_entrada_deja_las_tablas_de_la_corrida(tmp_path, monkeypatch):
     assert (corridas[0] / "metricas.csv").exists()
     resumen = _leer(corridas[0] / "calibracion_entrada.csv")
     assert len(resumen) == 2
-    assert sum(fila["elegida"] == "True" for fila in resumen) == 1
+    elegidas = 0
+    for fila in resumen:
+        if fila["elegida"] == "True":
+            elegidas += 1
+    assert elegidas == 1
     politicas = set()
     for fila in _leer(corridas[0] / "referencias.csv"):
         politicas.add(fila["politica"])
