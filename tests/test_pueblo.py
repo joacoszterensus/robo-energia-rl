@@ -228,9 +228,11 @@ HUELLAS_DINAMICA = (
 )
 
 
-# Pueblo de producción (configs/pueblo_produccion.yaml, 2 años, semilla 0), tomada en el commit de #58
-# que agrega esta huella, con el oráculo; cuida el pueblo de producción desde acá en adelante.
-HUELLA_PRODUCCION = "eba2c6804a62f86bed3e0a7d03f27e2de0fe16253332752a09f11fb694f69bd3"
+# Pueblo de producción (configs/pueblo_produccion.yaml, 2 años, semilla 0), con el oráculo; cuida el
+# pueblo de producción desde acá en adelante. #59 prende `usar_historia_casa`: entran 4 columnas al hash;
+# la trayectoria no cambia (ver test_produccion_sin_historia_conserva_la_huella_de_58).
+HUELLA_PRODUCCION = "15dcf14b0132beba490cc9d5a9e7f0eb9d16a2b099b3a53a2e6b7e9e8851a5ea"
+HUELLA_PRODUCCION_58 = "eba2c6804a62f86bed3e0a7d03f27e2de0fe16253332752a09f11fb694f69bd3"
 
 
 def _huella(parametros, semilla, *, portable=True):
@@ -1702,3 +1704,10 @@ def test_historia_casa_se_reconstruye_con_el_registro_de_la_cooperativa(semilla)
 def test_la_historia_de_la_casa_es_booleana(valor):
     with pytest.raises(ValueError, match="usar_historia_casa"):
         Pueblo(usar_historia_casa=valor)
+
+
+def test_produccion_sin_historia_conserva_la_huella_de_58():
+    raiz = Path(__file__).resolve().parents[1]
+    config = yaml.safe_load((raiz / "configs" / "pueblo_produccion.yaml").read_text(encoding="utf-8"))
+    parametros = {**config["pueblo"], "anios": 2, "usar_historia_casa": False}
+    assert _huella(parametros, 0) == HUELLA_PRODUCCION_58

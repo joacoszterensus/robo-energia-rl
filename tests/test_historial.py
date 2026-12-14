@@ -14,9 +14,10 @@ from robo_energia.historial import (
     resumir_calibracion, resumir_entrada, semillas_split, CLAVES_PUEBLO, ConfigCriterio,
     ConfigRegla, CriterioActual, DatasetHistorial, ReglaPuntaje,
 )
+from robo_energia.datos import TIPOS_PUEBLO
 from robo_energia.metodos import BC, ConfigBC, IQL
 from robo_energia.metodos.comun import entrenar
-from robo_energia.pueblo import NOMBRES_FEATURES, Observacion, PoliticaAzar, Pueblo
+from robo_energia.pueblo import NOMBRES_FEATURES, NOMBRES_FEATURES_HISTORIA, Observacion, PoliticaAzar, Pueblo
 from robo_energia.registro import cargar_config
 
 
@@ -689,13 +690,23 @@ def test_pueblo_produccion_solo_cambia_dinamica_robo_y_denuncias():
     assert nuevas == {
         "tasa_entrada_ladrones", "tasa_salida_ladrones", "robo_por_casa", "fraccion_conexion_directa",
         "concentracion_intensidad", "prob_denuncia_conexion_directa", "prob_denuncia_medidor",
-        "usar_cambio_consumo",
+        "usar_cambio_consumo", "usar_historia_casa",
     }
     assert set(dinamica) <= set(produccion)
     assert produccion["reponer_ladrones"] is False
     for clave in dinamica:
         if clave not in ("reponer_ladrones", "prob_denuncia_sin_robo"):
             assert produccion[clave] == dinamica[clave]
+
+
+def test_produccion_tiene_tipo_para_cada_feature():
+    raiz = Path(__file__).resolve().parent.parent
+    config = cargar_config(raiz / "configs" / "historial_produccion.yaml")
+    nombres = Pueblo(**parametros_pueblo(config, raiz)).nombres_features
+    assert len(nombres) == 14
+    assert nombres[-4:] == NOMBRES_FEATURES_HISTORIA
+    for nombre in nombres:
+        assert nombre in TIPOS_PUEBLO
 
 
 def test_niveles_de_denuncias_dan_el_volumen_supuesto():
