@@ -29,7 +29,7 @@ pueblo:
   hallazgos_por_vecino_frenado: 3
   semanas_freno_vecino: 8
   reponer_ladrones: false  # #57: sin cupo; entran y salen ladrones
-  tasa_entrada_ladrones: 0.0007  # calibrado en #57 (runs/20261214T195342Z_calibracion_entrada); ver outputs/results/calibracion_entrada.csv
+  tasa_entrada_ladrones: 0.0007  # calibrado en #57 (runs/20261214T195342Z_calibracion_entrada); re-chequeado en #58 con el criterio nuevo: sigue siendo la elegida (runs/20261214T202501Z_calibracion_entrada, media 5,07 %, final 5,14 %); ver outputs/results/calibracion_entrada.csv
   tasa_salida_ladrones: 0.0096154  # SUPUESTO a confirmar: duración media del robo 2 años (μ = 1/104 por semana)
   cobro_retroactivo: true
   fraccion_cobro: 0.5
