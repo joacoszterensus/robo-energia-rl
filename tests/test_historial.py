@@ -14,9 +14,10 @@ from robo_energia.historial import (
     resumir_calibracion, resumir_entrada, semillas_split, CLAVES_PUEBLO, ConfigCriterio,
     ConfigRegla, CriterioActual, DatasetHistorial, ReglaPuntaje,
 )
-from robo_energia.metodos import BC, ConfigBC
+from robo_energia.datos import TIPOS_PUEBLO
+from robo_energia.metodos import BC, ConfigBC, IQL
 from robo_energia.metodos.comun import entrenar
-from robo_energia.pueblo import NOMBRES_FEATURES, Observacion, PoliticaAzar, Pueblo
+from robo_energia.pueblo import NOMBRES_FEATURES, NOMBRES_FEATURES_HISTORIA, Observacion, PoliticaAzar, Pueblo
 from robo_energia.registro import cargar_config
 
 
@@ -273,21 +274,21 @@ def test_crear_pueblo_valida_fuente_y_grupo():
         crear_pueblo(_PARAMETROS, fuente_consumos="ecd_uy")
 
 
-def _escribir_historial(carpeta, semillas=(5, 6)):
+def _escribir_historial(carpeta, semillas=(5, 6), parametros=_PARAMETROS):
     for semilla in semillas:
         guardar_pueblo(
             carpeta / "entrenamiento" / f"pueblo_{semilla}.npz",
-            generar_pueblo(_PARAMETROS, _CRITERIO, semilla, 7),
+            generar_pueblo(parametros, _CRITERIO, semilla, 7),
         )
     guardar_manifiesto(
-        carpeta, crear_manifiesto(_PARAMETROS, _CRITERIO, 7, {"entrenamiento": list(semillas), "test": [99]})
+        carpeta, crear_manifiesto(parametros, _CRITERIO, 7, {"entrenamiento": list(semillas), "test": [99]})
     )
     return list(semillas)
 
 
-def _vivas(semilla, acciones):
+def _vivas(semilla, acciones, parametros=_PARAMETROS):
     """Repite el episodio con las acciones guardadas y devuelve (obs, siguiente, info) vivas."""
-    pueblo = Pueblo(**_PARAMETROS)
+    pueblo = Pueblo(**parametros)
     obs = pueblo.reset(semilla)
     for casa in acciones:
         siguiente, _, _, _, info = pueblo.step(int(casa))
@@ -302,18 +303,20 @@ def _iguales(transicion, obs, siguiente):
         assert dataset_obs.visitas_restantes == viva.visitas_restantes
 
 
-def test_el_dataset_reconstruye_las_observaciones_vivas(tmp_path):
-    semillas = _escribir_historial(tmp_path)
+@pytest.mark.parametrize("historia", [False, True])
+def test_el_dataset_reconstruye_las_observaciones_vivas(tmp_path, historia):
+    parametros = dict(_PARAMETROS, usar_historia_casa=historia)
+    semillas = _escribir_historial(tmp_path, parametros=parametros)
     dataset = DatasetHistorial(tmp_path)
-    pasos = Pueblo(**_PARAMETROS).configuracion.visitas_por_episodio
+    pasos = Pueblo(**parametros).configuracion.visitas_por_episodio
     assert len(dataset) == len(semillas) * pasos
-    assert dataset.n_features == len(Pueblo(**_PARAMETROS).nombres_features)
+    assert dataset.n_features == len(Pueblo(**parametros).nombres_features)
 
     cambios_de_semana = fines = 0
     vivas_por_indice = {}
     for p, semilla in enumerate(semillas):
         acciones = cargar_pueblo(tmp_path / "entrenamiento" / f"pueblo_{semilla}.npz")["accion"]
-        for t, (obs, siguiente, info) in enumerate(_vivas(semilla, acciones)):
+        for t, (obs, siguiente, info) in enumerate(_vivas(semilla, acciones, parametros)):
             i = p * pasos + t
             transicion = dataset.transicion(i)
             _iguales(transicion, obs, siguiente)
@@ -338,6 +341,94 @@ def test_el_dataset_reconstruye_las_observaciones_vivas(tmp_path):
         np.testing.assert_array_equal(lote.sig_disponibles[fila].numpy(), siguiente.disponibles)
         assert lote.sig_visitas[fila].item() == siguiente.visitas_restantes
         assert lote.done[fila].item() == float(i % pasos == pasos - 1)
+
+
+def test_criterio_no_cambia_con_la_historia_de_la_casa():
+    parametros = dict(_PARAMETROS, usar_historia_casa=True)
+    sin = generar_pueblo(_PARAMETROS, _CRITERIO, 5, 7)
+    con = generar_pueblo(parametros, _CRITERIO, 5, 7, verificar=True)
+    for clave in ("accion", "prob_accion", "hallazgo", "r_simple", "r_economica", "gamma", "done"):
+        np.testing.assert_array_equal(con[clave], sin[clave])
+    viejo = sin["fotos"].shape[0]
+    assert con["fotos"].shape[0] == viejo + 4
+    np.testing.assert_array_equal(con["fotos"][:viejo], sin["fotos"])
+
+    pueblo_sin, pueblo_con = Pueblo(**_PARAMETROS), Pueblo(**parametros)
+    criterio_sin = CriterioActual(pueblo_sin.nombres_features, _CRITERIO, np.random.default_rng(1))
+    criterio_con = CriterioActual(pueblo_con.nombres_features, _CRITERIO, np.random.default_rng(1))
+    obs_sin, obs_con = pueblo_sin.reset(5), pueblo_con.reset(5)
+    done = False
+    while not done:
+        np.testing.assert_array_equal(
+            criterio_con.probabilidades(obs_con), criterio_sin.probabilidades(obs_sin)
+        )
+        casa = criterio_sin.elegir(obs_sin)
+        obs_sin, _, _, done, _ = pueblo_sin.step(casa)
+        obs_con, _, _, _, _ = pueblo_con.step(casa)
+
+
+_CAMPOS_DEL_LOTE = (
+    "casas", "disponibles", "visitas", "accion", "recompensa", "gamma", "sig_casas", "sig_disponibles",
+    "sig_visitas", "done",
+)
+
+
+def test_truncar_final_solo_cambia_la_ultima_transicion(tmp_path):
+    semillas = _escribir_historial(tmp_path)
+    pasos = Pueblo(**_PARAMETROS).configuracion.visitas_por_episodio
+    visitas_semana = _PARAMETROS["visitas_por_semana"]
+    a = DatasetHistorial(tmp_path)
+    b = DatasetHistorial(tmp_path, truncar_final=True)
+    assert a.truncar_final is False and b.truncar_final is True
+    indices = np.arange(len(a))
+    lote_a, lote_b = a.lote(indices), b.lote(indices)
+    es_final = indices % pasos == pasos - 1
+    assert es_final.sum() == len(semillas)
+
+    for campo in _CAMPOS_DEL_LOTE:
+        tensor_a, tensor_b = getattr(lote_a, campo), getattr(lote_b, campo)
+        torch.testing.assert_close(tensor_a[~es_final], tensor_b[~es_final], rtol=0, atol=0)
+
+    final = torch.from_numpy(es_final)
+    assert (lote_a.done[final] == 1).all() and (lote_b.done[final] == 0).all()
+    assert not lote_a.sig_disponibles[final].any() and lote_b.sig_disponibles[final].all()
+    assert (lote_a.sig_visitas[final] == 0).all() and (lote_b.sig_visitas[final] == visitas_semana).all()
+    torch.testing.assert_close(lote_b.gamma, lote_a.gamma, rtol=0, atol=0)
+    assert (lote_b.gamma[final] == pytest.approx(0.98))
+
+    columna_visitada = list(NOMBRES_FEATURES).index("visitada_esta_semana")
+    for p, semilla in enumerate(semillas):
+        foto_final = cargar_pueblo(tmp_path / "entrenamiento" / f"pueblo_{semilla}.npz")["fotos"][:, -1, :]
+        esperada = foto_final.T.copy()
+        esperada[:, columna_visitada] = 0
+        np.testing.assert_array_equal(lote_b.sig_casas[p * pasos + pasos - 1].numpy(), esperada)
+    assert a.transicion(pasos - 1).done is True
+    assert b.transicion(pasos - 1).done is False
+    assert DatasetHistorial(tmp_path).truncar_final is False
+
+
+def test_truncar_final_debe_ser_booleano(tmp_path):
+    for valor in (1, "true"):
+        with pytest.raises(ValueError, match="truncar_final"):
+            DatasetHistorial(tmp_path, truncar_final=valor)
+
+
+def test_objetivo_iql_con_el_final_truncado_usa_la_foto_final(tmp_path):
+    _escribir_historial(tmp_path)
+    pasos = Pueblo(**_PARAMETROS).configuracion.visitas_por_episodio
+    a = DatasetHistorial(tmp_path)
+    b = DatasetHistorial(tmp_path, truncar_final=True)
+    indices = np.array([pasos - 1])
+    lote_a, lote_b = a.lote(indices), b.lote(indices)
+    torch.manual_seed(0)
+    iql = IQL(a.n_features)
+
+    assert iql.objetivo_q(lote_a).item() == lote_a.recompensa.item()
+    with torch.no_grad():
+        v_final = iql.v(lote_b.sig_casas, lote_b.sig_visitas).item()
+    esperado = lote_b.recompensa.item() + 0.98 * v_final
+    assert iql.objetivo_q(lote_b).item() == pytest.approx(esperado, rel=1e-5, abs=1e-6)
+    assert abs(v_final) > 0
 
 
 def test_dataset_elige_semillas_y_rechaza_economica_faltante(tmp_path):
@@ -605,13 +696,23 @@ def test_pueblo_produccion_solo_cambia_dinamica_robo_y_denuncias():
     assert nuevas == {
         "tasa_entrada_ladrones", "tasa_salida_ladrones", "robo_por_casa", "fraccion_conexion_directa",
         "concentracion_intensidad", "prob_denuncia_conexion_directa", "prob_denuncia_medidor",
-        "usar_cambio_consumo",
+        "usar_cambio_consumo", "usar_historia_casa",
     }
     assert set(dinamica) <= set(produccion)
     assert produccion["reponer_ladrones"] is False
     for clave in dinamica:
         if clave not in ("reponer_ladrones", "prob_denuncia_sin_robo"):
             assert produccion[clave] == dinamica[clave]
+
+
+def test_produccion_tiene_tipo_para_cada_feature():
+    raiz = Path(__file__).resolve().parent.parent
+    config = cargar_config(raiz / "configs" / "historial_produccion.yaml")
+    nombres = Pueblo(**parametros_pueblo(config, raiz)).nombres_features
+    assert len(nombres) == 14
+    assert nombres[-4:] == NOMBRES_FEATURES_HISTORIA
+    for nombre in nombres:
+        assert nombre in TIPOS_PUEBLO
 
 
 def test_niveles_de_denuncias_dan_el_volumen_supuesto():

@@ -24,6 +24,8 @@ Deja `runs/<fecha>_pueblo_<variante>/` con config, normalizador.json, modelos/*.
 resumen.csv, y copia el resumen a `outputs/results/pueblo_<variante>.csv` (con `_validacion` si el split
 es validación). La config puede indicar un `nombre` para ambos destinos y usar `escala_recompensa: null`
 para calcular la escala al entrenar (con los pueblos de ajuste).
+`entrenamiento.truncar_final: true` trata el final del episodio como truncamiento (#59); por defecto es
+terminal, como antes.
 """
 
 import argparse
@@ -87,7 +89,7 @@ def entrenar_uno(tarea: dict) -> dict:
     corrida = Path(tarea["corrida"])
     dataset = DatasetHistorial(
         tarea["historial"], "entrenamiento", tarea["recompensa"], semillas=tarea["semillas_ajuste"],
-        escala_recompensa=tarea["escala_recompensa"],
+        escala_recompensa=tarea["escala_recompensa"], truncar_final=tarea["truncar_final"],
     )
     normalizador = Normalizador.cargar(corrida / "normalizador.json")
     fijar_determinismo(semilla)
@@ -153,7 +155,7 @@ def evaluar_corrida(
     metricas, _ = evaluar_politicas(crear, semillas, sin_estimador(referencias(manifiesto)))
     valores: list[dict] = []
     for ruta in sorted((corrida / "modelos").glob("*.pt")):
-        metodo, normalizador, meta = cargar_modelo(ruta, "cpu")
+        metodo, normalizador, meta = cargar_modelo(ruta, "cpu", nombres_features=manifiesto["features"])
         indice_memoria = None
         if sin_revisita:
             indice_memoria = indice_de_memoria(meta["nombres_features"])
@@ -189,6 +191,9 @@ def aplicar_opciones(config: dict, args: argparse.Namespace) -> None:
 def armar_tareas(config: dict, historial: Path, corrida: Path, dispositivo: str) -> list[dict]:
     """Una tarea de entrenamiento por (semilla, método), sobre los pueblos de ajuste."""
     ent = config["entrenamiento"]
+    truncar_final = ent.get("truncar_final", False)
+    if not isinstance(truncar_final, bool):
+        raise ValueError("entrenamiento.truncar_final debe ser booleano.")
     tareas = []
     for semilla in config["semillas"]:
         for nombre, params in config["metodos"].items():
@@ -197,6 +202,7 @@ def armar_tareas(config: dict, historial: Path, corrida: Path, dispositivo: str)
                 "historial": str(historial), "recompensa": config["recompensa"], "corrida": str(corrida),
                 "escala_recompensa": config["escala_recompensa"],
                 "semillas_ajuste": config["splits_efectivos"]["entrenamiento"],
+                "truncar_final": truncar_final,
                 "pasos": ent["pasos"], "tam_lote": ent["tam_lote"], "cada": ent["cada"],
                 "dispositivo": dispositivo, "hilos": config["hilos"],
             })

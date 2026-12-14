@@ -21,6 +21,7 @@ from torch import Tensor
 from .pueblo import Observacion, Politica, Transicion
 
 TIPOS = ("identidad", "z", "log_z")
+# Tipo de cada feature posible del pueblo; una config usa el subconjunto de su historial.
 TIPOS_PUEBLO: dict[str, str] = {
     "consumo_facturado_kwh": "log_z",
     "consumo_facturado_promedio_transformador_kwh": "log_z",
@@ -31,6 +32,11 @@ TIPOS_PUEBLO: dict[str, str] = {
     "balance_transformador_kwh": "z",
     "balance_disponible": "identidad",
     "inspeccion_sin_hallazgo_reciente": "identidad",
+    "cambio_consumo_propio": "log_z",
+    "denuncias_4_semanas": "identidad",
+    "denuncias_12_semanas": "identidad",
+    "anios_desde_hallazgo": "identidad",  # en (0, 1]; 1 = nunca o hace un año o más
+    "inspecciones_previas": "identidad",
 }
 _DESVIO_MINIMO = 1e-8
 
@@ -48,7 +54,7 @@ class Lote:
     sig_casas: Tensor  # [B, N, F] float
     sig_disponibles: Tensor  # [B, N] bool
     sig_visitas: Tensor  # [B] float
-    done: Tensor  # [B] float (1.0 en el último paso del episodio)
+    done: Tensor  # [B] float (1.0 en el último paso del episodio, salvo con `truncar_final`)
 
     def a(self, dispositivo: torch.device | str) -> "Lote":
         """Copia del lote en otro dispositivo."""
@@ -62,7 +68,8 @@ class DatasetOffline:
     """Apila transiciones con la misma cantidad de casas en tensores en memoria.
 
     `recompensa` elige `"simple"` o `"economica"`. Con la económica, todas las
-    transiciones deben tenerla calculada.
+    transiciones deben tenerla calculada. No trunca el final (lo usa el juguete); el truncamiento
+    está en `DatasetHistorial`.
     """
 
     def __init__(self, transiciones: Iterable[Transicion], recompensa: str = "simple") -> None:

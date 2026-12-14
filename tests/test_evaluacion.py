@@ -8,7 +8,8 @@ import pytest
 import torch
 from scipy.stats import t
 
-from robo_energia.datos import DatasetNormalizado, Normalizador, TIPOS_PUEBLO
+from conftest import tipos_de
+from robo_energia.datos import DatasetNormalizado, Normalizador
 from robo_energia.evaluacion import (
     correr_episodio, diferencia_pareada, es_visita_de_memoria_sin_antecedente,
     evaluar_comportamiento, evaluar_politicas, fabrica_de_pueblos, media_por_pueblo, politicas_de_modelo,
@@ -104,7 +105,7 @@ def test_evaluar_dos_veces_el_mismo_modelo_da_las_mismas_metricas(mundo):
     carpeta, manifiesto = mundo
     crear, semillas = pueblos_de_test(manifiesto)
     dataset = DatasetHistorial(carpeta, "entrenamiento")
-    normalizador = Normalizador.ajustar(dataset.matriz_features(), dataset.nombres_features, TIPOS_PUEBLO)
+    normalizador = Normalizador.ajustar(dataset.matriz_features(), dataset.nombres_features, tipos_de(dataset.nombres_features))
     metodo = crear_metodo("iql", {}, dataset.n_features)
     capa_final = metodo.pi.red_puntajes.cabeza[2]
     torch.nn.init.zeros_(capa_final.weight)  # π da el mismo puntaje a todas las casas: todo empata
@@ -177,7 +178,7 @@ def test_valores_e2(mundo, tipo):
     carpeta, manifiesto = mundo
     nombres = tuple(manifiesto["features"])
     ds = DatasetHistorial(carpeta, "entrenamiento")
-    norm = Normalizador.ajustar(ds.matriz_features(), nombres, TIPOS_PUEBLO)
+    norm = Normalizador.ajustar(ds.matriz_features(), nombres, tipos_de(nombres))
     torch.manual_seed(0)
     metodo = crear_metodo(tipo, {}, len(nombres))
     entrenar(metodo, DatasetNormalizado(ds, norm), 2, 8, torch.Generator().manual_seed(0))
@@ -413,7 +414,7 @@ def test_politicas_sin_revisita_se_suman_sin_cambiar_los_nombres_actuales(mundo)
     carpeta, manifiesto = mundo
     nombres = tuple(manifiesto["features"])
     ds = DatasetHistorial(carpeta, "entrenamiento")
-    norm = Normalizador.ajustar(ds.matriz_features(), nombres, TIPOS_PUEBLO)
+    norm = Normalizador.ajustar(ds.matriz_features(), nombres, tipos_de(nombres))
     metodo = crear_metodo("iql", {}, len(nombres))
     modos = ["greedy", "muestreada"]
     base = politicas_de_modelo("iql", "iql", metodo, norm, 0, modos)

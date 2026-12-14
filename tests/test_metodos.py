@@ -2,7 +2,8 @@ import numpy as np
 import pytest
 import torch
 
-from robo_energia.datos import DatasetNormalizado, DatasetOffline, Normalizador, TIPOS_PUEBLO
+from conftest import tipos_de
+from robo_energia.datos import DatasetNormalizado, DatasetOffline, Lote, Normalizador
 from robo_energia.historial import DatasetHistorial
 from robo_energia.juguete import generar_historial, PuebloJuguete
 from robo_energia.metodos import (
@@ -97,6 +98,47 @@ def test_dqn_ignora_siguiente_estado_terminal():
     entrenar(dqn, ds, 300, 8, torch.Generator().manual_seed(0))
     q = dqn.q(ds.datos.casas[:1], ds.datos.visitas[:1])[0, 0].item()
     assert q == pytest.approx(1.0, abs=0.1)
+
+
+def _lote_terminal_y_truncado(n_features=2):
+    """Dos filas con el mismo s y s′: la 0 termina el episodio y la 1 lo trunca (r = 1, γ = 0,98)."""
+    casas = torch.randn(2, 3, n_features)
+    return Lote(
+        casas=casas, disponibles=torch.ones(2, 3, dtype=torch.bool), visitas=torch.full((2,), 3.0),
+        accion=torch.zeros(2, dtype=torch.long), recompensa=torch.ones(2), gamma=torch.full((2,), 0.98),
+        sig_casas=casas.clone(), sig_disponibles=torch.tensor([[False] * 3, [True] * 3]),
+        sig_visitas=torch.tensor([0.0, 3.0]), done=torch.tensor([1.0, 0.0]),
+    )
+
+
+def test_objetivo_iql_terminal_y_truncado():
+    torch.manual_seed(0)
+    iql = IQL(2)
+    lote = _lote_terminal_y_truncado()
+    objetivo = iql.objetivo_q(lote)
+    with torch.no_grad():
+        v_sig = iql.v(lote.sig_casas[1:], lote.sig_visitas[1:])
+    assert objetivo[0].item() == 1.0
+    assert objetivo[1].item() == pytest.approx(1 + 0.98 * v_sig.item(), rel=1e-5)
+
+
+@pytest.mark.parametrize("doble", [False, True])
+def test_objetivo_dqn_terminal_y_truncado(doble):
+    torch.manual_seed(0)
+    dqn = DQNOffline(2, ConfigDQN(doble=doble))
+    with torch.no_grad():
+        for parametro in dqn.q.parameters():
+            parametro.add_(0.1)  # la red en línea difiere de la objetivo
+    lote = _lote_terminal_y_truncado()
+    objetivo = dqn.objetivo_q(lote)
+    assert objetivo[0].item() == 1.0
+    with torch.no_grad():
+        if doble:
+            elegida = dqn.q(lote.sig_casas[1:], lote.sig_visitas[1:]).argmax(dim=-1)
+            siguiente = dqn.q_obj.puntaje_de(lote.sig_casas[1:], lote.sig_visitas[1:], elegida).item()
+        else:
+            siguiente = dqn.q_obj(lote.sig_casas[1:], lote.sig_visitas[1:]).max().item()
+    assert objetivo[1].item() == pytest.approx(1 + 0.98 * siguiente, rel=1e-5)
 
 
 def test_politica_greedy_respeta_mascara():
@@ -207,12 +249,31 @@ def test_sin_revisita_nunca_elige_casa_con_memoria_si_hay_otra():
 _PARAMS = {"bc": {"tipo": "bc"}, "dqn": {"tipo": "dqn"}, "iql": {"tipo": "iql", "tau": 0.7, "beta": 10.0}}
 
 
+def test_checkpoint_verifica_las_features(tmp_path, escribir_historial):
+    manifiesto = escribir_historial(tmp_path / "hist")
+    nombres = tuple(manifiesto["features"])
+    ds = DatasetHistorial(tmp_path / "hist", "entrenamiento")
+    norm = Normalizador.ajustar(ds.matriz_features(), nombres, tipos_de(nombres))
+    metodo = crear_metodo("bc", _PARAMS["bc"], len(nombres))
+    ruta = tmp_path / "modelo.pt"
+    datos = dict(nombre="bc", tipo="bc", params=_PARAMS["bc"], metodo=metodo, normalizador=norm, semilla=0, pasos=1)
+    with pytest.raises(ValueError, match="features distintas"):
+        guardar_modelo(ruta, nombres_features=nombres[::-1], **datos)
+
+    guardar_modelo(ruta, nombres_features=nombres, **datos)
+    cargar_modelo(ruta, nombres_features=nombres)
+    with pytest.raises(ValueError, match="otras features"):
+        cargar_modelo(ruta, nombres_features=nombres[::-1])
+    with pytest.raises(ValueError, match="otras features"):
+        cargar_modelo(ruta, nombres_features=nombres[:-1])
+
+
 @pytest.mark.parametrize("tipo", ["bc", "dqn", "iql"])
 def test_guardar_cargar_da_la_misma_politica(tipo, tmp_path, escribir_historial):
     manifiesto = escribir_historial(tmp_path / "hist")
     nombres = tuple(manifiesto["features"])
     ds = DatasetHistorial(tmp_path / "hist", "entrenamiento")
-    norm = Normalizador.ajustar(ds.matriz_features(), nombres, TIPOS_PUEBLO)
+    norm = Normalizador.ajustar(ds.matriz_features(), nombres, tipos_de(nombres))
 
     torch.manual_seed(0)
     metodo = crear_metodo(tipo, _PARAMS[tipo], len(nombres))

@@ -2,10 +2,10 @@ import numpy as np
 import pytest
 import torch
 
-from conftest import CRITERIO_CHICO, PARAMETROS_CHICO, SEMILLA_CRITERIO_CHICO
+from conftest import CRITERIO_CHICO, PARAMETROS_CHICO, SEMILLA_CRITERIO_CHICO, tipos_de
 from robo_energia.datos import DatasetNormalizado, Normalizador, PoliticaNormalizada, TIPOS_PUEBLO
 from robo_energia.historial import generar_pueblo, guardar_pueblo, DatasetHistorial
-from robo_energia.pueblo import Observacion
+from robo_energia.pueblo import NOMBRES_FEATURES_HISTORIA, Observacion, Pueblo
 
 
 @pytest.fixture
@@ -16,7 +16,7 @@ def historial(tmp_path, escribir_historial):
 
 def _ajustar(carpeta, nombres, split="entrenamiento"):
     matriz = DatasetHistorial(carpeta, split).matriz_features()
-    return matriz, Normalizador.ajustar(matriz, nombres, TIPOS_PUEBLO)
+    return matriz, Normalizador.ajustar(matriz, nombres, tipos_de(nombres))
 
 
 def test_estadisticas_solo_de_entrenamiento(historial):
@@ -54,7 +54,8 @@ def test_binarias_y_visitada_no_se_desplazan(historial):
     carpeta, nombres = historial
     matriz, norm = _ajustar(carpeta, nombres)
     y = norm.aplicar(matriz)
-    for nombre, tipo in TIPOS_PUEBLO.items():
+    for nombre in nombres:
+        tipo = TIPOS_PUEBLO[nombre]
         j = nombres.index(nombre)
         if tipo == "identidad":
             np.testing.assert_array_equal(y[:, j], matriz[:, j])
@@ -66,6 +67,30 @@ def test_binarias_y_visitada_no_se_desplazan(historial):
     visitada = np.zeros((1, len(nombres)), np.float32)
     visitada[0, j] = 1
     assert norm.aplicar(visitada)[0, j] == 1
+
+
+def test_tipos_pueblo_es_el_catalogo_de_features():
+    pueblo = Pueblo(
+        usar_balance=True, usar_memoria_inspeccion=True, usar_cambio_consumo=True, usar_historia_casa=True,
+    )
+    assert set(TIPOS_PUEBLO) == set(pueblo.nombres_features)
+    for nombre in NOMBRES_FEATURES_HISTORIA:
+        assert TIPOS_PUEBLO[nombre] == "identidad"
+
+
+def test_normalizador_con_historia_de_la_casa(tmp_path, escribir_historial):
+    manifiesto = escribir_historial(
+        tmp_path, entrenamiento=(5,), test=(), parametros={**PARAMETROS_CHICO, "usar_historia_casa": True},
+    )
+    nombres = tuple(manifiesto["features"])
+    assert nombres[-4:] == NOMBRES_FEATURES_HISTORIA
+    matriz = DatasetHistorial(tmp_path).matriz_features()
+    norm = Normalizador.ajustar(matriz, nombres, tipos_de(nombres))
+    for nombre in NOMBRES_FEATURES_HISTORIA:
+        j = nombres.index(nombre)
+        np.testing.assert_array_equal(norm.aplicar(matriz)[:, j], matriz[:, j])
+    with pytest.raises(ValueError, match="faltan"):
+        Normalizador.ajustar(matriz, nombres, tipos_de(nombres[:-1]))
 
 
 def test_falta_o_sobra_tipo_es_error():

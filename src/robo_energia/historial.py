@@ -495,6 +495,9 @@ class DatasetHistorial:
     marcando como visitadas las acciones previas de la semana; la siguiente
     observación abre la foto de la semana siguiente (sin marcas) en el último
     paso de la semana, y usa la foto final con todo ocupado al terminar.
+    Con `truncar_final`, el último paso no es terminal: la observación siguiente es la foto final sin
+    marcas, con todas las casas disponibles y una semana entera de visitas, y `done = 0` (en producción
+    la cooperativa sigue operando). La foto final no incluye lo que pasó en las visitas de la última semana.
     La escala multiplica la recompensa de los lotes. Con `escala_recompensa=None`,
     se calcula en entrenamiento para igualar el desvío de la recompensa simple.
     """
@@ -507,7 +510,11 @@ class DatasetHistorial:
         semillas: Sequence[int] | None = None,
         *,
         escala_recompensa: float | None = 1.0,
+        truncar_final: bool = False,
     ) -> None:
+        if not isinstance(truncar_final, bool):
+            raise ValueError("truncar_final debe ser booleano.")
+        self.truncar_final = truncar_final
         if recompensa not in ("simple", "cobro", "economica"):
             raise ValueError("recompensa debe ser 'simple', 'cobro' o 'economica'.")
         if escala_recompensa is None and split != "entrenamiento":
@@ -623,6 +630,9 @@ class DatasetHistorial:
             p, semana, inicio, pos, visitas_semana - pos, sin_ocupar
         )
         fin = self._done[p, t]
+        if self.truncar_final:
+            # El último paso se arma como un cambio de semana más: foto final sin marcas, todo disponible, done = 0.
+            fin = np.zeros_like(fin)
         cambia_semana = pos == visitas_semana - 1
         # Al cambiar de semana la foto siguiente abre sin marcas; al terminar, todo queda ocupado.
         marcas = np.where(cambia_semana, np.where(fin, visitas_semana, 0), pos + 1)

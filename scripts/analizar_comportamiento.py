@@ -94,9 +94,7 @@ def semilla_del_checkpoint(ruta: Path) -> int:
 def evaluar_torch(crear, semillas, checkpoints, nombres, modos) -> list[dict]:
     visitas = []
     for ruta in checkpoints:
-        metodo, normalizador, meta = cargar_modelo(ruta)
-        if tuple(meta["nombres_features"]) != nombres or normalizador.nombres != nombres:
-            raise ValueError(f"Las features de {ruta} no coinciden con las del pueblo.")
+        metodo, normalizador, meta = cargar_modelo(ruta, nombres_features=nombres)
         politicas = politicas_de_modelo(meta["nombre"], meta["tipo"], metodo, normalizador, meta["semilla"], modos)
         fabricas = {}
         for nombre, (fabrica, _) in politicas.items():

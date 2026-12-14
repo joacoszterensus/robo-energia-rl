@@ -6,6 +6,7 @@ import pytest
 import torch
 import yaml
 
+from conftest import PARAMETROS_CHICO, tipos_de
 from robo_energia import registro
 from robo_energia.datos import Normalizador
 from robo_energia.historial import DatasetHistorial
@@ -83,6 +84,58 @@ def test_script_entrena_evalua_y_reevalua(tmp_path, escribir_historial):
     modulo.main(["--reevaluar", str(corrida), "--sin-copia"])
     despues = _sin_segundos(_leer(corrida / "metricas.csv"))
     assert antes == despues
+
+
+def test_script_entrena_con_historia_de_la_casa_y_final_truncado(tmp_path, escribir_historial, monkeypatch):
+    historial = tmp_path / "hist"
+    escribir_historial(
+        historial, entrenamiento=(5, 6), test=(99,), parametros={**PARAMETROS_CHICO, "usar_historia_casa": True},
+    )
+    nombres = nombres_del_manifiesto(historial)
+    assert len(nombres) == 13
+    config = yaml.safe_load((RAIZ / "configs" / "pueblo_e005.yaml").read_text(encoding="utf-8"))
+    config.update(historial=str(historial), semillas=[0], hilos=1, trabajos=1, normalizacion=tipos_de(nombres))
+    config["entrenamiento"]["truncar_final"] = True
+    config["metodos"] = {"iql": config["metodos"]["iql"], "dqn": config["metodos"]["dqn"]}
+    ruta_config = tmp_path / "config.yaml"
+    ruta_config.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+
+    recibidos = []
+    original = modulo.DatasetHistorial
+
+    def espiar(*args, **kwargs):
+        recibidos.append(kwargs.get("truncar_final", False))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(modulo, "DatasetHistorial", espiar)
+    corrida = modulo.main([
+        "--config", str(ruta_config), "--pasos", "2", "--dispositivo", "cpu",
+        "--raiz-runs", str(tmp_path / "runs"), "--sin-copia",
+    ])
+
+    # El primero es el dataset del normalizador y la escala; los otros, iql y dqn.
+    assert recibidos == [False, True, True]
+    for nombre in ("iql", "dqn"):
+        checkpoint = torch.load(corrida / "modelos" / f"{nombre}_s0.pt", weights_only=True)
+        assert checkpoint["nombres_features"] == nombres
+    assert (corrida / "metricas.csv").exists()
+
+
+def test_armar_tareas_no_trunca_por_defecto():
+    config = yaml.safe_load((RAIZ / "configs" / "pueblo_e005.yaml").read_text(encoding="utf-8"))
+    config.update(hilos=1, escala_recompensa=1.0, splits_efectivos={"entrenamiento": [5]})
+    tareas = modulo.armar_tareas(config, Path("hist"), Path("corrida"), "cpu")
+    assert tareas
+    for tarea in tareas:
+        assert tarea["truncar_final"] is False
+
+
+def test_armar_tareas_rechaza_truncar_final_no_booleano():
+    config = yaml.safe_load((RAIZ / "configs" / "pueblo_e005.yaml").read_text(encoding="utf-8"))
+    config.update(hilos=1, escala_recompensa=1.0, splits_efectivos={"entrenamiento": [5]})
+    config["entrenamiento"]["truncar_final"] = "true"
+    with pytest.raises(ValueError, match="truncar_final"):
+        modulo.armar_tareas(config, Path("hist"), Path("corrida"), "cpu")
 
 
 def test_corrida_registra_la_escala_y_copia_con_el_nombre_configurado(tmp_path, escribir_historial, monkeypatch):
