@@ -8,7 +8,7 @@ import torch
 
 from conftest import CRITERIO_CHICO, PARAMETROS_CHICO
 from robo_energia.historial import (
-    calcular_escala_balance, calibrar, carpeta_de_split, splits_efectivos, cargar_pueblo, config_criterio_de, crear_manifiesto,
+    calcular_escala_balance, calibrar, calibrar_entrada, carpeta_de_split, elegir_tasa_entrada, resumir_entrada, splits_efectivos, cargar_pueblo, config_criterio_de, crear_manifiesto,
     crear_pueblo, elegir_combinacion, generar_pueblo, guardar_manifiesto, guardar_pueblo,
     parametros_pueblo, resumir_calibracion, semillas_split, CLAVES_PUEBLO, ConfigCriterio,
     ConfigRegla, CriterioActual, DatasetHistorial, ReglaPuntaje,
@@ -549,3 +549,71 @@ def test_escala_usa_solo_balances_disponibles_de_entrenamiento(tmp_path, escribi
     guardar_pueblo(ruta_test, arrays_test)
 
     assert calcular_escala_balance(tmp_path, manifiesto) == pytest.approx(37)
+
+
+def _fila_resumen(tasa, media, final):
+    return {"tasa_entrada_ladrones": tasa, "prevalencia_media_pct": media, "prevalencia_final_pct": final}
+
+
+def test_calibrar_entrada_mas_lambda_mas_prevalencia():
+    parametros = dict(
+        n_transformadores=10, casas_por_transformador=20, semanas_por_anio=20, anios=2,
+        usar_memoria_inspeccion=True, frenar_hallados=True, tasa_salida_ladrones=0.02,
+    )
+    claves = {
+        "tasa_entrada_ladrones", "semilla", "aciertos_pct", "prevalencia_media_pct",
+        "prevalencia_final_pct", "robo_kwh_total",
+    }
+    filas = calibrar_entrada(parametros, [0.0, 0.02], range(5), ConfigCriterio(epsilon=0.05), 7)
+    assert len(filas) == 10
+    for fila in filas:
+        assert set(fila) == claves
+    resumen = resumir_entrada(filas)
+    assert [fila["tasa_entrada_ladrones"] for fila in resumen] == [0.0, 0.02]
+    assert resumen[1]["prevalencia_final_pct"] > resumen[0]["prevalencia_final_pct"]
+    en_paralelo = calibrar_entrada(parametros, [0.0, 0.02], range(5), ConfigCriterio(epsilon=0.05), 7, procesos=2)
+    assert en_paralelo == filas
+
+
+def test_regla_de_la_tasa_de_entrada():
+    # (a) gana la que cumple con la media más cercana, aunque otra tenga la final más cercana.
+    resumen = [_fila_resumen(0.1, 5.5, 5.0), _fila_resumen(0.2, 5.1, 5.9), _fila_resumen(0.3, 9.0, 5.0)]
+    assert elegir_tasa_entrada(resumen) == (0.2, True)
+    # (b) media 5,0 y final 6,5: no cumple.
+    assert elegir_tasa_entrada([_fila_resumen(0.1, 5.0, 6.5)]) == (0.1, False)
+    # (c) si ninguna cumple, gana la de menor desvío máximo.
+    resumen = [_fila_resumen(0.1, 5.0, 7.0), _fila_resumen(0.2, 6.5, 6.5), _fila_resumen(0.3, 3.0, 5.0)]
+    assert elegir_tasa_entrada(resumen) == (0.2, False)
+    # (d) empate exacto: la λ más chica.
+    resumen = [_fila_resumen(0.2, 5.5, 5.5), _fila_resumen(0.1, 5.5, 5.5)]
+    assert elegir_tasa_entrada(resumen) == (0.1, True)
+
+
+def test_pueblo_produccion_solo_cambia_la_dinamica():
+    raiz = Path(__file__).resolve().parent.parent
+    dinamica = cargar_config(raiz / "configs" / "pueblo_dinamica.yaml")["pueblo"]
+    produccion = cargar_config(raiz / "configs" / "pueblo_produccion.yaml")["pueblo"]
+    nuevas = set(produccion) - set(dinamica)
+    assert nuevas == {"tasa_entrada_ladrones", "tasa_salida_ladrones"}
+    assert set(dinamica) <= set(produccion)
+    assert produccion["reponer_ladrones"] is False
+    for clave in dinamica:
+        if clave != "reponer_ladrones":
+            assert produccion[clave] == dinamica[clave]
+
+
+def test_tasa_de_produccion_da_prevalencia_en_rango():
+    raiz = Path(__file__).resolve().parent.parent
+    config = cargar_config(raiz / "configs" / "historial_produccion.yaml")
+    calibracion = config["calibracion_entrada"]
+    parametros = parametros_pueblo(config, raiz, calibracion["variante"])
+    criterio = config_criterio_de(config, calibracion["variante"])
+    ajuste = splits_efectivos({"splits": semillas_split(config)})["entrenamiento"][:10]
+    filas = calibrar_entrada(
+        parametros, [parametros["tasa_entrada_ladrones"]], ajuste, criterio, config["semillas"]["criterio"]
+    )
+    resumen = resumir_entrada(filas)[0]
+    objetivo, tolerancia = calibracion["objetivo"], calibracion["tolerancia"]
+    assert abs(resumen["prevalencia_media_pct"] - objetivo) <= tolerancia
+    assert abs(resumen["prevalencia_final_pct"] - objetivo) <= tolerancia
+    assert 13 <= resumen["aciertos_pct"] <= 25

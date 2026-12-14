@@ -819,3 +819,102 @@ def elegir_combinacion(
     if cumplen:
         return min(cumplen, key=lambda c: c["orden"])["combinacion"], True
     return min(candidatas, key=lambda c: (-c["min_pct"], *c["orden"]))["combinacion"], False
+
+
+def _episodio_prevalencia(argumentos: tuple) -> dict[str, Any]:
+    """Un pueblo de la calibración de la entrada: corre el criterio y devuelve la prevalencia y los aciertos.
+
+    El criterio sortea con `default_rng([semilla_criterio, semilla])`, igual que al generar el historial.
+    """
+    parametros, config_criterio, semilla_criterio, semilla = argumentos
+    pueblo = crear_pueblo(parametros)
+    obs = pueblo.reset(semilla)
+    criterio = CriterioActual(
+        pueblo.nombres_features, config_criterio, np.random.default_rng([semilla_criterio, semilla])
+    )
+    hallazgos, done = 0, False
+    while not done:
+        obs, _, _, done, info = pueblo.step(criterio.elegir(obs))
+        hallazgos += info["hallazgo"]
+    fila = {"tasa_entrada_ladrones": parametros["tasa_entrada_ladrones"], "semilla": semilla}
+    fila["aciertos_pct"] = 100 * hallazgos / pueblo.configuracion.visitas_por_episodio
+    fila.update(pueblo.resumen_robo())
+    return fila
+
+
+def calibrar_entrada(
+    parametros: Mapping[str, Any],
+    tasas: Sequence[float],
+    semillas: Sequence[int],
+    config_criterio: ConfigCriterio,
+    semilla_criterio: int,
+    procesos: int = 1,
+) -> list[dict[str, Any]]:
+    """Corre el criterio con cada tasa de entrada en cada pueblo: una fila por tasa y pueblo."""
+    tareas = []
+    for tasa in tasas:
+        for semilla in semillas:
+            tareas.append((
+                {**parametros, "tasa_entrada_ladrones": float(tasa)}, config_criterio,
+                semilla_criterio, int(semilla),
+            ))
+    if procesos > 1:
+        with ProcessPoolExecutor(procesos) as pool:
+            return list(pool.map(_episodio_prevalencia, tareas, chunksize=4))
+    filas = []
+    for tarea in tareas:
+        filas.append(_episodio_prevalencia(tarea))
+    return filas
+
+
+def resumir_entrada(filas: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Una fila por tasa (en orden de aparición): medias entre pueblos y extremos de la prevalencia final."""
+    grupos: dict[float, list[Mapping[str, Any]]] = defaultdict(list)
+    for fila in filas:
+        grupos[fila["tasa_entrada_ladrones"]].append(fila)
+    resumen = []
+    for tasa, pueblos in grupos.items():
+        medias = {}
+        for nombre in ("prevalencia_media_pct", "prevalencia_final_pct", "aciertos_pct", "robo_kwh_total"):
+            valores = []
+            for fila in pueblos:
+                valores.append(fila[nombre])
+            medias[nombre] = float(np.mean(valores))
+        finales = []
+        for fila in pueblos:
+            finales.append(fila["prevalencia_final_pct"])
+        resumen.append({
+            "tasa_entrada_ladrones": tasa,
+            "n_pueblos": len(pueblos),
+            **medias,
+            "prevalencia_final_min_pct": float(np.min(finales)),
+            "prevalencia_final_max_pct": float(np.max(finales)),
+        })
+    return resumen
+
+
+def elegir_tasa_entrada(
+    resumen: Sequence[Mapping[str, Any]], objetivo: float = 5.0, tolerancia: float = 1.0
+) -> tuple[float, bool]:
+    """Aplica la regla de la tasa de entrada y devuelve `(λ, cumple)`.
+
+    Cumple la λ cuya prevalencia media y final (promedios entre pueblos) están las dos en
+    `objetivo ± tolerancia`. Entre las que cumplen gana la de media más cercana al objetivo;
+    el empate lo desempata la final más cercana y después la λ más chica. Si ninguna cumple,
+    gana la de menor desvío máximo al objetivo (mismo desempate) con `cumple=False`.
+    """
+    mejor_cumple, mejor_otra = None, None
+    for fila in resumen:
+        desvio_media = abs(fila["prevalencia_media_pct"] - objetivo)
+        desvio_final = abs(fila["prevalencia_final_pct"] - objetivo)
+        tasa = fila["tasa_entrada_ladrones"]
+        if max(desvio_media, desvio_final) <= tolerancia:
+            orden = (desvio_media, desvio_final, tasa)
+            if mejor_cumple is None or orden < mejor_cumple[0]:
+                mejor_cumple = (orden, tasa)
+        orden = (max(desvio_media, desvio_final), desvio_media, desvio_final, tasa)
+        if mejor_otra is None or orden < mejor_otra[0]:
+            mejor_otra = (orden, tasa)
+    if mejor_cumple is not None:
+        return float(mejor_cumple[1]), True
+    return float(mejor_otra[1]), False

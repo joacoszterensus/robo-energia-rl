@@ -1,10 +1,11 @@
-"""Genera el historial offline con el criterio actual, o calibra ese criterio con --calibrar.
+"""Genera el historial offline con el criterio actual, o calibra con --calibrar y --calibrar-entrada.
 
 Uso:
     python scripts/generar_historial.py --config configs/historial.yaml
     python scripts/generar_historial.py --config configs/historial.yaml --variantes e000 e020
     python scripts/generar_historial.py --config configs/historial.yaml --sobrescribir
     python scripts/generar_historial.py --config configs/historial.yaml --calibrar --pueblos 5
+    python scripts/generar_historial.py --config configs/historial_produccion.yaml --calibrar-entrada
 
 Por cada variante de la config deja en `data/processed/historial/<variante>/` un `.npz` por pueblo
 en `entrenamiento/` y `test/`, el `manifiesto.yaml` y una copia de `config.yaml` con el commit de la
@@ -15,6 +16,13 @@ Con --calibrar corre la grilla de `calibracion.grilla` con epsilon = 0 sobre los
 entrenamiento, aplica la regla de selección de la config y muestra la combinación elegida. Deja
 `runs/<fecha>_calibracion_criterio/` con la config, el commit, `metricas.csv` (una fila por combinación
 y pueblo) y la tabla agregada, que copia a `outputs/results/calibracion_criterio.csv` (salvo --sin-copia).
+
+Con --calibrar-entrada corre el criterio de `calibracion_entrada.variante` con cada λ de la grilla
+(`tasas`) sobre los pueblos de ajuste y aplica la regla de la config: prevalencia media y final en
+objetivo ± tolerancia. Muestra la λ elegida y las referencias (azar, criterio, criterio_e0 y oráculo)
+en 10 pueblos de ajuste. Deja `runs/<fecha>_calibracion_entrada/` con `metricas.csv`,
+`calibracion_entrada.csv` y `referencias.csv`; copia las dos tablas a `outputs/results/`
+(`calibracion_entrada.csv` y `prevalencia_referencias.csv`, salvo --sin-copia).
 """
 
 import argparse
@@ -27,18 +35,28 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ / "src"))
 
+from robo_energia.evaluacion import (  # noqa: E402
+    evaluar_politicas,
+    fabrica_de_pueblos,
+    referencias,
+    sin_estimador,
+)
 from robo_energia.historial import (  # noqa: E402
     calibrar,
+    calibrar_entrada,
     config_criterio_de,
     crear_manifiesto,
     elegir_combinacion,
+    elegir_tasa_entrada,
     generar_pueblo,
     grupo_hogares_de_split,
     guardar_manifiesto,
     guardar_pueblo,
     parametros_pueblo,
     resumir_calibracion,
+    resumir_entrada,
     semillas_split,
+    splits_efectivos,
 )
 from robo_energia.registro import cargar_config, crear_corrida, guardar_csv, guardar_metricas  # noqa: E402
 
@@ -185,6 +203,86 @@ def calibrar_criterio(args: argparse.Namespace) -> None:
         print(f"Tabla copiada a {copia.relative_to(RAIZ)}")
 
 
+def pueblos_de_ajuste(config: dict, cantidad: int | None) -> list[int]:
+    """Semillas de ajuste (los primeros 40 del split entrenamiento); nunca validación ni test."""
+    splits = splits_efectivos({"splits": semillas_split(config)})
+    return splits["entrenamiento"][:cantidad]
+
+
+def mostrar_entrada(resumen: list[dict], elegida: float, cumple: bool) -> None:
+    for fila in resumen:
+        marca = "*" if fila["tasa_entrada_ladrones"] == elegida else " "
+        print(
+            f"{marca} λ={fila['tasa_entrada_ladrones']:<8} media {fila['prevalencia_media_pct']:5.2f} %  "
+            f"final {fila['prevalencia_final_pct']:5.2f} %  aciertos {fila['aciertos_pct']:5.1f} %"
+        )
+    estado = "cumple la regla" if cumple else "NINGUNA CUMPLE: provisoria"
+    print(f"\nElegida ({estado}): λ = {elegida}")
+    if elegida in (resumen[0]["tasa_entrada_ladrones"], resumen[-1]["tasa_entrada_ladrones"]):
+        print("Está en el borde de la grilla: ampliarla.")
+
+
+def calcular_referencias(config: dict, parametros: dict, criterio, ajuste: list[int], elegida: float) -> list[dict]:
+    """Corre azar, criterio, criterio_e0 y oráculo con la λ elegida en 10 pueblos de ajuste."""
+    semilla_criterio = config["semillas"]["criterio"]
+    elegidos = {**parametros, "tasa_entrada_ladrones": elegida}
+    manifiesto = crear_manifiesto(elegidos, criterio, semilla_criterio, semillas_split(config))
+    filas, _ = evaluar_politicas(
+        fabrica_de_pueblos(manifiesto, "entrenamiento"), ajuste[:10], sin_estimador(referencias(manifiesto))
+    )
+    return filas
+
+
+def mostrar_referencias(filas: list[dict]) -> None:
+    columnas = ("prevalencia_media_pct", "prevalencia_final_pct", "robo_kwh_total", "aciertos_pct")
+    politicas = []
+    for fila in filas:
+        if fila["politica"] not in politicas:
+            politicas.append(fila["politica"])
+    print("\nReferencias en 10 pueblos de ajuste (media):")
+    for politica in politicas:
+        partes = []
+        for columna in columnas:
+            valores = []
+            for fila in filas:
+                if fila["politica"] == politica:
+                    valores.append(fila[columna])
+            partes.append(f"{columna} {sum(valores) / len(valores):10.2f}")
+        print(f"  {politica:<12} " + "  ".join(partes))
+
+
+def calibrar_entrada_ladrones(args: argparse.Namespace) -> None:
+    config = cargar_config(args.config)
+    calibracion = config["calibracion_entrada"]
+    variante = calibracion["variante"]
+    parametros = parametros_pueblo(config, RAIZ, variante)
+    criterio = config_criterio_de(config, variante)
+    semilla_criterio = config["semillas"]["criterio"]
+    ajuste = pueblos_de_ajuste(config, args.pueblos)
+
+    corrida = crear_corrida("calibracion_entrada", config, semilla=semilla_criterio, raiz=RAIZ / "runs")
+    print(f"Corrida: {corrida}")
+    filas = calibrar_entrada(parametros, calibracion["tasas"], ajuste, criterio, semilla_criterio, args.procesos)
+    guardar_metricas(corrida, filas)
+
+    resumen = resumir_entrada(filas)
+    elegida, cumple = elegir_tasa_entrada(resumen, calibracion["objetivo"], calibracion["tolerancia"])
+    for fila in resumen:
+        fila["elegida"] = fila["tasa_entrada_ladrones"] == elegida
+    guardar_csv(corrida / "calibracion_entrada.csv", resumen)
+    mostrar_entrada(resumen, elegida, cumple)
+
+    referencias_filas = calcular_referencias(config, parametros, criterio, ajuste, elegida)
+    guardar_csv(corrida / "referencias.csv", referencias_filas)
+    mostrar_referencias(referencias_filas)
+    if not args.sin_copia:
+        carpeta = RAIZ / "outputs" / "results"
+        carpeta.mkdir(parents=True, exist_ok=True)
+        (carpeta / "calibracion_entrada.csv").write_bytes((corrida / "calibracion_entrada.csv").read_bytes())
+        (carpeta / "prevalencia_referencias.csv").write_bytes((corrida / "referencias.csv").read_bytes())
+        print("Tablas copiadas a outputs/results/")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", default=str(RAIZ / "configs" / "historial.yaml"))
@@ -192,11 +290,21 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--sobrescribir", action="store_true", help="reemplazar variantes ya generadas")
     parser.add_argument("--procesos", type=int, default=8)
     parser.add_argument("--calibrar", action="store_true", help="calibrar el criterio en vez de generar el historial")
-    parser.add_argument("--pueblos", type=int, help="con --calibrar: solo los primeros n pueblos de entrenamiento")
-    parser.add_argument("--sin-copia", action="store_true", help="con --calibrar: no copiar a outputs/results")
+    parser.add_argument(
+        "--calibrar-entrada", action="store_true",
+        help="calibrar la tasa de entrada de ladrones (λ) con la regla de calibracion_entrada",
+    )
+    parser.add_argument(
+        "--pueblos", type=int, help="con --calibrar o --calibrar-entrada: solo los primeros n pueblos de ajuste"
+    )
+    parser.add_argument(
+        "--sin-copia", action="store_true", help="con --calibrar o --calibrar-entrada: no copiar a outputs/results"
+    )
     args = parser.parse_args(argv)
 
-    if args.calibrar:
+    if args.calibrar_entrada:
+        calibrar_entrada_ladrones(args)
+    elif args.calibrar:
         calibrar_criterio(args)
     else:
         generar_historial(parser, args)
