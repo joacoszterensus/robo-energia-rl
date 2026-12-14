@@ -164,6 +164,7 @@ def test_misma_corrida_dos_veces_en_cpu_da_lo_mismo(tmp_path, escribir_historial
         historial=str(tmp_path / "hist"), semillas=[0], hilos=1,
         metodos={"bc": {"tipo": "bc"}, "iql": {"tipo": "iql", "tau": 0.7, "beta": 10.0}},
     )
+    config["entrenamiento"]["cada_checkpoint"] = 10
     ruta_config = tmp_path / "config.yaml"
     ruta_config.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
 
@@ -187,7 +188,8 @@ def test_misma_corrida_dos_veces_en_cpu_da_lo_mismo(tmp_path, escribir_historial
     for ruta in sorted((primera / "modelos").glob("*.pt")):
         a = torch.load(ruta, weights_only=True)
         b = torch.load(segunda / "modelos" / ruta.name, weights_only=True)
-        assert _tensores_iguales(a, b), ruta.name
+        assert registro.estructuras_iguales(a, b), ruta.name
+    assert registro.diferencias_entre_corridas(primera, segunda) == []
 
 
 def _config_con_checkpoints(tmp_path, pasos, cada_checkpoint, metodos=("iql", "bc")):
@@ -229,7 +231,7 @@ def test_checkpoints_no_cambian_el_entrenamiento(tmp_path, escribir_historial):
     for nombre in ("iql_s0.pt", "bc_s0.pt"):
         a = torch.load(con / "modelos" / nombre, weights_only=True)
         b = torch.load(sin / "modelos" / nombre, weights_only=True)
-        assert _tensores_iguales(a, b), nombre
+        assert registro.estructuras_iguales(a, b), nombre
     assert _sin_seg_por_paso(con) == _sin_seg_por_paso(sin)
 
 
@@ -240,7 +242,7 @@ def test_entrenar_k_pasos_da_el_checkpoint_k(tmp_path, escribir_historial):
 
     corte = torch.load(larga / "checkpoints" / "iql_s0_p000002.pt", weights_only=True)
     final = torch.load(corta / "modelos" / "iql_s0.pt", weights_only=True)
-    assert _tensores_iguales(corte["estado"], final["estado"])
+    assert registro.estructuras_iguales(corte["estado"], final["estado"])
 
 
 def test_armar_tareas_rechaza_cada_checkpoint_invalido():
@@ -272,18 +274,34 @@ def test_pasos_por_metodo():
         assert tarea["pasos"] == 1
 
 
-def _tensores_iguales(a, b) -> bool:
-    """Compara recursivamente dos estructuras de checkpoint, tensor a tensor."""
-    if isinstance(a, torch.Tensor):
-        return torch.equal(a, b)
-    if isinstance(a, dict):
-        if a.keys() != b.keys():
-            return False
-        for clave in a:
-            if not _tensores_iguales(a[clave], b[clave]):
-                return False
-        return True
-    return a == b
+def test_validacion_evalua_los_cortes_y_elige(tmp_path, escribir_historial):
+    escribir_historial(tmp_path / "hist", entrenamiento=(5, 6), test=(99,))
+    corrida = _correr_chica(tmp_path, _config_con_checkpoints(tmp_path, 4, 2), "cortes")
+
+    archivos = ("cortes_metricas.csv", "curva_validacion.csv", "corte_validacion.csv")
+    for nombre in archivos:
+        assert (corrida / nombre).exists(), nombre
+    pasos = set()
+    for fila in _leer(corrida / "curva_validacion.csv"):
+        pasos.add(fila["paso"])
+    assert pasos == {"2", "4"}
+    for fila in _leer(corrida / "cortes_metricas.csv"):
+        assert fila["semilla_pueblo"] == "6"  # validación
+    politicas = []
+    for fila in _leer(corrida / "corte_validacion.csv"):
+        politicas.append(fila["politica"])
+    assert sorted(politicas) == ["bc_greedy", "bc_muestreada", "iql_argmax_q", "iql_greedy", "iql_muestreada"]
+
+    antes = {}
+    for nombre in archivos:
+        antes[nombre] = _leer(corrida / nombre)
+    modulo.main(["--reevaluar", str(corrida), "--sin-copia"])
+    for nombre in archivos:
+        despues = _leer(corrida / nombre)
+        if nombre == "cortes_metricas.csv":
+            despues = _sin_segundos(despues)
+            antes[nombre] = _sin_segundos(antes[nombre])
+        assert despues == antes[nombre], nombre
 
 
 def _config_chica(tmp_path, **extra):

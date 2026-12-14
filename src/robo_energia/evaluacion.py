@@ -40,6 +40,9 @@ METRICAS_RESUMEN = _METRICAS_ANTERIORES + (
     "pct_visitas_denunciadas", "denuncias_por_mil_semana", "pct_denuncias_con_robo",
     "pct_hallazgos_conexion_directa",
 )
+METRICAS_CORTE = ("aciertos_pct", "infractores_distintos", "resultado_inspecciones_ars")
+METRICA_CORTE = "aciertos_pct"  # métrica y tolerancia por defecto de la regla de corte (#61)
+TOLERANCIA_CORTE = 0.5
 SEMANAS_CENSURA = 104  # demora que se le asigna a un tramo que nunca se encontró (dos años)
 
 _FACTURA = "consumo_facturado_kwh"
@@ -439,6 +442,60 @@ def resumir(metricas: Sequence[Mapping]) -> list[dict]:
         fila_resumen.update(intervalos)
         resumen.append(fila_resumen)
     return resumen
+
+
+def resumir_por_paso(metricas: Sequence[Mapping]) -> list[dict]:
+    """`resumir` por separado para cada `paso` de checkpoint; cada fila lleva `paso` primero."""
+    pasos = []
+    for fila in metricas:
+        if fila["paso"] not in pasos:
+            pasos.append(fila["paso"])
+    curva = []
+    for paso in sorted(pasos):
+        del_paso = []
+        for fila in metricas:
+            if fila["paso"] == paso:
+                del_paso.append(fila)
+        for resumen in resumir(del_paso):
+            curva.append({"paso": paso, **resumen})
+    return curva
+
+
+def elegir_corte(curva: Sequence[Mapping], metrica: str, tolerancia: float) -> list[dict]:
+    """Por política, el primer paso cuya media de `metrica` queda a `tolerancia` o menos del máximo de la curva.
+
+    Prefiere menos pasos y no persigue un máximo aislado. Las tres métricas permitidas son "más es mejor".
+    """
+    if metrica not in METRICAS_CORTE:
+        raise ValueError(f"La métrica del corte debe ser una de {METRICAS_CORTE}, no {metrica!r}.")
+    if tolerancia < 0:
+        raise ValueError("La tolerancia del corte no puede ser negativa.")
+    politicas = []
+    for fila in curva:
+        if fila["politica"] not in politicas:
+            politicas.append(fila["politica"])
+    cortes = []
+    for politica in politicas:
+        puntos = []
+        for fila in curva:
+            valor = fila.get(f"{metrica}_media", np.nan)
+            if fila["politica"] == politica and np.isfinite(valor):
+                puntos.append((fila["paso"], float(valor)))
+        if not puntos:
+            continue
+        puntos.sort()
+        paso_maximo, maximo = puntos[0]
+        for paso, valor in puntos:
+            if valor > maximo:
+                paso_maximo, maximo = paso, valor
+        for paso, valor in puntos:
+            if valor >= maximo - tolerancia:
+                break
+        cortes.append({
+            "politica": politica, "metrica": metrica, "tolerancia": tolerancia, "paso_elegido": paso,
+            "valor_elegido": valor, "paso_maximo": paso_maximo, "valor_maximo": maximo, "n_cortes": len(puntos),
+        })
+    return cortes
 
 
 # --- Diferencia pareada por pueblo ------------------------------------------------------------------

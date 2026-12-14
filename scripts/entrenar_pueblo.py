@@ -30,6 +30,10 @@ terminal, como antes.
 `checkpoints/<nombre>_s<semilla>_p<paso>.pt`; no cambia el modelo final. En test tiene que ser null.
 Cada método puede traer su propio `pasos` (pisa `entrenamiento.pasos`): así la config congelada para test
 lleva el corte elegido en validación para cada método.
+Con `--split validacion` y `checkpoints/`, evalúa todos los cortes en los mismos pueblos de validación y
+escribe `cortes_metricas.csv`, `curva_validacion.csv` (resumen por paso) y `corte_validacion.csv`: por
+política, el primer paso a `entrenamiento.corte.tolerancia` (0,5 puntos) o menos del máximo de
+`corte.metrica` (`aciertos_pct`). Los cortes se evalúan sin estimador de valor. En test no se evalúan cortes.
 """
 
 import argparse
@@ -48,7 +52,8 @@ sys.path.insert(0, str(RAIZ / "src"))
 
 from robo_energia.datos import DatasetNormalizado, Normalizador  # noqa: E402
 from robo_energia.evaluacion import (  # noqa: E402
-    evaluar_politicas, fabrica_de_pueblos, politicas_de_modelo, referencias, resumir, sin_estimador,
+    METRICA_CORTE, TOLERANCIA_CORTE, elegir_corte, evaluar_politicas, fabrica_de_pueblos, politicas_de_modelo,
+    referencias, resumir, resumir_por_paso, sin_estimador,
 )
 from robo_energia.historial import PUEBLOS_VALIDACION, DatasetHistorial, splits_efectivos  # noqa: E402
 from robo_energia.metodos import (  # noqa: E402
@@ -151,16 +156,22 @@ def mostrar_resumen(resumen: list[dict], n_pueblos: int, split: str) -> None:
         )
 
 
+def semillas_de_evaluacion(config: dict, split: str, pueblos_limite: int | None) -> list[int]:
+    """Semillas de los pueblos del `split`, recortadas a los primeros K si hay un límite."""
+    semillas = config["splits_efectivos"][split]
+    pueblos_limite = pueblos_limite or config.get("evaluacion", {}).get("pueblos_test")
+    if pueblos_limite:
+        semillas = semillas[:pueblos_limite]
+    return semillas
+
+
 def evaluar_corrida(
     corrida: Path, config: dict, manifiesto: dict, split: str, pueblos_limite: int | None,
     sin_revisita: bool = False,
 ) -> list[dict]:
     """Evalúa las referencias (una vez) y cada `modelos/*.pt` en los pueblos del `split`."""
     crear = fabrica_de_pueblos(manifiesto, split)
-    semillas = config["splits_efectivos"][split]
-    pueblos_limite = pueblos_limite or config.get("evaluacion", {}).get("pueblos_test")
-    if pueblos_limite:
-        semillas = semillas[:pueblos_limite]
+    semillas = semillas_de_evaluacion(config, split, pueblos_limite)
     modos = config.get("evaluacion", {}).get("modos", ["greedy", "muestreada"])
     sin_revisita = sin_revisita or config.get("evaluacion", {}).get("sin_revisita", False)
 
@@ -187,6 +198,61 @@ def evaluar_corrida(
     guardar_csv(corrida / "resumen.csv", resumen)
     mostrar_resumen(resumen, len(semillas), split)
     return resumen
+
+
+def evaluar_corte(tarea: dict) -> list[dict]:
+    """Evalúa un checkpoint en los pueblos de validación, sin estimador de valor. Lo usa el pool de procesos."""
+    torch.set_num_threads(tarea["hilos"])
+    manifiesto = tarea["manifiesto"]
+    metodo, normalizador, meta = cargar_modelo(Path(tarea["ruta"]), "cpu", nombres_features=manifiesto["features"])
+    indice_memoria = None
+    if tarea["sin_revisita"]:
+        indice_memoria = indice_de_memoria(meta["nombres_features"])
+    con_estimador = politicas_de_modelo(
+        meta["nombre"], meta["tipo"], metodo, normalizador, meta["semilla"], tarea["modos"], indice_memoria
+    )
+    politicas = {}
+    for nombre, (fabrica, _) in con_estimador.items():
+        politicas[nombre] = (fabrica, None)
+    metricas, _ = evaluar_politicas(
+        fabrica_de_pueblos(manifiesto, "validacion"), tarea["semillas"], politicas,
+        {"semilla_modelo": meta["semilla"], "metodo": meta["nombre"], "paso": meta["pasos"]},
+    )
+    return metricas
+
+
+def evaluar_cortes(
+    corrida: Path, config: dict, manifiesto: dict, semillas: list[int], sin_revisita: bool = False,
+) -> list[dict]:
+    """Evalúa todos los `checkpoints/*.pt` en validación y escribe la curva y el corte elegido (#61)."""
+    rutas = sorted((corrida / "checkpoints").glob("*.pt"))
+    if not rutas:
+        return []
+    evaluacion = config.get("evaluacion", {})
+    tareas = []
+    for ruta in rutas:
+        tareas.append({
+            "ruta": str(ruta), "hilos": config["hilos"], "modos": evaluacion.get("modos", ["greedy", "muestreada"]),
+            "semillas": semillas, "manifiesto": manifiesto,
+            "sin_revisita": sin_revisita or evaluacion.get("sin_revisita", False),
+        })
+    metricas = []
+    for filas in correr_tareas(evaluar_corte, tareas, config.get("trabajos", 1)):
+        metricas.extend(filas)
+    corte = config["entrenamiento"].get("corte") or {}
+    cortes = elegir_corte(
+        resumir_por_paso(metricas), corte.get("metrica", METRICA_CORTE), corte.get("tolerancia", TOLERANCIA_CORTE),
+    )
+    guardar_csv(corrida / "cortes_metricas.csv", metricas)
+    guardar_csv(corrida / "curva_validacion.csv", resumir_por_paso(metricas))
+    guardar_csv(corrida / "corte_validacion.csv", cortes)
+    print("\nCorte elegido en validación (primer paso a la tolerancia del máximo):")
+    for fila in cortes:
+        print(
+            f"  {fila['politica']:<18} paso {fila['paso_elegido']:>7} ({fila['valor_elegido']:.2f})"
+            f"   máximo en {fila['paso_maximo']} ({fila['valor_maximo']:.2f})"
+        )
+    return cortes
 
 
 def aplicar_opciones(config: dict, args: argparse.Namespace) -> None:
@@ -239,16 +305,24 @@ def armar_tareas(config: dict, historial: Path, corrida: Path, dispositivo: str)
     return tareas
 
 
-def correr_tareas(tareas: list[dict], trabajos: int) -> list[dict]:
-    """Entrena las tareas de a una, o en `trabajos` procesos en paralelo."""
+def correr_tareas(funcion, tareas: list[dict], trabajos: int) -> list:
+    """Corre `funcion` sobre las tareas de a una, o en `trabajos` procesos en paralelo."""
     if trabajos == 1:
         resultados = []
         for tarea in tareas:
-            resultados.append(entrenar_uno(tarea))
+            resultados.append(funcion(tarea))
         return resultados
     contexto = multiprocessing.get_context("spawn")  # necesario con CUDA y en macOS
     with ProcessPoolExecutor(trabajos, mp_context=contexto) as pool:
-        return list(pool.map(entrenar_uno, tareas))
+        return list(pool.map(funcion, tareas))
+
+
+def evaluar_todo(corrida: Path, config: dict, manifiesto: dict, args: argparse.Namespace) -> None:
+    """Evalúa los modelos finales y, en validación, también los cortes intermedios si los hay."""
+    evaluar_corrida(corrida, config, manifiesto, args.split, args.pueblos_test, args.sin_revisita)
+    if args.split == "validacion":
+        semillas = semillas_de_evaluacion(config, "validacion", args.pueblos_test)
+        evaluar_cortes(corrida, config, manifiesto, semillas, args.sin_revisita)
 
 
 def opciones_que_pisan(args: argparse.Namespace) -> list[str]:
@@ -287,7 +361,7 @@ def main(argv: list[str] | None = None) -> Path:
         if "splits_efectivos" not in config:
             parser.error("Corrida vieja: entrenó con los 50 pueblos, su validación no vale.")
         corrida = Path(args.reevaluar)
-        evaluar_corrida(corrida, config, manifiesto, args.split, args.pueblos_test, args.sin_revisita)
+        evaluar_todo(corrida, config, manifiesto, args)
         return corrida
 
     try:
@@ -316,19 +390,22 @@ def main(argv: list[str] | None = None) -> Path:
     del dataset
 
     tareas = armar_tareas(config, historial, corrida, dispositivo)
-    resultados = correr_tareas(tareas, config.get("trabajos", 1))
+    resultados = correr_tareas(entrenar_uno, tareas, config.get("trabajos", 1))
     curvas = []
     for resultado in resultados:
         curvas.extend(resultado["curvas"])
     guardar_csv(corrida / "entrenamiento.csv", curvas)
 
-    evaluar_corrida(corrida, config, manifiesto, args.split, args.pueblos_test, args.sin_revisita)
+    evaluar_todo(corrida, config, manifiesto, args)
     if not args.sin_copia:
         sufijo = "_validacion" if args.split == "validacion" else ""
         destino = RAIZ / "outputs" / "results" / f"{nombre_corrida}{sufijo}.csv"
         destino.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(corrida / "resumen.csv", destino)
         print(f"Resumen copiado a {destino.relative_to(RAIZ)}")
+        for archivo in ("curva_validacion", "corte_validacion"):
+            if (corrida / f"{archivo}.csv").exists():
+                shutil.copy(corrida / f"{archivo}.csv", destino.parent / f"{nombre_corrida}_{archivo}.csv")
     return corrida
 
 

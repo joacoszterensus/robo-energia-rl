@@ -236,3 +236,70 @@ def guardar_csv(ruta: str | Path, filas: Sequence[Mapping[str, Any]]) -> None:
         escritor = csv.DictWriter(archivo, fieldnames=columnas)
         escritor.writeheader()
         escritor.writerows(filas)
+
+
+CSV_COMPARABLES = (
+    "entrenamiento.csv", "metricas.csv", "valores.csv", "resumen.csv",
+    "cortes_metricas.csv", "curva_validacion.csv", "corte_validacion.csv",
+)
+COLUMNAS_DE_TIEMPO = ("segundos", "seg_por_paso")
+
+
+def estructuras_iguales(a: Any, b: Any) -> bool:
+    """Compara recursivamente dos estructuras de checkpoint (dicts, listas y tensores), tensor a tensor."""
+    if isinstance(a, torch.Tensor):
+        return isinstance(b, torch.Tensor) and torch.equal(a, b)
+    if isinstance(a, dict):
+        if not isinstance(b, dict) or a.keys() != b.keys():
+            return False
+        for clave in a:
+            if not estructuras_iguales(a[clave], b[clave]):
+                return False
+        return True
+    if isinstance(a, (list, tuple)):
+        if not isinstance(b, (list, tuple)) or len(a) != len(b):
+            return False
+        for x, y in zip(a, b):
+            if not estructuras_iguales(x, y):
+                return False
+        return True
+    return a == b
+
+
+def _filas_sin_tiempo(ruta: Path) -> list[dict]:
+    filas = []
+    with ruta.open(encoding="utf-8", newline="") as archivo:
+        for fila in csv.DictReader(archivo):
+            for columna in COLUMNAS_DE_TIEMPO:
+                fila.pop(columna, None)
+            filas.append(fila)
+    return filas
+
+
+def diferencias_entre_corridas(a: Path, b: Path) -> list[str]:
+    """Archivos de la corrida `a` que faltan o difieren en `b` (modelos, checkpoints y CSV sin los tiempos).
+
+    No compara bytes: `torch.save` no da el mismo archivo dos veces con los mismos tensores.
+    """
+    a, b = Path(a), Path(b)
+    diferentes = []
+    for carpeta in ("modelos", "checkpoints"):
+        for ruta in sorted((a / carpeta).glob("*.pt")):
+            otra = b / carpeta / ruta.name
+            if not otra.exists():
+                diferentes.append(f"{carpeta}/{ruta.name} (falta en {b})")
+            elif not estructuras_iguales(
+                torch.load(ruta, weights_only=True), torch.load(otra, weights_only=True)
+            ):
+                diferentes.append(f"{carpeta}/{ruta.name}")
+        for ruta in sorted((b / carpeta).glob("*.pt")):
+            if not (a / carpeta / ruta.name).exists():
+                diferentes.append(f"{carpeta}/{ruta.name} (falta en {a})")
+    for nombre in CSV_COMPARABLES:
+        if not (a / nombre).exists() and not (b / nombre).exists():
+            continue
+        if not (a / nombre).exists() or not (b / nombre).exists():
+            diferentes.append(f"{nombre} (falta en una de las dos)")
+        elif _filas_sin_tiempo(a / nombre) != _filas_sin_tiempo(b / nombre):
+            diferentes.append(nombre)
+    return diferentes

@@ -244,3 +244,18 @@ def test_test_rechaza_cada_checkpoint(monkeypatch):
     sin_cortes = {"congelada": True, "entrenamiento": {"cada_checkpoint": None}}
     registro.revisar_protocolo(sin_cortes, "c.yaml", "test", [])
     assert sin_cortes["hash_config"] == "abc"
+
+
+def test_diferencias_entre_corridas(tmp_path):
+    carpetas = []
+    for nombre, segundos in (("a", "1.5"), ("b", "9.9")):
+        carpeta = tmp_path / nombre
+        (carpeta / "modelos").mkdir(parents=True)
+        torch.save({"estado": {"w": torch.ones(3)}, "pasos": 4}, carpeta / "modelos" / "m.pt")
+        (carpeta / "metricas.csv").write_text(f"politica,aciertos_pct,segundos\nazar,10,{segundos}\n", encoding="utf-8")
+        carpetas.append(carpeta)
+    a, b = carpetas
+    assert registro.diferencias_entre_corridas(a, b) == []
+
+    torch.save({"estado": {"w": torch.zeros(3)}, "pasos": 4}, b / "modelos" / "m.pt")
+    assert registro.diferencias_entre_corridas(a, b) == ["modelos/m.pt"]

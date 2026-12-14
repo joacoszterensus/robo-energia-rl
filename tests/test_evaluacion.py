@@ -602,3 +602,30 @@ def test_hallazgos_de_conexion_directa(fraccion):
     sin = Pueblo(n_transformadores=2, casas_por_transformador=10, prevalencia=0.5, semanas_por_anio=12)
     metricas, _ = correr_episodio(sin, 0, _azar)
     assert math.isnan(metricas["pct_hallazgos_conexion_directa"])
+
+
+def test_resumir_por_paso_y_elegir_corte():
+    valores = {1: 10.0, 2: 14.7, 3: 15.0}
+    filas = []
+    for paso, acierto in valores.items():
+        for semilla in (0, 1):
+            filas.append({
+                "politica": "iql_greedy", "paso": paso, "semilla_modelo": semilla, "semilla_pueblo": 6,
+                "aciertos_pct": acierto,
+            })
+    curva = evaluacion.resumir_por_paso(filas)
+    assert [fila["paso"] for fila in curva] == [1, 2, 3]
+    assert curva[1]["aciertos_pct_media"] == pytest.approx(14.7)
+
+    elegido = evaluacion.elegir_corte(curva, "aciertos_pct", 0.5)
+    assert len(elegido) == 1
+    assert elegido[0]["paso_elegido"] == 2 and elegido[0]["paso_maximo"] == 3 and elegido[0]["n_cortes"] == 3
+    assert evaluacion.elegir_corte(curva, "aciertos_pct", 0.0)[0]["paso_elegido"] == 3
+
+    con_nan = []
+    for fila in curva:
+        con_nan.append(dict(fila))
+    con_nan[2]["aciertos_pct_media"] = float("nan")
+    assert evaluacion.elegir_corte(con_nan, "aciertos_pct", 0.0)[0]["paso_elegido"] == 2
+    with pytest.raises(ValueError, match="métrica"):
+        evaluacion.elegir_corte(curva, "retorno", 0.5)
