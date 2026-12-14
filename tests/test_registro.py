@@ -53,7 +53,11 @@ def test_crear_corrida_registra_config_semilla_y_commit(repo, monkeypatch):
     assert primera.parent == segunda.parent == Path("runs")
     assert primera.name == "20261119T123000Z_prueba"
     assert segunda.name == "20261119T123000Z_prueba_2"
-    assert registro.cargar_config(primera / "config.yaml") == {
+    registrada = registro.cargar_config(primera / "config.yaml")
+    entorno = registrada.pop("entorno")
+    assert {"python", "numpy", "torch", "scikit_learn", "plataforma", "procesador", "dispositivo"} <= set(entorno)
+    assert entorno["torch"] == torch.__version__ and entorno["dispositivo"] == "cpu"
+    assert registrada == {
         "metodo": {"nombre": "imitación"},
         "semilla": 42,
         "commit": commit,
@@ -61,6 +65,13 @@ def test_crear_corrida_registra_config_semilla_y_commit(repo, monkeypatch):
     }
     assert registro.cargar_config(segunda / "config.yaml")["semilla"] == 84
     assert config["semilla"] == 0
+
+
+def test_entorno_registra_gpu_solo_con_cuda(monkeypatch):
+    assert "gpu" not in registro.entorno("cpu")
+    monkeypatch.setattr(registro.torch.cuda, "get_device_name", lambda: "GPU de prueba")
+    datos = registro.entorno("cuda")
+    assert datos["gpu"] == "GPU de prueba" and datos["dispositivo"] == "cuda" and "cuda" in datos
 
 
 @pytest.mark.parametrize(

@@ -40,7 +40,8 @@ def test_script_entrena_evalua_y_reevalua(tmp_path, escribir_historial):
     ])
 
     registrada = yaml.safe_load((corrida / "config.yaml").read_text(encoding="utf-8"))
-    assert {"commit", "semilla", "dirty"} <= set(registrada)
+    assert {"commit", "semilla", "dirty", "entorno"} <= set(registrada)
+    assert registrada["entorno"]["dispositivo"] == "cpu"
     for nombre in ("normalizador.json", "entrenamiento.csv", "metricas.csv", "resumen.csv", "valores.csv",
                    "modelos/bc_s0.pt", "modelos/dqn_s0.pt", "modelos/iql_s0.pt"):
         assert (corrida / nombre).exists(), nombre

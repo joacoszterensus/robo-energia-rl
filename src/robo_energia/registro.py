@@ -1,12 +1,15 @@
 """Configuración, semillas y artefactos reproducibles de una corrida."""
 
 import csv
+import os
+import platform
 import random
 import re
 import shutil
 import subprocess
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
+from importlib.metadata import version
 from itertools import count
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -40,19 +43,49 @@ def fijar_semilla(semilla: int) -> None:
     torch.manual_seed(semilla)
 
 
+def fijar_determinismo(semilla: int) -> None:
+    """Sembrar como `fijar_semilla` y pedirle a PyTorch operaciones deterministas.
+
+    Con la misma máquina y las mismas versiones, la misma corrida da el mismo resultado.
+    No garantiza lo mismo entre hardware distinto (por eso `entorno` registra dónde corrió).
+    """
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    fijar_semilla(semilla)
+    torch.use_deterministic_algorithms(True)
+    torch.backends.cudnn.benchmark = False
+
+
+def entorno(dispositivo: str = "cpu") -> dict[str, Any]:
+    """Versiones, plataforma y dispositivo donde corre la corrida."""
+    datos = {
+        "python": platform.python_version(),
+        "numpy": np.__version__,
+        "torch": str(torch.__version__),
+        "scikit_learn": version("scikit-learn"),
+        "plataforma": platform.platform(),
+        "procesador": platform.machine(),
+        "dispositivo": dispositivo,
+    }
+    if dispositivo.startswith("cuda"):
+        datos["gpu"] = torch.cuda.get_device_name()
+        datos["cuda"] = str(torch.version.cuda)
+    return datos
+
+
 def crear_corrida(
     nombre: str,
     config: Mapping[str, Any],
     semilla: int,
     *,
     raiz: str | Path = Path("runs"),
+    dispositivo: str = "cpu",
 ) -> Path:
     """Crear una carpeta única y guardar `config.yaml` con su procedencia.
 
     El nombre comienza con una letra ASCII o un dígito y puede contener
     además guiones y guiones bajos. La fecha de la carpeta usa UTC.
     El repositorio Git se resuelve desde el directorio de ejecución.
-    `semilla`, `commit` y `dirty` son claves reservadas. `dirty` registra
+    `semilla`, `commit`, `dirty` y `entorno` (versiones y dispositivo) son claves reservadas. `dirty` registra
     los cambios sin commitear, incluidos los archivos nuevos sin ignorar,
     antes de crear la carpeta de la corrida.
     """
@@ -80,7 +113,7 @@ def crear_corrida(
             "desde el directorio de ejecución de la corrida"
         ) from error
 
-    datos = dict(config, semilla=semilla, commit=commit, dirty=bool(estado))
+    datos = dict(config, semilla=semilla, commit=commit, dirty=bool(estado), entorno=entorno(dispositivo))
     contenido = yaml.safe_dump(datos, allow_unicode=True, sort_keys=False)
 
     raiz = Path(raiz)

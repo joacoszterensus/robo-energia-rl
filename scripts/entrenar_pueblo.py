@@ -220,8 +220,8 @@ def main(argv: list[str] | None = None) -> Path:
     nombre_corrida = config.get("nombre", f"pueblo_{historial.name}")
 
     corrida = crear_corrida(
-        nombre_corrida, {**config, "dispositivo_efectivo": dispositivo, "torch": str(torch.__version__)},
-        semilla=config["semillas"][0], raiz=args.raiz_runs,
+        nombre_corrida, {**config, "dispositivo_efectivo": dispositivo},
+        semilla=config["semillas"][0], raiz=args.raiz_runs, dispositivo=dispositivo,
     )
     print(f"Corrida: {corrida}  dispositivo: {dispositivo}", flush=True)
     print(f"Recompensa: {config['recompensa']}  escala: {dataset.escala_recompensa:.10g}", flush=True)
