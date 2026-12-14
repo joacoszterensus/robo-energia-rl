@@ -190,6 +190,88 @@ def test_misma_corrida_dos_veces_en_cpu_da_lo_mismo(tmp_path, escribir_historial
         assert _tensores_iguales(a, b), ruta.name
 
 
+def _config_con_checkpoints(tmp_path, pasos, cada_checkpoint, metodos=("iql", "bc")):
+    """Config de pueblo_e005 achicada; escribe el yaml en una carpeta propia y devuelve su ruta."""
+    config = yaml.safe_load((RAIZ / "configs" / "pueblo_e005.yaml").read_text(encoding="utf-8"))
+    todos = {"bc": {"tipo": "bc"}, "iql": {"tipo": "iql", "tau": 0.7, "beta": 10.0}}
+    elegidos = {}
+    for nombre in metodos:
+        elegidos[nombre] = todos[nombre]
+    config.update(historial=str(tmp_path / "hist"), semillas=[0], hilos=1, trabajos=1, metodos=elegidos)
+    config["entrenamiento"]["pasos"] = pasos
+    config["entrenamiento"]["cada_checkpoint"] = cada_checkpoint
+    ruta = tmp_path / f"config_{pasos}_{cada_checkpoint}.yaml"
+    ruta.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+    return ruta
+
+
+def _correr_chica(tmp_path, ruta, nombre_runs):
+    return modulo.main([
+        "--config", str(ruta), "--dispositivo", "cpu", "--raiz-runs", str(tmp_path / nombre_runs), "--sin-copia",
+    ])
+
+
+def _sin_seg_por_paso(corrida):
+    filas = _leer(corrida / "entrenamiento.csv")
+    for fila in filas:
+        del fila["seg_por_paso"]
+    return filas
+
+
+def test_checkpoints_no_cambian_el_entrenamiento(tmp_path, escribir_historial):
+    escribir_historial(tmp_path / "hist", entrenamiento=(5, 6), test=(99,))
+    con = _correr_chica(tmp_path, _config_con_checkpoints(tmp_path, 4, 2), "con")
+    sin = _correr_chica(tmp_path, _config_con_checkpoints(tmp_path, 4, None), "sin")
+
+    for nombre in ("iql_s0_p000002.pt", "iql_s0_p000004.pt", "bc_s0_p000002.pt", "bc_s0_p000004.pt"):
+        assert (con / "checkpoints" / nombre).exists(), nombre
+    assert not (sin / "checkpoints").exists()
+    for nombre in ("iql_s0.pt", "bc_s0.pt"):
+        a = torch.load(con / "modelos" / nombre, weights_only=True)
+        b = torch.load(sin / "modelos" / nombre, weights_only=True)
+        assert _tensores_iguales(a, b), nombre
+    assert _sin_seg_por_paso(con) == _sin_seg_por_paso(sin)
+
+
+def test_entrenar_k_pasos_da_el_checkpoint_k(tmp_path, escribir_historial):
+    escribir_historial(tmp_path / "hist", entrenamiento=(5, 6), test=(99,))
+    larga = _correr_chica(tmp_path, _config_con_checkpoints(tmp_path, 4, 2, ("iql",)), "larga")
+    corta = _correr_chica(tmp_path, _config_con_checkpoints(tmp_path, 2, None, ("iql",)), "corta")
+
+    corte = torch.load(larga / "checkpoints" / "iql_s0_p000002.pt", weights_only=True)
+    final = torch.load(corta / "modelos" / "iql_s0.pt", weights_only=True)
+    assert _tensores_iguales(corte["estado"], final["estado"])
+
+
+def test_armar_tareas_rechaza_cada_checkpoint_invalido():
+    for invalido in (0, -5, True, "5000"):
+        config = yaml.safe_load((RAIZ / "configs" / "pueblo_e005.yaml").read_text(encoding="utf-8"))
+        config.update(hilos=1, escala_recompensa=1.0, splits_efectivos={"entrenamiento": [5]})
+        config["entrenamiento"]["cada_checkpoint"] = invalido
+        with pytest.raises(ValueError, match="cada_checkpoint"):
+            modulo.armar_tareas(config, Path("hist"), Path("corrida"), "cpu")
+
+
+def test_pasos_por_metodo():
+    config = yaml.safe_load((RAIZ / "configs" / "pueblo_e005.yaml").read_text(encoding="utf-8"))
+    config.update(
+        hilos=1, escala_recompensa=1.0, splits_efectivos={"entrenamiento": [5]}, semillas=[0],
+        metodos={"iql": {"tipo": "iql", "pasos": 3}, "bc": {"tipo": "bc"}},
+    )
+    config["entrenamiento"]["pasos"] = 2
+    tareas = modulo.armar_tareas(config, Path("hist"), Path("corrida"), "cpu")
+    por_nombre = {}
+    for tarea in tareas:
+        por_nombre[tarea["nombre"]] = tarea
+    assert por_nombre["iql"]["pasos"] == 3 and por_nombre["bc"]["pasos"] == 2
+    assert "pasos" not in por_nombre["iql"]["params"]
+
+    args = modulo.construir_parser().parse_args(["--pasos", "1"])
+    modulo.aplicar_opciones(config, args)
+    for tarea in modulo.armar_tareas(config, Path("hist"), Path("corrida"), "cpu"):
+        assert tarea["pasos"] == 1
+
+
 def _tensores_iguales(a, b) -> bool:
     """Compara recursivamente dos estructuras de checkpoint, tensor a tensor."""
     if isinstance(a, torch.Tensor):

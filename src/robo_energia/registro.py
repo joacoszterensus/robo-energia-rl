@@ -184,6 +184,10 @@ def revisar_protocolo(
         return
     if config.get("evaluacion", {}).get("pueblos_test") is not None:
         raise ValueError("En test se evalúan todos los pueblos: evaluacion.pueblos_test tiene que ser null.")
+    if config.get("entrenamiento", {}).get("cada_checkpoint") is not None:
+        raise ValueError(
+            "En test no se guardan ni se evalúan cortes: entrenamiento.cada_checkpoint tiene que ser null."
+        )
     if ruta_config is None:
         if config.get("congelada") is not True or not config.get("hash_config"):
             raise ValueError(

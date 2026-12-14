@@ -146,8 +146,14 @@ def entrenar(
     cada: int = 0,
     al_registrar: Callable[[int, dict[str, Any]], None] | None = None,
     dispositivo: torch.device | str = "cpu",
+    cada_checkpoint: int = 0,
+    al_checkpoint: Callable[[int], None] | None = None,
 ) -> list[dict[str, Any]]:
-    """Entrena `metodo` con lotes del dataset; cada `cada` pasos guarda el promedio de las métricas."""
+    """Entrena `metodo` con lotes del dataset; cada `cada` pasos guarda el promedio de las métricas.
+
+    Cada `cada_checkpoint` pasos (y al final) llama a `al_checkpoint(paso)`. El callback no toca el método
+    ni el generador, así que entrenar con o sin checkpoints da el mismo modelo.
+    """
     historia: list[dict[str, Any]] = []
     acumulado: dict[str, list[float]] = {}
     for paso in range(1, pasos + 1):
@@ -162,4 +168,6 @@ def entrenar(
                 al_registrar(paso, fila)
             historia.append(fila)
             acumulado = {}
+        if cada_checkpoint and al_checkpoint is not None and (paso % cada_checkpoint == 0 or paso == pasos):
+            al_checkpoint(paso)
     return historia

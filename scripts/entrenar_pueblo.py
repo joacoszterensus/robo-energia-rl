@@ -26,6 +26,10 @@ es validación). La config puede indicar un `nombre` para ambos destinos y usar 
 para calcular la escala al entrenar (con los pueblos de ajuste).
 `entrenamiento.truncar_final: true` trata el final del episodio como truncamiento (#59); por defecto es
 terminal, como antes.
+`entrenamiento.cada_checkpoint: N` (null por defecto) guarda además un corte cada N pasos en
+`checkpoints/<nombre>_s<semilla>_p<paso>.pt`; no cambia el modelo final. En test tiene que ser null.
+Cada método puede traer su propio `pasos` (pisa `entrenamiento.pasos`): así la config congelada para test
+lleva el corte elegido en validación para cada método.
 """
 
 import argparse
@@ -95,6 +99,14 @@ def entrenar_uno(tarea: dict) -> dict:
     fijar_determinismo(semilla)
     metodo = crear_metodo(tarea["tipo"], tarea["params"], dataset.n_features, dispositivo)
     pasos = tarea["pasos"]
+    cada_checkpoint = tarea["cada_checkpoint"]
+
+    def guardar_corte(paso: int) -> None:
+        guardar_modelo(
+            corrida / "checkpoints" / f"{nombre}_s{semilla}_p{paso:06d}.pt", nombre=nombre, tipo=tarea["tipo"],
+            params=tarea["params"], metodo=metodo, normalizador=normalizador,
+            nombres_features=dataset.nombres_features, semilla=semilla, pasos=paso,
+        )
 
     def mostrar(paso: int, fila: dict) -> None:
         detalle = []
@@ -107,7 +119,7 @@ def entrenar_uno(tarea: dict) -> dict:
     historia = entrenar(
         metodo, DatasetNormalizado(dataset, normalizador), pasos, tarea["tam_lote"],
         torch.Generator().manual_seed(semilla), cada=tarea["cada"], al_registrar=mostrar,
-        dispositivo=dispositivo,
+        dispositivo=dispositivo, cada_checkpoint=cada_checkpoint or 0, al_checkpoint=guardar_corte,
     )
     seg_por_paso = (time.perf_counter() - inicio) / pasos
     print(f"[{nombre} s{semilla}] listo: {seg_por_paso * 1000:.1f} ms por paso", flush=True)
@@ -183,6 +195,9 @@ def aplicar_opciones(config: dict, args: argparse.Namespace) -> None:
         config["historial"] = args.historial
     if args.pasos:
         config["entrenamiento"]["pasos"] = args.pasos
+        for params in config["metodos"].values():
+            if "pasos" in params:
+                params["pasos"] = args.pasos
     for clave in ("dispositivo", "hilos", "trabajos", "semillas"):
         if getattr(args, clave):
             config[clave] = getattr(args, clave)
@@ -194,16 +209,31 @@ def armar_tareas(config: dict, historial: Path, corrida: Path, dispositivo: str)
     truncar_final = ent.get("truncar_final", False)
     if not isinstance(truncar_final, bool):
         raise ValueError("entrenamiento.truncar_final debe ser booleano.")
+    cada_checkpoint = ent.get("cada_checkpoint")
+    if cada_checkpoint is not None and (
+        isinstance(cada_checkpoint, bool) or not isinstance(cada_checkpoint, int) or cada_checkpoint <= 0
+    ):
+        raise ValueError("entrenamiento.cada_checkpoint debe ser null o un entero positivo.")
     tareas = []
     for semilla in config["semillas"]:
-        for nombre, params in config["metodos"].items():
+        for nombre, params_config in config["metodos"].items():
+            pasos = ent["pasos"]
+            params = {}
+            for clave, valor in params_config.items():
+                if clave == "pasos":
+                    pasos = valor
+                else:
+                    params[clave] = valor
+            if isinstance(pasos, bool) or not isinstance(pasos, int) or pasos <= 0:
+                raise ValueError(f"Los pasos de {nombre} deben ser un entero positivo.")
             tareas.append({
                 "nombre": nombre, "tipo": params["tipo"], "params": params, "semilla": int(semilla),
                 "historial": str(historial), "recompensa": config["recompensa"], "corrida": str(corrida),
                 "escala_recompensa": config["escala_recompensa"],
                 "semillas_ajuste": config["splits_efectivos"]["entrenamiento"],
                 "truncar_final": truncar_final,
-                "pasos": ent["pasos"], "tam_lote": ent["tam_lote"], "cada": ent["cada"],
+                "cada_checkpoint": cada_checkpoint,
+                "pasos": pasos, "tam_lote": ent["tam_lote"], "cada": ent["cada"],
                 "dispositivo": dispositivo, "hilos": config["hilos"],
             })
     return tareas

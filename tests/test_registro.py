@@ -234,3 +234,13 @@ def test_revisar_protocolo_al_reevaluar_pide_corrida_congelada_con_hash():
     registro.revisar_protocolo({"congelada": True, "hash_config": "abc"}, None, "test", [])
     with pytest.raises(ValueError, match="no es de una config congelada"):
         registro.revisar_protocolo({"congelada": True}, None, "test", [])
+
+
+def test_test_rechaza_cada_checkpoint(monkeypatch):
+    monkeypatch.setattr(registro, "verificar_config_congelada", lambda ruta, config: "abc")
+    con_cortes = {"congelada": True, "entrenamiento": {"cada_checkpoint": 5000}}
+    with pytest.raises(ValueError, match="cada_checkpoint"):
+        registro.revisar_protocolo(con_cortes, "c.yaml", "test", [])
+    sin_cortes = {"congelada": True, "entrenamiento": {"cada_checkpoint": None}}
+    registro.revisar_protocolo(sin_cortes, "c.yaml", "test", [])
+    assert sin_cortes["hash_config"] == "abc"
