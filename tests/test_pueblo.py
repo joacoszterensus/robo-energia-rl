@@ -1237,12 +1237,15 @@ def test_con_el_oraculo_la_prevalencia_baja():
         sin_hallar.append(_correr(pueblo, semilla, PoliticaQueNoEncuentra(pueblo)))
         pueblo = Pueblo(**parametros)
         con_oraculo.append(_correr(pueblo, semilla, PoliticaOraculo(pueblo.verdad_oraculo)))
-    final_sin = np.mean([resumen["prevalencia_final_pct"] for resumen in sin_hallar])
-    final_oraculo = np.mean([resumen["prevalencia_final_pct"] for resumen in con_oraculo])
-    media_sin = np.mean([resumen["prevalencia_media_pct"] for resumen in sin_hallar])
-    media_oraculo = np.mean([resumen["prevalencia_media_pct"] for resumen in con_oraculo])
-    assert final_oraculo < final_sin - 5
-    assert media_oraculo < media_sin
+    medias = {}
+    for nombre, resumenes in (("sin", sin_hallar), ("oraculo", con_oraculo)):
+        for clave in ("prevalencia_final_pct", "prevalencia_media_pct"):
+            valores = []
+            for resumen in resumenes:
+                valores.append(resumen[clave])
+            medias[nombre, clave] = np.mean(valores)
+    assert medias["oraculo", "prevalencia_final_pct"] < medias["sin", "prevalencia_final_pct"] - 5
+    assert medias["oraculo", "prevalencia_media_pct"] < medias["sin", "prevalencia_media_pct"]
 
 
 def test_el_que_sale_pierde_la_antiguedad():
