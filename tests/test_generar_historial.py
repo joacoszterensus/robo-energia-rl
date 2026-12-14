@@ -95,10 +95,13 @@ def test_barrido_denuncias_deja_una_fila_por_nivel_y_politica(tmp_path, monkeypa
     assert (corridas[0] / "metricas.csv").exists()
     resumen = _leer(corridas[0] / "barrido_denuncias.csv")
     assert len(resumen) == 8
-    assert {fila["nivel"] for fila in resumen} == {"alto", "nulo"}
-    assert {fila["politica"] for fila in resumen} == {"azar", "criterio", "criterio_e0", "oraculo"}
+    niveles_vistos, politicas_vistas = set(), set()
     for fila in resumen:
+        niveles_vistos.add(fila["nivel"])
+        politicas_vistas.add(fila["politica"])
         assert fila["pct_visitas_denunciadas_media"] != ""
+    assert niveles_vistos == {"alto", "nulo"}
+    assert politicas_vistas == {"azar", "criterio", "criterio_e0", "oraculo"}
 
 
 def test_calibrar_criterio_usa_ajuste_y_la_salida_de_la_config(tmp_path, monkeypatch):
