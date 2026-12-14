@@ -10,7 +10,7 @@ import yaml
 from conftest import comparar_politicas
 from robo_energia.pueblo import (
     h1, h2, h3, h4, sortear_tramo, ConfiguracionPueblo, NOMBRES_FEATURES, Observacion,
-    PoliticaOraculo, PoliticaReglaFija, Pueblo,
+    PoliticaAzar, PoliticaOraculo, PoliticaReglaFija, Pueblo,
 )
 
 
@@ -215,6 +215,19 @@ def test_oraculo_con_menos_infractores_que_visitas_por_semana():
     assert oraculo["recompensa_total"] == pytest.approx(1.6)
 
 
+# Huellas tomadas de main (52b41aa) visitando con el oráculo.
+HUELLAS_V0 = (
+    "c22808014704c68964b3189666031ea353fd63df0c4dd71090afd0631701e659",
+    "af876ef3ef8ac07f4c3541a2ce79282cac8c168dedec6ecce83e2ccfe77cafdd",
+    "7e17111c0b328c5dee1eff8a11f57fa4911440d1bf98eef9d783336f919e4a67",
+)
+HUELLAS_DINAMICA = (
+    "e3cf15137f2e4682cea739cea796061edebf2bdab6b4630f329981e885ee4d60",
+    "26d4ddc08327d650c23584fe45822a1386b75d327892d21aec887627e1eca210",
+    "d1abe70be95f3b26e7155ecd0c9ec8191b9bf13ed594682998488905be6a8e70",
+)
+
+
 def _huella(parametros, semilla, *, portable=True):
     pueblo = Pueblo(**parametros)
     obs = pueblo.reset(semilla)
@@ -241,18 +254,8 @@ def _parametros_dinamica():
 
 @pytest.mark.parametrize("semilla", [0, 1, 2])
 def test_flag_por_defecto_conserva_huella_de_main(semilla):
-    # Huellas tomadas de main (52b41aa) visitando con el oráculo.
-    v0 = (
-        "c22808014704c68964b3189666031ea353fd63df0c4dd71090afd0631701e659",
-        "af876ef3ef8ac07f4c3541a2ce79282cac8c168dedec6ecce83e2ccfe77cafdd",
-        "7e17111c0b328c5dee1eff8a11f57fa4911440d1bf98eef9d783336f919e4a67",
-    )
-    dinamica = (
-        "e3cf15137f2e4682cea739cea796061edebf2bdab6b4630f329981e885ee4d60",
-        "26d4ddc08327d650c23584fe45822a1386b75d327892d21aec887627e1eca210",
-        "d1abe70be95f3b26e7155ecd0c9ec8191b9bf13ed594682998488905be6a8e70",
-    )
-    for parametros, esperada in (({}, v0[semilla]), (_parametros_dinamica(), dinamica[semilla])):
+    v0 = HUELLAS_V0
+    for parametros, esperada in (({}, v0[semilla]), (_parametros_dinamica(), HUELLAS_DINAMICA[semilla])):
         assert _huella(parametros, semilla) == esperada
         assert _huella({**parametros, "recetas_robo": "fija"}, semilla) == esperada
 
@@ -1123,3 +1126,229 @@ def test_historial_usa_hallazgos_y_visitas_de_semanas_cerradas_por_zona():
 def test_valida_probabilidades_denuncia(nombre, valor):
     with pytest.raises(ValueError, match=nombre):
         ConfiguracionPueblo(**{nombre: valor})
+
+
+# Entrada y salida de ladrones (#57)
+
+def test_tasas_de_entrada_y_salida_fuera_de_rango():
+    with pytest.raises(ValueError, match="tasa_entrada_ladrones"):
+        Pueblo(tasa_entrada_ladrones=1.5)
+    with pytest.raises(ValueError, match="tasa_salida_ladrones"):
+        Pueblo(tasa_salida_ladrones=-0.1)
+
+
+def test_reposicion_y_entrada_salida_son_excluyentes():
+    with pytest.raises(ValueError, match="excluyentes"):
+        Pueblo(reponer_ladrones=True, tasa_entrada_ladrones=0.01)
+    with pytest.raises(ValueError, match="excluyentes"):
+        Pueblo(reponer_ladrones=True, tasa_salida_ladrones=0.01)
+    Pueblo(reponer_ladrones=True)
+
+
+def test_dinamica_activa_con_solo_entrada_o_salida():
+    assert ConfiguracionPueblo(tasa_entrada_ladrones=0.01).dinamica_activa
+    assert ConfiguracionPueblo(tasa_salida_ladrones=0.01).dinamica_activa
+    assert not ConfiguracionPueblo().dinamica_activa
+
+
+@pytest.mark.parametrize("semilla", [0, 1, 2])
+def test_tasas_en_cero_explicitas_conservan_la_huella(semilla):
+    # Sin reposición, λ = μ = 0 explícitos no entran a la rama nueva ni consumen sorteos.
+    sin_reposicion = {**_parametros_dinamica(), "reponer_ladrones": False}
+    con_tasas = {**sin_reposicion, "tasa_entrada_ladrones": 0.0, "tasa_salida_ladrones": 0.0}
+    assert _huella(con_tasas, semilla) == _huella(sin_reposicion, semilla)
+
+
+def test_entrada_salida_no_mueve_los_sorteos_existentes():
+    base = {**_parametros_dinamica(), "reponer_ladrones": False}
+    sin_tasas = Pueblo(**base)
+    con_tasas = Pueblo(**base, tasa_entrada_ladrones=0.01, tasa_salida_ladrones=0.01)
+    obs_sin, obs_con = sin_tasas.reset(0), con_tasas.reset(0)
+    np.testing.assert_array_equal(sin_tasas._robando, con_tasas._robando)
+    np.testing.assert_array_equal(sin_tasas._meses_previos, con_tasas._meses_previos)
+    np.testing.assert_array_equal(sin_tasas._ruido_estandar, con_tasas._ruido_estandar)
+    np.testing.assert_array_equal(sin_tasas._consumo_base, con_tasas._consumo_base)
+    np.testing.assert_array_equal(sin_tasas._denuncias, con_tasas._denuncias)
+    np.testing.assert_array_equal(obs_sin.features, obs_con.features)
+
+
+class PoliticaQueNoEncuentra:
+    """Elige la primera casa disponible que no roba."""
+
+    def __init__(self, pueblo):
+        self._pueblo = pueblo
+
+    def elegir(self, obs):
+        libres = obs.disponibles & ~self._pueblo.verdad_oraculo()
+        return int(np.flatnonzero(libres)[0])
+
+
+def _correr(pueblo, semilla, politica):
+    obs = pueblo.reset(semilla)
+    done = False
+    while not done:
+        obs, _, _, done, _ = pueblo.step(politica.elegir(obs))
+    return pueblo.resumen_robo()
+
+
+def test_lambda_y_mu_uno_intercambian_ladrones():
+    pueblo = Pueblo(
+        n_transformadores=2, casas_por_transformador=10, prevalencia=0.2,
+        tasa_entrada_ladrones=1.0, tasa_salida_ladrones=1.0,
+    )
+    obs = pueblo.reset(0)
+    antes = pueblo.verdad_oraculo()
+    for _ in range(3):
+        obs, *_ = pueblo.step(int(np.flatnonzero(obs.disponibles)[0]))
+    np.testing.assert_array_equal(pueblo.verdad_oraculo(), ~antes)
+
+
+@pytest.mark.parametrize("hallados", [False, True])
+def test_sin_encontrar_la_prevalencia_tiende_a_lambda_sobre_lambda_mas_mu(hallados):
+    parametros = dict(
+        n_transformadores=20, casas_por_transformador=20, anios=2,
+        tasa_entrada_ladrones=0.02, tasa_salida_ladrones=0.08,
+        frenar_hallados=hallados, prob_retorno_hallado=0.5,
+    )
+    finales = []
+    for semilla in range(20):
+        pueblo = Pueblo(**parametros)
+        if hallados:
+            politica = PoliticaQueNoEncuentra(pueblo)
+        else:
+            politica = PoliticaAzar(np.random.default_rng(semilla))
+        finales.append(_correr(pueblo, semilla, politica)["prevalencia_final_pct"])
+    assert np.mean(finales) == pytest.approx(20, abs=3)
+
+
+def test_con_el_oraculo_la_prevalencia_baja():
+    parametros = dict(
+        n_transformadores=20, casas_por_transformador=20, anios=2,
+        tasa_entrada_ladrones=0.02, tasa_salida_ladrones=0.08,
+        frenar_hallados=True, prob_retorno_hallado=0.5,
+    )
+    sin_hallar, con_oraculo = [], []
+    for semilla in range(20):
+        pueblo = Pueblo(**parametros)
+        sin_hallar.append(_correr(pueblo, semilla, PoliticaQueNoEncuentra(pueblo)))
+        pueblo = Pueblo(**parametros)
+        con_oraculo.append(_correr(pueblo, semilla, PoliticaOraculo(pueblo.verdad_oraculo)))
+    medias = {}
+    for nombre, resumenes in (("sin", sin_hallar), ("oraculo", con_oraculo)):
+        for clave in ("prevalencia_final_pct", "prevalencia_media_pct"):
+            valores = []
+            for resumen in resumenes:
+                valores.append(resumen[clave])
+            medias[nombre, clave] = np.mean(valores)
+    assert medias["oraculo", "prevalencia_final_pct"] < medias["sin", "prevalencia_final_pct"] - 5
+    assert medias["oraculo", "prevalencia_media_pct"] < medias["sin", "prevalencia_media_pct"]
+
+
+def test_el_que_sale_pierde_la_antiguedad():
+    pueblo = Pueblo(
+        n_transformadores=2, casas_por_transformador=10, prevalencia=0.5,
+        cobro_retroactivo=True, tasa_salida_ladrones=1.0,
+    )
+    obs = pueblo.reset(0)
+    assert pueblo._meses_previos.sum() > 0
+    for _ in range(3):
+        obs, *_ = pueblo.step(int(np.flatnonzero(obs.disponibles)[0]))
+    assert pueblo._robando.sum() == 0
+    assert pueblo._meses_previos.sum() == 0
+
+
+def test_los_que_entran_reciben_receta():
+    pueblo = Pueblo(
+        n_transformadores=2, casas_por_transformador=10, prevalencia=0.0, semanas_por_anio=12,
+        recetas_robo="tdd2022", tasa_entrada_ladrones=0.3,
+    )
+    _correr(pueblo, 0, PoliticaAzar(np.random.default_rng(0)))
+    assert pueblo._robo_kwh.sum() > 0
+    assert (pueblo._robo_kwh < pueblo._consumo_base).all()
+
+
+def test_resumen_robo_coincide_con_la_verdad_semanal():
+    parametros = {
+        **_parametros_dinamica(), "n_transformadores": 2, "casas_por_transformador": 16,
+        "anios": 2, "reponer_ladrones": False,
+        "tasa_entrada_ladrones": 0.05, "tasa_salida_ladrones": 0.05,
+    }
+    pueblo = Pueblo(**parametros)
+    politica = PoliticaAzar(np.random.default_rng(0))
+    obs = pueblo.reset(0)
+    por_semana = []
+    done = False
+    paso = 0
+    while not done:
+        obs, _, _, done, info = pueblo.step(politica.elegir(obs))
+        if paso % pueblo.configuracion.visitas_por_semana == 0:
+            por_semana.append(info["verdad"].mean())
+        paso += 1
+    resumen = pueblo.resumen_robo()
+    assert len(por_semana) == pueblo.configuracion.semanas_por_episodio
+    assert resumen["prevalencia_media_pct"] == pytest.approx(100 * np.mean(por_semana))
+    assert resumen["prevalencia_final_pct"] == pytest.approx(100 * por_semana[-1])
+
+
+def test_robo_total_sin_cobro_es_la_suma_del_robo_mensual():
+    sin_cobro = Pueblo(n_transformadores=2, casas_por_transformador=10, cobro_retroactivo=False)
+    _correr(sin_cobro, 0, PoliticaAzar(np.random.default_rng(0)))
+    assert sin_cobro.resumen_robo()["robo_kwh_total"] == pytest.approx(sin_cobro._robo_kwh.sum())
+    con_cobro = Pueblo(n_transformadores=2, casas_por_transformador=10, cobro_retroactivo=True)
+    _correr(con_cobro, 0, PoliticaOraculo(con_cobro.verdad_oraculo))
+    assert con_cobro.resumen_robo()["robo_kwh_total"] >= con_cobro._robo_kwh.sum()
+
+
+def test_resumen_robo_antes_de_reset_falla():
+    with pytest.raises(RuntimeError):
+        Pueblo().resumen_robo()
+
+
+def test_politicas_distintas_consumen_los_mismos_sorteos_de_entrada_y_salida():
+    parametros = dict(
+        n_transformadores=2, casas_por_transformador=10, anios=2,
+        tasa_entrada_ladrones=0.05, tasa_salida_ladrones=0.05,
+    )
+    p1, p2 = Pueblo(**parametros), Pueblo(**parametros)
+    _correr(p1, 4, PoliticaAzar(np.random.default_rng(0)))
+    _correr(p2, 4, PoliticaOraculo(p2.verdad_oraculo))
+    assert p1._rng_entrada_salida.bit_generator.state == p2._rng_entrada_salida.bit_generator.state
+
+
+def _semana(pueblo, obs, politica):
+    """Hace las 3 visitas de una semana; devuelve la observación y las casas halladas."""
+    halladas = []
+    for _ in range(3):
+        obs, _, _, _, info = pueblo.step(politica.elegir(obs))
+        if info["hallazgo"]:
+            halladas.append(info["casa"])
+    return obs, halladas
+
+
+def test_hallados_frenados_no_salen_ni_entran_hasta_que_vence_el_freno():
+    pueblo = Pueblo(
+        n_transformadores=2, casas_por_transformador=10, prevalencia=0.3,
+        frenar_hallados=True, prob_retorno_hallado=0.0, semanas_freno_hallado=2,
+        tasa_entrada_ladrones=1.0, tasa_salida_ladrones=1.0,
+    )
+    obs = pueblo.reset(0)
+    antes = pueblo.verdad_oraculo()
+    obs, halladas = _semana(pueblo, obs, PoliticaOraculo(pueblo.verdad_oraculo))
+    assert len(halladas) == 3
+    resto = np.ones(antes.size, dtype=bool)
+    resto[halladas] = False
+    sin_hallar = PoliticaQueNoEncuentra(pueblo)
+    # Semana 1: las halladas dejan de robar y el resto se invierte.
+    despues = pueblo.verdad_oraculo()
+    assert not despues[halladas].any()
+    np.testing.assert_array_equal(despues[resto], ~antes[resto])
+    # Semana 2: siguen frenadas (ni entran ni salen) y el resto vuelve a ser como al principio.
+    obs, _ = _semana(pueblo, obs, sin_hallar)
+    despues = pueblo.verdad_oraculo()
+    assert not despues[halladas].any()
+    np.testing.assert_array_equal(despues[resto], antes[resto])
+    # Semana 3: vence el freno sin retorno y las halladas entran por λ.
+    obs, _ = _semana(pueblo, obs, sin_hallar)
+    despues = pueblo.verdad_oraculo()
+    assert despues[halladas].all()
+    np.testing.assert_array_equal(despues[resto], ~antes[resto])

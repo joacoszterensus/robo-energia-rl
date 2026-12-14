@@ -24,6 +24,7 @@ diagnóstico del informe, y para preparar la defensa: cada fila del mapa lleva a
 | ¿La ventaja depende del robo de fracción fija o de los consumos sintéticos? | E5 (recetas de TDD2022): IQL sube a 36–37 %. E7 (consumos reales de ECD-UY): IQL sigue 10 puntos arriba, pero la mejora de las recetas desaparece | 29/11, recetas y ECD-UY |
 | El informe tenía intervalos entre semillas, y la variación entre pueblos es mayor | Diferencia pareada por pueblo con IC95. IQL acierta más que el clasificador con la regla, pero encuentra igual o menos infractores distintos | 06/12, evaluación pareada |
 | Se elegía mirando el test, e IQL no tenía validación | Protocolo de validación: ajuste con 40 pueblos, validación con 10 y test solo con una config congelada y commiteada | 14/12, protocolo de validación |
+| El cupo fijo reponía ladrones al encontrarlos e inspeccionar no bajaba el robo | Entrada y salida de ladrones (λ, μ) sin cupo; λ calibrada para 5 % ± 1 con el criterio | 14/12, entrada y salida de ladrones |
 | Desempates por índice y corridas que no coinciden | Desempate sorteado con semilla por (modelo, pueblo), modo determinista de torch y entorno registrado en cada corrida | 14/12, protocolo de validación |
 
 ## Plantilla
@@ -321,6 +322,7 @@ Los cupos invierten el incentivo: un hallado que no vuelve libera su cupo y se
 repone enseguida, mientras que uno que vuelve ocupa cupo sin robar 26 semanas.
 Detener para siempre vale menos que detener temporalmente. Opciones: que el
 frenado sin retorno reduzca K, o dejarlo como supuesto.
+Resuelto en producción por #57 (ver 2026-12-14, entrada y salida de ladrones).
 
 Calibración: con la dinámica, la regla fija cae a cerca de 7 % porque
 `tasa_hallazgos_zona` empuja hacia zonas que el frenado ya vació (solo con
@@ -1175,3 +1177,84 @@ repiten las corridas en GCP); IQL dio 30,1 o 30,4 % según la máquina; y los em
 - Con ECD-UY la validación usa el mismo grupo de hogares que el ajuste y el test usa hogares distintos: en
   E7 la validación puede salir optimista frente al test.
 - Los números anteriores (40 contra 50 pueblos, validación, desempates) no son comparables con los nuevos.
+
+### 2026-12-14 — Entrada y salida de ladrones en vez de reponer el cupo (#57)
+**Síntoma.** El cupo repone un ladrón en una casa cualquiera cada vez que se encuentra uno: el robo futuro no
+baja aunque la política sea buena y se invierte el incentivo (ya anotado el 20/11). Es una razón por la que
+τ, vecinos y γ casi no cambian nada. El profesor lo marcó en la defensa.
+
+**Hipótesis.** Con entrada y salida independientes de los hallazgos, encontrar ladrones baja la prevalencia y
+aparece el valor de largo plazo de inspeccionar.
+
+**Decisión.**
+- **Dinámica.** Paso 4 alternativo de `_aplicar_dinamica` (después de hallados, vecinos y vencimientos):
+  cada semana una casa libre (no roba y no está frenada) empieza a robar con prob. λ y un ladrón activo deja
+  con prob. μ. Es excluyente con `reponer_ladrones` (lo valida la config).
+- **Generador propio.** `SeedSequence(seed).spawn(8)[7]`, un uniforme por casa y por semana, siempre la misma
+  cantidad: dos políticas en el mismo pueblo ven los mismos números. Con λ = μ = 0 no se consume nada y las
+  huellas de v0, `pueblo_dinamica` y del historial no cambian.
+- **Antigüedad y recetas.** El que sale pierde la antigüedad previa; el que entra arranca sin antigüedad y,
+  con `recetas_robo: tdd2022`, sortea su tramo desde el próximo mes a facturar.
+- **Métricas nuevas** (`Pueblo.resumen_robo`): prevalencia media y final (% de casas que roban cada semana)
+  y kWh robados en el pueblo; entran en `METRICAS_RESUMEN`.
+- **Configs nuevas.** `configs/pueblo_produccion.yaml` (copia de `pueblo_dinamica.yaml` sin cupo) y
+  `configs/historial_produccion.yaml` (variante `prod_e005`). Las viejas no cambian: el informe se reproduce
+  con ellas. Los números con `pueblo_produccion` no son comparables con los del informe (pueblo con cupo).
+- Las casas frenadas (por hallazgo con retorno o por vecino) no están expuestas a μ durante el freno: el
+  retorno efectivo es 0,5 y no 0,5·(1−μ)^26 ≈ 0,39.
+- Si un ex ladrón vuelve a entrar y lo encuentran dentro de los 12 meses, se le cobra también el robo del
+  tramo anterior que quedó en `_robo_kwh`.
+- `robo_kwh_total` usa la foto de quién roba al abrir cada mes: un hallado en la primera semana del mes suma
+  el mes completo.
+- **μ = 1/104 por semana es un supuesto a confirmar** (duración media del robo: 2 años). Sin dato publicado.
+- Sin calentamiento: se arranca con 5 %, que queda cerca del estado del criterio.
+
+**Calibración de λ.** Regla fijada y commiteada antes de correrla (`edaa6b8`): con el criterio con ε = 0,05 en
+los 40 pueblos de ajuste, la λ cumple si la prevalencia media de los 2 años y la final están en 5 % ± 1;
+gana la de media más cercana a 5 %. El rango de la grilla (17 valores de 0,0004 a 0,0012, de a 0,00005) salió
+de un prototipo descartable en 10 pueblos de ajuste (1000–1009) que miró 5 valores de λ solo para que la
+grilla contuviera la solución. Corrida `runs/20261214T195342Z_calibracion_entrada` (árbol limpio, commit
+`edaa6b8`, ≈ 15 s con 8 procesos). Elegida **λ = 0,0007** (no está en un borde; coincide con el valor
+provisorio):
+
+| λ | prevalencia media | final | aciertos del criterio |
+|---|---|---|---|
+| 0,0006 | 4,69 % | 4,63 % | 18,9 % |
+| 0,00065 | 4,82 % | 4,89 % | 19,6 % |
+| **0,0007** | **5,01 %** | **5,19 %** | **19,8 %** |
+| 0,00075 | 5,18 % | 5,51 % | 20,1 % |
+| 0,0008 | 5,33 % | 5,75 % | 19,8 % |
+
+Tabla completa en `outputs/results/calibracion_entrada.csv`.
+
+**Evidencia.** Referencias con λ = 0,0007 en 10 pueblos de ajuste (`outputs/results/prevalencia_referencias.csv`):
+
+| política | prevalencia media | final | kWh robados | aciertos |
+|---|---|---|---|---|
+| azar | 5,46 % | 5,88 % | 251.709 | 5,7 % |
+| criterio | 4,89 % | 5,10 % | 227.207 | 20,6 % |
+| criterio_e0 | 4,94 % | 5,23 % | 228.331 | 19,2 % |
+| oráculo | 1,75 % | 0,57 % | 85.832 | 99,8 % |
+
+Los aciertos del criterio siguen dentro del rango publicado (13–25 %). Las huellas existentes pasan sin
+cambiar sus valores.
+
+**Lo que se ve.** Con 3 visitas por semana en 2.000 casas, el criterio baja la prevalencia solo ≈ 0,5 puntos
+frente al azar, mientras que el oráculo la baja a casi cero. Es esperable; el barrido de sensibilidad dirá
+cuánto depende de μ. Además la prevalencia deriva dentro del episodio (el tiempo de relajación es del orden
+de las 104 semanas).
+
+**Pendiente (fuera de este cambio).**
+- Regenerar los historiales (`historial_produccion.yaml`, en GCP) y correr la comparación principal con el
+  protocolo de #62, después de #58 y #59; harán falta configs de entrenamiento que apunten a
+  `data/processed/historial/prod_e005`.
+- Barrido de sensibilidad de λ y μ en GCP.
+- Contagio por transformador y disuasión por hallazgos recientes en λ.
+- Calentamiento con el criterio antes de la semana 1, solo si la deriva lo justifica.
+- Agregar prevalencia y kWh robados a `analisis.METRICAS_PAREADAS` y a las figuras.
+- Revisar `pct_tramos_encontrados` y `semanas_hasta_encontrar_censurada`: un tramo que termina solo (por μ)
+  cuenta como no encontrado y vale 104 semanas en la censurada.
+- Con recetas tdd2022, los que entran sortean receta con `_rng_recetas` y la cantidad de sorteos depende de
+  la política (ya pasaba con la reposición); no afecta a `pueblo_produccion`, que no usa recetas.
+- Variante ECD-UY / recetas del pueblo de producción.
+- Confirmar μ con un dato o con el profesor.

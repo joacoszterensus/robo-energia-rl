@@ -346,6 +346,9 @@ def test_metricas_con_y_sin_diagnosticos_del_pueblo(mundo):
         # Acá el freno dura más que el episodio, así que cada hallazgo es de un tramo distinto.
         assert oraculo["hallazgos"] > azar["hallazgos"]
         assert oraculo["pct_tramos_encontrados"] > azar["pct_tramos_encontrados"]
+        for clave in ("prevalencia_media_pct", "prevalencia_final_pct", "robo_kwh_total"):
+            assert math.isfinite(azar[clave]) and math.isfinite(oraculo[clave])
+        assert oraculo["prevalencia_final_pct"] <= azar["prevalencia_final_pct"]
 
 
 def test_metricas_con_diagnosticos_ausentes():
@@ -365,6 +368,22 @@ def test_metricas_con_diagnosticos_ausentes():
     assert metricas_v0["costo_visitas_ars"] == v0.configuracion.costo_visita * metricas_v0["visitas"]
     assert math.isfinite(metricas_v0["pct_tramos_encontrados"])
     assert math.isnan(metricas_v0["semanas_hasta_encontrar_nuevos"])
+    for clave in ("prevalencia_media_pct", "prevalencia_final_pct", "robo_kwh_total"):
+        assert math.isnan(metricas_juguete[clave])
+        assert math.isfinite(metricas_v0[clave])
+
+
+def test_metricas_de_prevalencia_son_las_del_resumen_del_pueblo():
+    pueblo = Pueblo(
+        n_transformadores=2, casas_por_transformador=10, semanas_por_anio=12,
+        tasa_entrada_ladrones=0.05, tasa_salida_ladrones=0.05,
+    )
+    metricas, _ = correr_episodio(
+        pueblo, 3, lambda pueblo, semilla: PoliticaAzar(np.random.default_rng(semilla))
+    )
+    resumen = pueblo.resumen_robo()
+    for clave in ("prevalencia_media_pct", "prevalencia_final_pct", "robo_kwh_total"):
+        assert metricas[clave] == resumen[clave]
 
 
 def test_resumir_ic95_de_student_y_demoras_indefinidas():

@@ -166,6 +166,8 @@ class ConfiguracionPueblo:
     hallazgos_por_vecino_frenado: int = 3
     semanas_freno_vecino: int = 8
     reponer_ladrones: bool = False
+    tasa_entrada_ladrones: float = 0.0  # λ: prob. semanal de que una casa libre empiece a robar
+    tasa_salida_ladrones: float = 0.0  # μ: prob. semanal de que un ladrón activo deje por su cuenta
     cobro_retroactivo: bool = False
     factura_mes_cerrado: bool = False
     fraccion_cobro: float = 0.5
@@ -200,10 +202,13 @@ class ConfiguracionPueblo:
         for nombre in (
             "prevalencia", "fraccion_facturada", "descuento_entre_semanas",
             "prob_denuncia_con_robo", "prob_denuncia_sin_robo", "fraccion_robo_sin_medidor",
-            "prob_retorno_hallado", "fraccion_cobro",
+            "prob_retorno_hallado", "fraccion_cobro", "tasa_entrada_ladrones", "tasa_salida_ladrones",
         ):
             if not 0 <= getattr(self, nombre) <= 1:
                 raise ValueError(f"{nombre} debe estar entre 0 y 1.")
+        entrada_salida = self.tasa_entrada_ladrones > 0 or self.tasa_salida_ladrones > 0
+        if self.reponer_ladrones and entrada_salida:
+            raise ValueError("reponer_ladrones y la entrada y salida de ladrones son excluyentes.")
         for nombre in (
             "usar_balance", "usar_memoria_inspeccion", "frenar_hallados", "efecto_vecinos",
             "reponer_ladrones", "cobro_retroactivo",
@@ -247,8 +252,11 @@ class ConfiguracionPueblo:
 
     @property
     def dinamica_activa(self) -> bool:
-        """Indica si el robo puede cambiar durante el episodio."""
-        return self.frenar_hallados or self.efecto_vecinos or self.reponer_ladrones
+        """Indica si el robo puede cambiar durante el episodio (frenos, vecinos, reposición o entrada y salida)."""
+        return (
+            self.frenar_hallados or self.efecto_vecinos or self.reponer_ladrones
+            or self.tasa_entrada_ladrones > 0 or self.tasa_salida_ladrones > 0
+        )
 
 
 class Pueblo:
@@ -259,6 +267,7 @@ class Pueblo:
     sus 12 meses; con varios años los meses siguen numerándose sin reiniciar. La factura visible cambia al entrar en un mes nuevo.
     Con `usar_balance`, el balance visible corresponde al último mes cerrado.
     Cada inspección revela si la casa roba. Los robos persisten todo el episodio
+    (salvo que haya dinámica: frenos, reposición o entrada y salida de ladrones)
     y la casa vuelve a estar disponible al comenzar la siguiente semana.
     Las denuncias se generan al comenzar cada semana. Los antecedentes y la
     tasa de la zona resumen las inspecciones de las semanas anteriores.
@@ -302,9 +311,12 @@ class Pueblo:
         n_ladrones = round(config.n_casas * config.prevalencia)
         self._robando = np.zeros(config.n_casas, dtype=bool)
         self._robando[rng.choice(config.n_casas, size=n_ladrones, replace=False)] = True
+        self._prevalencias = [float(self._robando.mean())]
+        self._robo_total_kwh = 0.0
 
-        # La última semilla es para ECD-UY; las anteriores conservan su posición.
-        semillas = np.random.SeedSequence(seed).spawn(7)
+        # La séptima semilla es para ECD-UY y la octava para la entrada y salida de ladrones;
+        # las anteriores conservan su posición.
+        semillas = np.random.SeedSequence(seed).spawn(8)
         if self._consumos_hogares is None:
             consumo_tipico = rng.lognormal(mean=np.log(250), sigma=0.45, size=config.n_casas)
             meses = np.arange(config.meses_por_episodio)[:, None]
@@ -320,6 +332,7 @@ class Pueblo:
             consumo_base = series[:, meses].T
 
         self._rng_dinamica = np.random.default_rng(semillas[3])
+        self._rng_entrada_salida = np.random.default_rng(semillas[7])
         self._consumo_base = consumo_base
         self._consumo_tipico = consumo_tipico
         forma = (config.meses_por_episodio, config.n_casas)
@@ -445,6 +458,20 @@ class Pueblo:
             raise RuntimeError("Llamá a reset para generar la verdad del pueblo.")
         return self._robando.copy()
 
+    def resumen_robo(self) -> dict[str, float]:
+        """Prevalencia media y final (% de casas que roban en cada semana) y kWh robados en el pueblo.
+
+        La prevalencia de una semana es la de la foto con que se hacen sus visitas (la de `info["verdad"]`).
+        Los kWh suman el robo de los meses ya facturados (todos al terminar), antes de cobrar nada.
+        """
+        if self._visitas is None:
+            raise RuntimeError("Llamá a reset antes de pedir el resumen del robo.")
+        return {
+            "prevalencia_media_pct": 100 * float(np.mean(self._prevalencias)),
+            "prevalencia_final_pct": 100 * self._prevalencias[-1],
+            "robo_kwh_total": self._robo_total_kwh,
+        }
+
     def _cobrar(self, casa: int, mes: int) -> float:
         """Cobra la fracción del robo de los meses cerrados y de la antigüedad previa.
 
@@ -507,6 +534,8 @@ class Pueblo:
             else:
                 factura[foto] *= config.fraccion_facturada
 
+        self._robo_total_kwh += float(self._robo_kwh[mes].sum())
+
         if config.usar_balance:
             eficiencia = 1 - config.perdida_tecnica
             entrada = consumo_entregado.reshape(forma).sum(axis=1) / eficiencia
@@ -519,7 +548,7 @@ class Pueblo:
         )
 
     def _aplicar_dinamica(self, semana: int) -> None:
-        """Cambia quién roba al cierre de la semana: frenos, vecinos, vencimientos y reposición.
+        """Cambia quién roba al cierre de la semana: frenos, vecinos, vencimientos y reposición o entrada y salida.
 
         El orden es el de los comentarios numerados. Los hallazgos de la semana
         se leen de `_hallazgos_semana`, que todavía no se reinició.
@@ -571,7 +600,8 @@ class Pueblo:
             self._frenada_por_vecino[vencidas] = False
 
         # 4. La reposición llena solo los cupos libres: activas, frenadas por vecino o
-        # frenadas con retorno ocupan cupo.
+        # frenadas con retorno ocupan cupo. Sin reposición, y si hay tasas, entran y salen
+        # ladrones sin cupo.
         if config.reponer_ladrones:
             frenadas = self._frenada_hasta >= 0
             ocupadas = self._robando | (frenadas & (self._frenada_por_vecino | self._volvera))
@@ -582,6 +612,28 @@ class Pueblo:
                 self._robando[nuevas] = True
                 if config.recetas_robo == "tdd2022":
                     self._asignar_recetas(nuevas)
+        elif config.tasa_entrada_ladrones > 0 or config.tasa_salida_ladrones > 0:
+            self._entrada_y_salida()
+
+    def _entrada_y_salida(self) -> None:
+        """Cada casa libre empieza a robar con prob. λ y cada ladrón activo deja con prob. μ.
+
+        Libre = no roba y no está frenada. Se sortea un uniforme por casa y por semana con un generador
+        propio, así todas las políticas ven los mismos números en el mismo pueblo. Los dos grupos se arman
+        antes de cambiar nada: una casa que sale no entra la misma semana. El que sale pierde la antigüedad
+        previa al episodio; el que entra arranca sin antigüedad y, con recetas, sortea su tramo.
+        """
+        config = self.configuracion
+        sorteo = self._rng_entrada_salida.random(config.n_casas)
+        libres = ~self._robando & (self._frenada_hasta < 0)
+        salen = np.flatnonzero(self._robando & (sorteo < config.tasa_salida_ladrones))
+        entran = np.flatnonzero(libres & (sorteo < config.tasa_entrada_ladrones))
+        self._robando[salen] = False
+        self._meses_previos[salen] = 0
+        self._robando[entran] = True
+        self._meses_previos[entran] = 0
+        if config.recetas_robo == "tdd2022":
+            self._asignar_recetas(entran)
 
     def _cerrar_semana(self, semana: int) -> None:
         """Cierra la semana: actualiza el historial, factura el mes que abre y sortea denuncias."""
@@ -592,6 +644,7 @@ class Pueblo:
         self._actualizar_historial()
         self._facturar_hasta(self._mes(semana + 1))
         self._refrescar_denuncias()
+        self._prevalencias.append(float(self._robando.mean()))
 
     def _refrescar_denuncias(self) -> None:
         """Sortea las denuncias de la semana: más probables en las casas que roban."""

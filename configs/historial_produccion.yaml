@@ -1,0 +1,30 @@
+# Historial de producción (#57): pueblo sin cupo, con entrada y salida de ladrones. Se regenera en GCP
+# después de #58 y #59 con: python scripts/generar_historial.py --config configs/historial_produccion.yaml
+pueblo_base: configs/pueblo_produccion.yaml
+pueblo_overrides:
+  anios: 2
+fuente_consumos: sintetica
+grupo_hogares: null
+semillas:
+  criterio: 7
+  entrenamiento: {inicio: 1000, n: 50}   # ajuste 1000–1039, validación 1040–1049 (splits_efectivos)
+  test: {inicio: 910000, n: 10}          # nunca mirado (#62)
+criterio:            # el mismo de historial.yaml (calibrado en #7)
+  peso_denuncia: 2.0
+  peso_antecedente: 1.0
+  peso_zona: 0.1
+  peso_memoria: 2.0
+  temperatura: 0.05
+variantes:
+  prod_e005: {epsilon: 0.05}
+calibracion_entrada:
+  # Regla fijada antes de mirar los resultados (#57). Con el criterio de `variante` (ε = 0,05) en los
+  # pueblos de ajuste, por cada λ se promedian entre pueblos la prevalencia media de los 2 años y la final.
+  # Cumple si las dos están en objetivo ± tolerancia. Gana la que cumple con la prevalencia media más cercana
+  # al objetivo; empate: la final más cercana, después la λ más chica. Si ninguna cumple o la elegida está en
+  # un borde de la grilla, no se usa: se amplía la grilla con el mismo paso y se anota en la bitácora.
+  variante: prod_e005
+  objetivo: 5.0      # % de casas que roban
+  tolerancia: 1.0    # puntos
+  tasas: [0.0004, 0.00045, 0.0005, 0.00055, 0.0006, 0.00065, 0.0007, 0.00075, 0.0008,
+          0.00085, 0.0009, 0.00095, 0.001, 0.00105, 0.0011, 0.00115, 0.0012]
