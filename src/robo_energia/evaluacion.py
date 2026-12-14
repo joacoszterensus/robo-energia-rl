@@ -1,6 +1,6 @@
-"""Evaluación en vivo en los pueblos de test del historial.
+"""Evaluación en vivo en los pueblos de validación o de test del historial.
 
-Los pueblos de test se recrean con los parámetros del manifiesto y se corre cada
+Los pueblos se recrean con los parámetros del manifiesto y se corre cada
 política un episodio completo. Ojo: con la recompensa económica configurada, el
 `r` que devuelve `step` es el económico; las métricas de recompensa simple salen
 de `info["r_simple"]`. En el juguete `step` devuelve la simple directamente.
@@ -19,7 +19,9 @@ import torch
 from scipy.stats import t
 
 from .datos import Normalizador, PoliticaNormalizada
-from .historial import ConfigCriterio, CriterioActual, crear_pueblo, grupo_hogares_de_split
+from .historial import (
+    ConfigCriterio, CriterioActual, carpeta_de_split, crear_pueblo, grupo_hogares_de_split,
+)
 from .metodos.comun import PoliticaSinRevisita
 from .pueblo import NOMBRE_FEATURE_MEMORIA, Observacion, Politica, PoliticaAzar, PoliticaOraculo, Pueblo
 
@@ -58,17 +60,22 @@ def es_visita_de_memoria_sin_antecedente(
     return bool(memoria > 0.5 and antecedente == 0)
 
 
-def pueblos_de_test(manifiesto: Mapping[str, Any]) -> tuple[Callable[[], Pueblo], list[int]]:
-    """Fábrica del pueblo (parámetros, grupo y fuente del manifiesto) y semillas de test."""
-    grupo = grupo_hogares_de_split(manifiesto.get("grupo_hogares"), "test")
+def fabrica_de_pueblos(manifiesto: Mapping[str, Any], split: str) -> Callable[[], Pueblo]:
+    """Fábrica del pueblo (parámetros y fuente del manifiesto, grupo de hogares del `split`)."""
+    grupo = grupo_hogares_de_split(manifiesto.get("grupo_hogares"), carpeta_de_split(split))
 
     def crear() -> Pueblo:
         return crear_pueblo(manifiesto["parametros"], grupo, manifiesto["fuente_consumos"])
 
+    return crear
+
+
+def pueblos_de_test(manifiesto: Mapping[str, Any]) -> tuple[Callable[[], Pueblo], list[int]]:
+    """Fábrica del pueblo (parámetros, grupo y fuente del manifiesto) y semillas de test."""
     semillas = []
     for semilla in manifiesto["splits"]["test"]:
         semillas.append(int(semilla))
-    return crear, semillas
+    return fabrica_de_pueblos(manifiesto, "test"), semillas
 
 
 def referencias(manifiesto: Mapping[str, Any]) -> dict[str, FabricaPolitica]:
