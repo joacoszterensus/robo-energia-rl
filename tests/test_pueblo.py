@@ -9,7 +9,7 @@ import yaml
 
 from conftest import comparar_politicas
 from robo_energia.pueblo import (
-    h1, h2, h3, h4, sortear_tramo, ConfiguracionPueblo, NOMBRES_FEATURES, Observacion,
+    h1, h2, h3, h4, sortear_tramo, ConfiguracionPueblo, NOMBRES_FEATURES, NOMBRES_FEATURES_HISTORIA, Observacion,
     PoliticaAzar, PoliticaOraculo, PoliticaReglaFija, Pueblo,
 )
 
@@ -1536,3 +1536,169 @@ def test_huella_del_pueblo_de_produccion():
     raiz = Path(__file__).resolve().parents[1]
     config = yaml.safe_load((raiz / "configs" / "pueblo_produccion.yaml").read_text(encoding="utf-8"))
     assert _huella({**config["pueblo"], "anios": 2}, 0) == HUELLA_PRODUCCION
+
+
+# --- #59: historia de la casa en la observación ---
+
+_CHICO_HISTORIA = dict(
+    n_transformadores=1, casas_por_transformador=10, visitas_por_semana=2, semanas_por_anio=10, anios=2,
+    prevalencia=0.1, usar_historia_casa=True,
+)
+
+
+def _columna(pueblo, obs, nombre):
+    return obs.features[:, pueblo.nombres_features.index(nombre)]
+
+
+def _jugar_semana(pueblo, obs, casas):
+    """Visita las casas dadas (una semana entera) y devuelve la observación de la semana siguiente."""
+    for casa in casas:
+        obs, *_ = pueblo.step(casa)
+    return obs
+
+
+@pytest.mark.parametrize("semilla", [0, 1, 2])
+def test_historia_casa_apagada_conserva_nombres_y_huellas(semilla):
+    assert Pueblo(usar_historia_casa=False).nombres_features == Pueblo().nombres_features
+    assert _huella({"usar_historia_casa": False}, semilla) == HUELLAS_V0[semilla]
+    parametros = {**_parametros_dinamica(), "usar_historia_casa": False}
+    assert _huella(parametros, semilla) == HUELLAS_DINAMICA[semilla]
+
+
+def test_historia_casa_no_consume_numeros_aleatorios():
+    base = dict(
+        n_transformadores=2, casas_por_transformador=10, visitas_por_semana=2, semanas_por_anio=20,
+        anios=2, prevalencia=0.3, frenar_hallados=True, efecto_vecinos=True, tasa_entrada_ladrones=0.05,
+        tasa_salida_ladrones=0.02,
+    )
+    sin = Pueblo(**base)
+    con = Pueblo(**base, usar_historia_casa=True)
+    viejo = len(sin.nombres_features)
+    obs_sin, obs_con = sin.reset(3), con.reset(3)
+    azar = PoliticaAzar(np.random.default_rng(3))
+    done = False
+    while not done:
+        np.testing.assert_array_equal(obs_con.features[:, :viejo], obs_sin.features)
+        casa = azar.elegir(obs_sin)
+        obs_sin, _, _, done, info_sin = sin.step(casa)
+        obs_con, _, _, _, info_con = con.step(casa)
+        assert info_con["hallazgo"] == info_sin["hallazgo"]
+    for nombre in ("_rng_denuncias", "_rng_dinamica", "_rng_entrada_salida"):
+        assert getattr(con, nombre).bit_generator.state == getattr(sin, nombre).bit_generator.state
+
+
+def test_denuncias_en_ventanas_cuentan_la_semana_actual():
+    base = dict(
+        n_transformadores=1, casas_por_transformador=10, visitas_por_semana=1, semanas_por_anio=20,
+        usar_historia_casa=True,
+    )
+    for probabilidad in (1.0, 0.0):
+        pueblo = Pueblo(**base, prob_denuncia_con_robo=probabilidad, prob_denuncia_sin_robo=probabilidad)
+        obs = pueblo.reset(0)
+        for semana in range(20):
+            esperado_4 = min(semana + 1, 4) * probabilidad
+            esperado_12 = min(semana + 1, 12) * probabilidad
+            assert (_columna(pueblo, obs, "denuncias_4_semanas") == esperado_4).all()
+            assert (_columna(pueblo, obs, "denuncias_12_semanas") == esperado_12).all()
+            obs, *_ = pueblo.step(semana % 10)
+
+
+def test_anios_desde_hallazgo_a_mano():
+    pueblo = Pueblo(**_CHICO_HISTORIA)
+    obs = pueblo.reset(0)
+    ladron = int(np.flatnonzero(pueblo.verdad_oraculo())[0])
+    limpias = [casa for casa in range(10) if casa != ladron]
+    limpia = limpias[0]
+
+    obs, *_ = pueblo.step(ladron)
+    assert _columna(pueblo, obs, "anios_desde_hallazgo")[ladron] == 1
+    obs, *_ = pueblo.step(limpia)
+    for semana in range(1, 12):
+        anios = _columna(pueblo, obs, "anios_desde_hallazgo")
+        assert anios[ladron] == pytest.approx(min(semana / 10, 1))
+        assert anios[limpia] == 1
+        obs = _jugar_semana(pueblo, obs, limpias[1:3])
+    # Semana 12: lo vuelve a hallar y en la 13 vale 1/10 otra vez.
+    obs = _jugar_semana(pueblo, obs, [ladron, limpia])
+    assert _columna(pueblo, obs, "anios_desde_hallazgo")[ladron] == pytest.approx(0.1)
+
+
+def test_inspecciones_previas_a_mano():
+    pueblo = Pueblo(**_CHICO_HISTORIA)
+    obs = pueblo.reset(0)
+    obs, *_ = pueblo.step(3)
+    assert _columna(pueblo, obs, "inspecciones_previas")[3] == 0
+    obs, *_ = pueblo.step(4)
+    for semana, casas, esperado in ((1, (5, 6), 1), (2, (3, 7), 1), (3, (8, 9), 2)):
+        inspecciones = _columna(pueblo, obs, "inspecciones_previas")
+        assert inspecciones[3] == esperado
+        assert inspecciones[4] == 1
+        assert inspecciones[0] == 0
+        obs, *_ = pueblo.step(casas[0])
+        assert _columna(pueblo, obs, "inspecciones_previas")[3] == esperado
+        obs, *_ = pueblo.step(casas[1])
+    inspecciones = _columna(pueblo, obs, "inspecciones_previas")
+    assert inspecciones[3] == 2
+    assert inspecciones[[0, 1, 2]].sum() == 0
+
+
+def _historia_desde_el_registro(denuncias, visitas, semana, semanas_por_anio):
+    """Recalcula las 4 columnas con lo anotado hasta el comienzo de `semana`.
+
+    `denuncias[w]` es la columna denuncia_semana de la semana w y `visitas` la lista (semana, casa, hallazgo).
+    """
+    n_casas = denuncias[0].size
+    d4 = np.zeros(n_casas)
+    d12 = np.zeros(n_casas)
+    for w in range(semana + 1):
+        if w >= semana - 3:
+            d4 += denuncias[w]
+        if w >= semana - 11:
+            d12 += denuncias[w]
+    ultimo = np.full(n_casas, -1)
+    inspecciones = np.zeros(n_casas)
+    for w, casa, hallazgo in visitas:
+        if w < semana:
+            inspecciones[casa] += 1
+            if hallazgo:
+                ultimo[casa] = w
+    anios = np.ones(n_casas)
+    for casa in range(n_casas):
+        if ultimo[casa] >= 0:
+            anios[casa] = min(semana - ultimo[casa], semanas_por_anio) / semanas_por_anio
+    return d4, d12, anios, inspecciones
+
+
+@pytest.mark.parametrize("semilla", [0, 1, 2])
+def test_historia_casa_se_reconstruye_con_el_registro_de_la_cooperativa(semilla):
+    pueblo = Pueblo(
+        n_transformadores=2, casas_por_transformador=10, visitas_por_semana=2, semanas_por_anio=52, anios=2,
+        prevalencia=0.3, prob_denuncia_con_robo=0.5, prob_denuncia_sin_robo=0.2, frenar_hallados=True,
+        semanas_freno_hallado=5, prob_retorno_hallado=1.0, efecto_vecinos=True, usar_memoria_inspeccion=True,
+        tasa_entrada_ladrones=0.05, tasa_salida_ladrones=0.02, usar_historia_casa=True,
+    )
+    nombres = pueblo.nombres_features
+    obs = pueblo.reset(semilla)
+    azar = PoliticaAzar(np.random.default_rng(semilla))
+    denuncias = []
+    visitas = []
+    paso = 0
+    done = False
+    while not done:
+        semana = paso // 2
+        if paso % 2 == 0:
+            denuncias.append(_columna(pueblo, obs, "denuncia_semana").copy())
+        esperado = _historia_desde_el_registro(denuncias, visitas, semana, 52)
+        for nombre, columna in zip(NOMBRES_FEATURES_HISTORIA, esperado):
+            np.testing.assert_allclose(_columna(pueblo, obs, nombre), columna, rtol=0, atol=1e-7)
+        casa = azar.elegir(obs)
+        obs, _, _, done, info = pueblo.step(casa)
+        visitas.append((semana, casa, info["hallazgo"]))
+        paso += 1
+    assert nombres[-4:] == NOMBRES_FEATURES_HISTORIA
+
+
+@pytest.mark.parametrize("valor", [0, 1, "true"])
+def test_la_historia_de_la_casa_es_booleana(valor):
+    with pytest.raises(ValueError, match="usar_historia_casa"):
+        Pueblo(usar_historia_casa=valor)

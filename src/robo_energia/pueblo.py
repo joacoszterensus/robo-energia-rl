@@ -133,6 +133,10 @@ NOMBRES_FEATURES = (
 _NOMBRES_FEATURES_BALANCE = ("balance_transformador_kwh", "balance_disponible")
 NOMBRE_FEATURE_MEMORIA = "inspeccion_sin_hallazgo_reciente"
 _NOMBRE_FEATURE_CAMBIO = "cambio_consumo_propio"
+NOMBRES_FEATURES_HISTORIA = (
+    "denuncias_4_semanas", "denuncias_12_semanas", "anios_desde_hallazgo", "inspecciones_previas",
+)
+_VENTANAS_DENUNCIAS = (4, 12)  # semanas, contando la actual; en el orden de NOMBRES_FEATURES_HISTORIA
 
 _MESES_POR_ANIO = 12
 _HALLAZGOS_PREVIOS_PRIOR = 1
@@ -181,6 +185,7 @@ class ConfiguracionPueblo:
     costo_visita: float = 30000.0  # ARS por visita, a confirmar
     recetas_robo: str = "fija"
     usar_cambio_consumo: bool = False
+    usar_historia_casa: bool = False  # #59: denuncias en 4 y 12 semanas, años desde el hallazgo e inspecciones previas
     robo_por_casa: bool = False  # #58: tipo (medidor o conexión directa) e intensidad por casa
     fraccion_conexion_directa: float = 0.30  # con robo_por_casa: fracción de casas que roban colgándose de la red
     # con robo_por_casa: κ de la Beta de la intensidad (media 1 − fraccion_facturada)
@@ -223,7 +228,7 @@ class ConfiguracionPueblo:
         for nombre in (
             "usar_balance", "usar_memoria_inspeccion", "frenar_hallados", "efecto_vecinos",
             "reponer_ladrones", "cobro_retroactivo",
-            "factura_mes_cerrado", "usar_cambio_consumo", "robo_por_casa",
+            "factura_mes_cerrado", "usar_cambio_consumo", "robo_por_casa", "usar_historia_casa",
         ):
             if not isinstance(getattr(self, nombre), (bool, np.bool_)):
                 raise ValueError(f"{nombre} debe ser booleano.")
@@ -298,6 +303,9 @@ class Pueblo:
     intensidad Beta; las denuncias dependen del tipo (#58).
     Las denuncias se generan al comenzar cada semana. Los antecedentes y la
     tasa de la zona resumen las inspecciones de las semanas anteriores.
+    Con `usar_historia_casa` (#59), cada casa suma sus denuncias de las últimas 4 y 12 semanas, los años
+    desde su último hallazgo (tope 1) y sus inspecciones previas; hallazgos e inspecciones entran al cerrar
+    la semana.
     """
 
     def __init__(
@@ -325,6 +333,8 @@ class Pueblo:
             nombres += (NOMBRE_FEATURE_MEMORIA,)
         if self.configuracion.usar_cambio_consumo:
             nombres += (_NOMBRE_FEATURE_CAMBIO,)
+        if self.configuracion.usar_historia_casa:
+            nombres += NOMBRES_FEATURES_HISTORIA
         return nombres
 
     def reset(self, seed: int) -> Observacion:
@@ -408,8 +418,11 @@ class Pueblo:
         self._tasas_por_casa = np.full(
             config.n_casas, _HALLAZGOS_PREVIOS_PRIOR / _VISITAS_PREVIAS_PRIOR, dtype=np.float32
         )
+        self._denuncias_por_semana = np.zeros((config.semanas_por_episodio, config.n_casas), dtype=bool)
+        self._semana_ultimo_hallazgo = np.full(config.n_casas, -1, dtype=np.int64)
+        self._inspecciones = np.zeros(config.n_casas, dtype=np.int64)
         self._rng_denuncias = np.random.default_rng(semillas[1])
-        self._refrescar_denuncias()
+        self._refrescar_denuncias(0)
         self._visitas = 0
         return self._observacion(0)
 
@@ -699,21 +712,24 @@ class Pueblo:
         """Cierra la semana: actualiza el historial, factura el mes que abre y sortea denuncias."""
         self._semana_ultima_negativa[self._visitadas & ~self._hallazgos_semana] = semana
         self._semana_ultima_negativa[self._hallazgos_semana] = -1
+        self._semana_ultimo_hallazgo[self._hallazgos_semana] = semana
+        self._inspecciones += self._visitadas
         if self.configuracion.dinamica_activa:
             self._aplicar_dinamica(semana)
         self._actualizar_historial()
         self._facturar_hasta(self._mes(semana + 1))
-        self._refrescar_denuncias()
+        self._refrescar_denuncias(semana + 1)
         self._prevalencias.append(float(self._robando.mean()))
 
-    def _refrescar_denuncias(self) -> None:
-        """Sortea las denuncias de la semana: más probables en las casas que roban."""
+    def _refrescar_denuncias(self, semana: int) -> None:
+        """Sortea las denuncias de la semana que abre (más probables en las casas que roban) y las anota."""
         config = self.configuracion
         con_robo = config.prob_denuncia_con_robo
         if config.robo_por_casa:
             con_robo = self._prob_denuncia_robo
         probabilidades = np.where(self._robando, con_robo, config.prob_denuncia_sin_robo)
         self._denuncias = self._rng_denuncias.random(config.n_casas) < probabilidades
+        self._denuncias_por_semana[semana] = self._denuncias
 
     def _actualizar_historial(self) -> None:
         """Suma las inspecciones de la semana a los antecedentes y a la tasa de hallazgos de la zona."""
@@ -736,6 +752,22 @@ class Pueblo:
         semanas_desde = semana - negativa - 1
         memoria = 1 - semanas_desde / self.configuracion.memoria_inspeccion_semanas
         return np.where(negativa >= 0, np.maximum(0, memoria), 0).astype(np.float32)
+
+    def _historia_casa(self, semana: int) -> tuple[NDArray[np.float32], ...]:
+        """Denuncias en las últimas 4 y 12 semanas (con la actual), años desde el último hallazgo e inspecciones.
+
+        Solo usa el registro de la cooperativa: denuncias de las semanas ya abiertas e inspecciones (y su
+        resultado) de las semanas ya cerradas. Sin hallazgo, o si pasó un año o más, los años valen 1.
+        """
+        columnas = ()
+        for ventana in _VENTANAS_DENUNCIAS:
+            desde = max(0, semana - ventana + 1)
+            denuncias = self._denuncias_por_semana[desde:semana + 1].sum(axis=0)
+            columnas += (denuncias.astype(np.float32),)
+        anios = np.minimum((semana - self._semana_ultimo_hallazgo) / self.configuracion.semanas_por_anio, 1.0)
+        anios[self._semana_ultimo_hallazgo < 0] = 1.0
+        columnas += (anios.astype(np.float32), self._inspecciones.astype(np.float32))
+        return columnas
 
     def _cambio_consumo_propio(self, mes: int) -> NDArray[np.float32]:
         """Compara el último mes cerrado visible con las facturas que lo preceden."""
@@ -772,6 +804,8 @@ class Pueblo:
         if config.usar_cambio_consumo:
             ultimo_cerrado_visible = min(mes_factura, meses_cerrados - 1)
             columnas += (self._cambio_consumo_propio(ultimo_cerrado_visible),)
+        if config.usar_historia_casa:
+            columnas += self._historia_casa(semana)
         features = np.column_stack(columnas)
         disponibles = np.zeros_like(self._visitadas) if done else ~self._visitadas
         visitas_por_semana = config.visitas_por_semana
