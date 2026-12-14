@@ -189,7 +189,7 @@ def test_script_clasificador_punta_a_punta(tmp_path, escribir_historial):
     ])
     config = yaml.safe_load((corrida / "config.yaml").read_text(encoding="utf-8"))
     assert {"commit", "semilla", "dirty"} <= config.keys() and config["semilla"] == 2
-    assert config["splits_efectivos"] == {"entrenamiento": [5], "validacion": [6], "test": [99]}
+    assert config["splits_efectivos"] == {"entrenamiento": [5], "validacion": [6], "test": [99, 100]}
     for tipo in ("logistica", "gbm"):
         guardadas = joblib.load(corrida / "modelos" / f"{tipo}_s2.joblib")
         assert set(guardadas) == {"prob", "valor", "prob_sin_revisita", "valor_sin_revisita"}
@@ -207,8 +207,8 @@ def test_script_clasificador_punta_a_punta(tmp_path, escribir_historial):
         for variante in variantes:
             nombres.add(f"clf_{tipo}_{variante}")
     assert set(por_politica) == nombres
-    assert len(metricas) == 12 and pueblos == {"99"}
-    y = armar_dataset(historial, "test", [99]).hallazgo
+    assert len(metricas) == 12 and pueblos == {"6"}
+    y = armar_dataset(historial, "entrenamiento", [6]).hallazgo
     assert int(por_politica["criterio"]["hallazgos"]) == y.sum()
 
     resumen = _leer(corrida / "resumen.csv")
@@ -219,16 +219,57 @@ def test_script_clasificador_punta_a_punta(tmp_path, escribir_historial):
     # Mismas columnas que entrenar_pueblo.py, en el mismo orden; puede haber otras (p. ej. IC) al final.
     assert list(resumen[0])[:len(columnas)] == columnas
     filas = _leer(corrida / "clasificacion.csv")
-    splits = set()
+    assert len(filas) == 2
     for fila in filas:
-        splits.add(fila["split"])
-    assert len(filas) == 4 and splits == {"test", "validacion"}
-    for fila in filas:
+        assert fila["split"] == "validacion"
         assert int(fila["n_visitas_historial"]) == 72
         assert 0 <= float(fila["auc"]) <= 1 and np.isfinite(float(fila["log_loss"]))
-        if fila["split"] == "test":
-            for variante in variantes:
-                metrica = por_politica[f"clf_{fila['modelo']}_{variante}"]
-                assert float(fila[f"precision_top3_{variante}"]) == pytest.approx(
-                    int(metrica["hallazgos"]) / int(metrica["visitas"]),
-                )
+        for variante in variantes:
+            metrica = por_politica[f"clf_{fila['modelo']}_{variante}"]
+            assert float(fila[f"precision_top3_{variante}"]) == pytest.approx(
+                int(metrica["hallazgos"]) / int(metrica["visitas"]),
+            )
+    empates = _leer(corrida / "empates.csv")
+    assert len(empates) == 4  # dos modelos × dos variantes (prob y valor)
+    variantes_medidas = set()
+    for fila in empates:
+        variantes_medidas.add(fila["variante"])
+    assert variantes_medidas == {"prob", "valor"}
+
+
+def _config_congelada(tmp_path, historial):
+    config = yaml.safe_load((RAIZ / "configs" / "clasificador_e005.yaml").read_text(encoding="utf-8"))
+    config.update(historial=str(historial), semillas=[2], congelada=True)
+    ruta = tmp_path / "congelada.yaml"
+    ruta.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+    return ruta
+
+
+def test_test_sin_config_congelada_commiteada_no_corre(tmp_path, escribir_historial):
+    historial = tmp_path / "hist"
+    escribir_historial(historial, entrenamiento=(5, 6), test=(99, 100))
+    ruta = _config_congelada(tmp_path, historial)  # tmp_path no es un repositorio
+    with pytest.raises(SystemExit):
+        modulo.main(["--config", str(ruta), "--split", "test", "--raiz-runs", str(tmp_path / "runs"), "--sin-copia"])
+    with pytest.raises(SystemExit):
+        modulo.main(["--config", str(ruta), "--semillas", "3", "--raiz-runs", str(tmp_path / "runs"), "--sin-copia"])
+
+
+def test_test_con_config_congelada_evalua_en_los_pueblos_de_test(tmp_path, escribir_historial, monkeypatch):
+    historial = tmp_path / "hist"
+    escribir_historial(historial, entrenamiento=(5, 6), test=(99, 100))
+    ruta = _config_congelada(tmp_path, historial)
+    monkeypatch.setattr(modulo, "verificar_config_congelada", lambda ruta, config: "abc")
+
+    corrida = modulo.main(["--config", str(ruta), "--split", "test", "--raiz-runs", str(tmp_path / "runs"), "--sin-copia"])
+
+    config = yaml.safe_load((corrida / "config.yaml").read_text(encoding="utf-8"))
+    assert config["hash_config"] == "abc" and config["evaluacion"]["split"] == "test"
+    pueblos = set()
+    for fila in _leer(corrida / "metricas.csv"):
+        pueblos.add(fila["semilla_pueblo"])
+    assert pueblos == {"99", "100"}
+    splits = set()
+    for fila in _leer(corrida / "clasificacion.csv"):
+        splits.add(fila["split"])
+    assert splits == {"test"}
