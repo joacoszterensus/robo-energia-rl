@@ -1,5 +1,7 @@
 import csv
 import importlib.util
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -9,7 +11,10 @@ import yaml
 from conftest import PARAMETROS_CHICO, tipos_de
 from robo_energia import registro
 from robo_energia.datos import Normalizador
-from robo_energia.historial import DatasetHistorial
+from robo_energia.evaluacion import METRICAS_CORTE
+from robo_energia.historial import DatasetHistorial, parametros_pueblo
+from robo_energia.metodos import crear_metodo
+from robo_energia.pueblo import Pueblo
 
 RAIZ = Path(__file__).resolve().parent.parent
 _ESPEC = importlib.util.spec_from_file_location("entrenar_pueblo", RAIZ / "scripts" / "entrenar_pueblo.py")
@@ -395,3 +400,81 @@ def test_reevaluar_una_corrida_de_test_exige_el_mismo_split(tmp_path, escribir_h
 
     assert (corrida / "metricas.csv").read_text(encoding="utf-8") == antes
     modulo.main(["--reevaluar", str(corrida), "--split", "test", "--sin-copia"])
+
+
+def _configs_de_produccion():
+    return sorted((RAIZ / "configs").glob("prod_*.yaml"))
+
+
+def test_configs_de_produccion_son_coherentes():
+    historial = yaml.safe_load((RAIZ / "configs" / "historial_produccion.yaml").read_text(encoding="utf-8"))
+    nombres = {}
+    for variante in historial["variantes"]:
+        nombres[variante] = Pueblo(**parametros_pueblo(historial, RAIZ, variante)).nombres_features
+    assert len(_configs_de_produccion()) == 6
+    for ruta in _configs_de_produccion():
+        config = yaml.safe_load(ruta.read_text(encoding="utf-8"))
+        variante = Path(config["historial"]).name
+        assert variante in nombres, ruta.name
+        assert config["normalizacion"] == tipos_de(nombres[variante]), ruta.name
+        assert len(nombres[variante]) == 14
+        ent = config["entrenamiento"]
+        assert config["congelada"] is False and ent["truncar_final"] is True
+        assert ent["pasos"] % ent["cada_checkpoint"] == 0
+        assert ent["corte"]["metrica"] in METRICAS_CORTE
+        for params in config["metodos"].values():
+            assert "pasos" not in params
+            crear_metodo(params["tipo"], params, 14)
+
+
+def test_tanda_usa_configs_que_existen():
+    texto = (RAIZ / "scripts" / "tanda.sh").read_text(encoding="utf-8")
+    encontradas = 0
+    for linea in texto.splitlines():
+        linea = linea.strip()
+        if linea.startswith("configs/prod_"):
+            encontradas += 1
+            assert (RAIZ / linea).exists(), linea
+    assert encontradas == 5
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="no hay bash")
+def test_tanda_es_bash_valido():
+    subprocess.run(["bash", "-n", str(RAIZ / "scripts" / "tanda.sh")], check=True)
+
+
+def _correr_config_de_produccion(tmp_path, escribir_historial, nombre, monkeypatch):
+    historial = tmp_path / "hist"
+    manifiesto = escribir_historial(
+        historial, parametros={**PARAMETROS_CHICO, "usar_historia_casa": True, "usar_cambio_consumo": True},
+    )
+    config = yaml.safe_load((RAIZ / "configs" / f"{nombre}.yaml").read_text(encoding="utf-8"))
+    config.update(historial=str(historial), semillas=[0], hilos=1, trabajos=1)
+    config["normalizacion"] = tipos_de(manifiesto["features"])
+    config["entrenamiento"].update(pasos=4, cada_checkpoint=2)
+    config["metodos"] = {"iql": config["metodos"]["iql"]}
+    ruta = tmp_path / "config.yaml"
+    ruta.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+
+    tareas = []
+    original = modulo.armar_tareas
+
+    def espiar(*args, **kwargs):
+        tareas.extend(original(*args, **kwargs))
+        return tareas
+
+    monkeypatch.setattr(modulo, "armar_tareas", espiar)
+    corrida = _correr_chica(tmp_path, ruta, "runs")
+    assert (corrida / "checkpoints" / "iql_s0_p000002.pt").exists()
+    assert (corrida / "curva_validacion.csv").exists() and (corrida / "corte_validacion.csv").exists()
+    return tareas
+
+
+def test_config_de_produccion_corre_en_un_historial_chico(tmp_path, escribir_historial, monkeypatch):
+    tareas = _correr_config_de_produccion(tmp_path, escribir_historial, "prod_e005", monkeypatch)
+    assert tareas[0]["truncar_final"] is True and tareas[0]["gamma_entre_semanas"] is None
+
+
+def test_config_de_produccion_con_gamma_cero_corre_en_un_historial_chico(tmp_path, escribir_historial, monkeypatch):
+    tareas = _correr_config_de_produccion(tmp_path, escribir_historial, "prod_e005_gamma0", monkeypatch)
+    assert tareas[0]["gamma_entre_semanas"] == 0.0 and tareas[0]["gamma_dentro_semana"] == 0.0
