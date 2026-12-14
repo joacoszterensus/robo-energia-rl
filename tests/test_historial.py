@@ -148,7 +148,11 @@ def test_frecuencia_empirica_coincide_con_la_propensión():
 
 @pytest.mark.parametrize(
     "parametros",
-    [dict(temperatura=0.0), dict(epsilon=1.5), dict(epsilon=-0.1), dict(peso_zona=float("nan"))],
+    [
+        dict(temperatura=0.0), dict(epsilon=1.5), dict(epsilon=-0.1), dict(peso_zona=float("nan")),
+        dict(peso_caida=float("inf")), dict(peso_balance=float("nan")), dict(escala_balance_kwh=-1.0),
+        dict(peso_balance=1.0, escala_balance_kwh=0.0),
+    ],
 )
 def test_config_criterio_invalida(parametros):
     with pytest.raises(ValueError):
@@ -621,3 +625,49 @@ def test_tasa_de_produccion_da_prevalencia_en_rango():
     assert abs(resumen["prevalencia_media_pct"] - objetivo) <= tolerancia
     assert abs(resumen["prevalencia_final_pct"] - objetivo) <= tolerancia
     assert 13 <= resumen["aciertos_pct"] <= 25
+
+
+# Caída de consumo y balance en el criterio (#58)
+
+def _features_caida_y_balance():
+    pueblo = Pueblo(**dict(PARAMETROS_CHICO, usar_balance=True, usar_cambio_consumo=True))
+    obs = pueblo.reset(5)
+    nombres = pueblo.nombres_features
+    features = np.repeat(obs.features[:1].astype(np.float64), 4, axis=0)
+    features[:, nombres.index("cambio_consumo_propio")] = [0.5, 1.2, 0.9, 1.0]
+    features[:, nombres.index("balance_transformador_kwh")] = [50, 150, -25, 150]
+    features[:, nombres.index("balance_disponible")] = [1, 1, 1, 0]
+    return nombres, features
+
+
+def test_criterio_suma_caida_y_balance_a_mano():
+    nombres, features = _features_caida_y_balance()
+    base = CriterioActual(nombres, ConfigCriterio(), np.random.default_rng(7))
+    config = ConfigCriterio(peso_caida=2.0, peso_balance=1.0, escala_balance_kwh=100.0)
+    criterio = CriterioActual(nombres, config, np.random.default_rng(7))
+    diferencia = criterio._puntaje(features) - base._puntaje(features)
+    np.testing.assert_allclose(diferencia, [1.5, 1.0, 0.2, 0.0])
+
+
+def test_criterio_con_caida_o_balance_sin_la_feature_falla():
+    with pytest.raises(ValueError, match="usar_cambio_consumo"):
+        CriterioActual(NOMBRES_FEATURES, ConfigCriterio(peso_caida=1.0), np.random.default_rng(0))
+    with pytest.raises(ValueError, match="usar_balance"):
+        config = ConfigCriterio(peso_balance=1.0, escala_balance_kwh=100.0)
+        CriterioActual(NOMBRES_FEATURES, config, np.random.default_rng(0))
+
+
+def test_desempate_prefiere_menos_peso_nuevo():
+    def fila(caida, balance, media):
+        return dict(
+            peso_caida=caida, peso_balance=balance, n_pueblos=40,
+            media_aciertos=media, desvio=2.0, minimo=0.0, maximo=0.0, pct_en_rango=95,
+        )
+
+    # Las tres a la misma distancia de 19 (18 y 20) y dentro de la regla.
+    resumen = [fila(2.0, 0.0, 20.0), fila(0.5, 1.0, 18.0), fila(1.0, 1.5, 20.0)]
+    elegida, cumple = elegir_combinacion(resumen)
+    assert cumple and elegida["peso_caida"] == 0.5
+    resumen = [fila(1.0, 1.0, 18.0), fila(2.0, 0.0, 20.0), fila(0.0, 2.0, 20.0)]
+    elegida, cumple = elegir_combinacion(resumen)
+    assert cumple and elegida["peso_balance"] == 0.0
