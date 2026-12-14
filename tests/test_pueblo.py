@@ -1609,7 +1609,10 @@ def test_anios_desde_hallazgo_a_mano():
     pueblo = Pueblo(**_CHICO_HISTORIA)
     obs = pueblo.reset(0)
     ladron = int(np.flatnonzero(pueblo.verdad_oraculo())[0])
-    limpias = [casa for casa in range(10) if casa != ladron]
+    limpias = []
+    for casa in range(10):
+        if casa != ladron:
+            limpias.append(casa)
     limpia = limpias[0]
 
     obs, *_ = pueblo.step(ladron)
