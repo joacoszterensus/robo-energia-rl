@@ -273,21 +273,21 @@ def test_crear_pueblo_valida_fuente_y_grupo():
         crear_pueblo(_PARAMETROS, fuente_consumos="ecd_uy")
 
 
-def _escribir_historial(carpeta, semillas=(5, 6)):
+def _escribir_historial(carpeta, semillas=(5, 6), parametros=_PARAMETROS):
     for semilla in semillas:
         guardar_pueblo(
             carpeta / "entrenamiento" / f"pueblo_{semilla}.npz",
-            generar_pueblo(_PARAMETROS, _CRITERIO, semilla, 7),
+            generar_pueblo(parametros, _CRITERIO, semilla, 7),
         )
     guardar_manifiesto(
-        carpeta, crear_manifiesto(_PARAMETROS, _CRITERIO, 7, {"entrenamiento": list(semillas), "test": [99]})
+        carpeta, crear_manifiesto(parametros, _CRITERIO, 7, {"entrenamiento": list(semillas), "test": [99]})
     )
     return list(semillas)
 
 
-def _vivas(semilla, acciones):
+def _vivas(semilla, acciones, parametros=_PARAMETROS):
     """Repite el episodio con las acciones guardadas y devuelve (obs, siguiente, info) vivas."""
-    pueblo = Pueblo(**_PARAMETROS)
+    pueblo = Pueblo(**parametros)
     obs = pueblo.reset(semilla)
     for casa in acciones:
         siguiente, _, _, _, info = pueblo.step(int(casa))
@@ -302,18 +302,20 @@ def _iguales(transicion, obs, siguiente):
         assert dataset_obs.visitas_restantes == viva.visitas_restantes
 
 
-def test_el_dataset_reconstruye_las_observaciones_vivas(tmp_path):
-    semillas = _escribir_historial(tmp_path)
+@pytest.mark.parametrize("historia", [False, True])
+def test_el_dataset_reconstruye_las_observaciones_vivas(tmp_path, historia):
+    parametros = dict(_PARAMETROS, usar_historia_casa=historia)
+    semillas = _escribir_historial(tmp_path, parametros=parametros)
     dataset = DatasetHistorial(tmp_path)
-    pasos = Pueblo(**_PARAMETROS).configuracion.visitas_por_episodio
+    pasos = Pueblo(**parametros).configuracion.visitas_por_episodio
     assert len(dataset) == len(semillas) * pasos
-    assert dataset.n_features == len(Pueblo(**_PARAMETROS).nombres_features)
+    assert dataset.n_features == len(Pueblo(**parametros).nombres_features)
 
     cambios_de_semana = fines = 0
     vivas_por_indice = {}
     for p, semilla in enumerate(semillas):
         acciones = cargar_pueblo(tmp_path / "entrenamiento" / f"pueblo_{semilla}.npz")["accion"]
-        for t, (obs, siguiente, info) in enumerate(_vivas(semilla, acciones)):
+        for t, (obs, siguiente, info) in enumerate(_vivas(semilla, acciones, parametros)):
             i = p * pasos + t
             transicion = dataset.transicion(i)
             _iguales(transicion, obs, siguiente)
@@ -338,6 +340,30 @@ def test_el_dataset_reconstruye_las_observaciones_vivas(tmp_path):
         np.testing.assert_array_equal(lote.sig_disponibles[fila].numpy(), siguiente.disponibles)
         assert lote.sig_visitas[fila].item() == siguiente.visitas_restantes
         assert lote.done[fila].item() == float(i % pasos == pasos - 1)
+
+
+def test_criterio_no_cambia_con_la_historia_de_la_casa():
+    parametros = dict(_PARAMETROS, usar_historia_casa=True)
+    sin = generar_pueblo(_PARAMETROS, _CRITERIO, 5, 7)
+    con = generar_pueblo(parametros, _CRITERIO, 5, 7, verificar=True)
+    for clave in ("accion", "prob_accion", "hallazgo", "r_simple", "r_economica", "gamma", "done"):
+        np.testing.assert_array_equal(con[clave], sin[clave])
+    viejo = sin["fotos"].shape[0]
+    assert con["fotos"].shape[0] == viejo + 4
+    np.testing.assert_array_equal(con["fotos"][:viejo], sin["fotos"])
+
+    pueblo_sin, pueblo_con = Pueblo(**_PARAMETROS), Pueblo(**parametros)
+    criterio_sin = CriterioActual(pueblo_sin.nombres_features, _CRITERIO, np.random.default_rng(1))
+    criterio_con = CriterioActual(pueblo_con.nombres_features, _CRITERIO, np.random.default_rng(1))
+    obs_sin, obs_con = pueblo_sin.reset(5), pueblo_con.reset(5)
+    done = False
+    while not done:
+        np.testing.assert_array_equal(
+            criterio_con.probabilidades(obs_con), criterio_sin.probabilidades(obs_sin)
+        )
+        casa = criterio_sin.elegir(obs_sin)
+        obs_sin, _, _, done, _ = pueblo_sin.step(casa)
+        obs_con, _, _, _, _ = pueblo_con.step(casa)
 
 
 def test_dataset_elige_semillas_y_rechaza_economica_faltante(tmp_path):
