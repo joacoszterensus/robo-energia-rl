@@ -597,17 +597,55 @@ def test_regla_de_la_tasa_de_entrada():
     assert elegir_tasa_entrada(resumen) == (0.1, True)
 
 
-def test_pueblo_produccion_solo_cambia_la_dinamica():
+def test_pueblo_produccion_solo_cambia_dinamica_robo_y_denuncias():
     raiz = Path(__file__).resolve().parent.parent
     dinamica = cargar_config(raiz / "configs" / "pueblo_dinamica.yaml")["pueblo"]
     produccion = cargar_config(raiz / "configs" / "pueblo_produccion.yaml")["pueblo"]
     nuevas = set(produccion) - set(dinamica)
-    assert nuevas == {"tasa_entrada_ladrones", "tasa_salida_ladrones"}
+    assert nuevas == {
+        "tasa_entrada_ladrones", "tasa_salida_ladrones", "robo_por_casa", "fraccion_conexion_directa",
+        "concentracion_intensidad", "prob_denuncia_conexion_directa", "prob_denuncia_medidor",
+        "usar_cambio_consumo",
+    }
     assert set(dinamica) <= set(produccion)
     assert produccion["reponer_ladrones"] is False
     for clave in dinamica:
-        if clave != "reponer_ladrones":
+        if clave not in ("reponer_ladrones", "prob_denuncia_sin_robo"):
             assert produccion[clave] == dinamica[clave]
+
+
+def test_niveles_de_denuncias_dan_el_volumen_supuesto():
+    raiz = Path(__file__).resolve().parent.parent
+    produccion = cargar_config(raiz / "configs" / "pueblo_produccion.yaml")["pueblo"]
+    niveles = cargar_config(raiz / "configs" / "historial_produccion.yaml")["barrido_denuncias"]["niveles"]
+    prevalencia = produccion["prevalencia"]
+    directa = produccion["fraccion_conexion_directa"]
+    for nombre, nivel in niveles.items():
+        p = nivel["pueblo"]
+        por_tipo = directa * p["prob_denuncia_conexion_directa"] + (1 - directa) * p["prob_denuncia_medidor"]
+        verdaderas = prevalencia * por_tipo
+        falsas = (1 - prevalencia) * p["prob_denuncia_sin_robo"]
+        assert 1000 * (verdaderas + falsas) == pytest.approx(nivel["denuncias_por_mil"], rel=0.01, abs=1e-9)
+        if nombre in ("media", "baja"):
+            assert verdaderas / (verdaderas + falsas) == pytest.approx(1 / 3, abs=0.01)
+            assert p["prob_denuncia_conexion_directa"] == pytest.approx(10 * p["prob_denuncia_medidor"])
+    baja = niveles["baja"]["pueblo"]
+    for clave in baja:
+        assert produccion[clave] == baja[clave]
+
+
+def test_criterio_de_produccion_da_aciertos_en_rango():
+    raiz = Path(__file__).resolve().parent.parent
+    config = cargar_config(raiz / "configs" / "historial_produccion.yaml")
+    parametros = parametros_pueblo(config, raiz)
+    criterio = replace(config_criterio_de(config), epsilon=0.0)
+    semillas = splits_efectivos({"splits": semillas_split(config)})["entrenamiento"][:10]
+    filas = calibrar(parametros, {}, semillas, criterio, config["semillas"]["criterio"])
+    aciertos = []
+    for fila in filas:
+        aciertos.append(fila["aciertos_pct"])
+    rango = config["calibracion"]["rango"]
+    assert rango[0] <= np.mean(aciertos) <= rango[1]
 
 
 def test_tasa_de_produccion_da_prevalencia_en_rango():

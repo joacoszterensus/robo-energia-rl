@@ -1,4 +1,4 @@
-# Historial de producción (#57): pueblo sin cupo, con entrada y salida de ladrones. Se regenera en GCP
+# Historial de producción (#57 y #58): pueblo sin cupo, con entrada y salida de ladrones. Se regenera en GCP
 # después de #58 y #59 con: python scripts/generar_historial.py --config configs/historial_produccion.yaml
 pueblo_base: configs/pueblo_produccion.yaml
 pueblo_overrides:
@@ -9,12 +9,15 @@ semillas:
   criterio: 7
   entrenamiento: {inicio: 1000, n: 50}   # ajuste 1000–1039, validación 1040–1049 (splits_efectivos)
   test: {inicio: 910000, n: 10}          # nunca mirado (#62)
-criterio:            # el mismo de historial.yaml (calibrado en #7)
+criterio:            # el de historial.yaml (calibrado en #7) más la caída y el balance (#58)
   peso_denuncia: 2.0
   peso_antecedente: 1.0
   peso_zona: 0.1
   peso_memoria: 2.0
   temperatura: 0.05
+  peso_caida: 0.0      # se calibra en #58
+  peso_balance: 0.0    # se calibra en #58
+  escala_balance_kwh: 200.0  # SUPUESTO fijado antes de calibrar: ≈ 2 ladrones medios por transformador
 variantes:
   prod_e005: {epsilon: 0.05}
 calibracion_entrada:
@@ -28,3 +31,29 @@ calibracion_entrada:
   tolerancia: 1.0    # puntos
   tasas: [0.0004, 0.00045, 0.0005, 0.00055, 0.0006, 0.00065, 0.0007, 0.00075, 0.0008,
           0.00085, 0.0009, 0.00095, 0.001, 0.00105, 0.0011, 0.00115, 0.0012]
+calibracion:
+  # Regla fijada antes de mirar los resultados (#58). Pueblo de producción (denuncias "baja", λ vigente), criterio
+  # con ε = 0, 40 pueblos de ajuste. Una combinación cumple si la media de aciertos está en `rango` y al menos
+  # `minimo_pct_en_rango` % de los pueblos también. Gana la media más cercana a `objetivo`; empate: menor
+  # peso_caida + peso_balance, después menor peso_balance. Si ninguna cumple o la elegida está en el borde superior
+  # de algún peso, no se usa: se amplía la grilla con el mismo paso y se anota en la bitácora. Después se corre
+  # --calibrar-entrada con su regla (#57) sin cambios; si la λ elegida cambia, se escribe y se repite --calibrar
+  # una sola vez; si la combinación vuelve a cambiar, se para y se anota. El rango de la grilla salió de un
+  # prototipo descartable en 10 pueblos de ajuste (1000–1009).
+  rango: [13.0, 25.0]
+  objetivo: 19.0
+  minimo_pct_en_rango: 90.0
+  salida: calibracion_criterio_produccion
+  grilla:
+    peso_caida: [0.0, 0.5, 1.0, 1.5, 2.0, 3.0]
+    peso_balance: [0.0, 0.5, 1.0, 2.0]
+barrido_denuncias:
+  # SUPUESTOS (#58, a confirmar con la cooperativa en #46): X = denuncias por semana cada 1000 usuarios.
+  # En media y baja, P(roba | denuncia) = 1/3 y un colgado se denuncia 10 veces más que un medidor adulterado.
+  # Cuenta a 5 % de prevalencia y 30 % de colgados: X = 1000·(0,05·(0,3·p_dir + 0,7·p_med) + 0,95·p_sin).
+  variante: prod_e005
+  niveles:
+    actual: {denuncias_por_mil: 62.5, pueblo: {prob_denuncia_conexion_directa: 0.30, prob_denuncia_medidor: 0.30, prob_denuncia_sin_robo: 0.05}}
+    media: {denuncias_por_mil: 2.0, pueblo: {prob_denuncia_conexion_directa: 0.036, prob_denuncia_medidor: 0.0036, prob_denuncia_sin_robo: 0.0014}}
+    baja: {denuncias_por_mil: 0.5, pueblo: {prob_denuncia_conexion_directa: 0.009, prob_denuncia_medidor: 0.0009, prob_denuncia_sin_robo: 0.00035}}
+    nula: {denuncias_por_mil: 0.0, pueblo: {prob_denuncia_conexion_directa: 0.0, prob_denuncia_medidor: 0.0, prob_denuncia_sin_robo: 0.0}}
