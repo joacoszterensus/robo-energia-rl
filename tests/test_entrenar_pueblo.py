@@ -3,8 +3,10 @@ import importlib.util
 from pathlib import Path
 
 import torch
+import pytest
 import yaml
 
+from robo_energia.datos import Normalizador
 from robo_energia.historial import DatasetHistorial
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -28,6 +30,11 @@ def _sin_segundos(filas):
     return sin_tiempo
 
 
+def registrada_nombres(historial):
+    """Nombres de las features del manifiesto del historial."""
+    return yaml.safe_load((historial / "manifiesto.yaml").read_text(encoding="utf-8"))["features"]
+
+
 def test_script_entrena_evalua_y_reevalua(tmp_path, escribir_historial):
     escribir_historial(tmp_path / "hist", entrenamiento=(5, 6), test=(99,))
     config = yaml.safe_load((RAIZ / "configs" / "pueblo_e005.yaml").read_text(encoding="utf-8"))
@@ -43,6 +50,8 @@ def test_script_entrena_evalua_y_reevalua(tmp_path, escribir_historial):
     registrada = yaml.safe_load((corrida / "config.yaml").read_text(encoding="utf-8"))
     assert {"commit", "semilla", "dirty", "entorno"} <= set(registrada)
     assert registrada["entorno"]["dispositivo"] == "cpu"
+    assert registrada["splits_efectivos"] == {"entrenamiento": [5], "validacion": [6], "test": [99]}
+    assert registrada["evaluacion"]["split"] == "validacion"
     for nombre in ("normalizador.json", "entrenamiento.csv", "metricas.csv", "resumen.csv", "valores.csv",
                    "modelos/bc_s0.pt", "modelos/dqn_s0.pt", "modelos/iql_s0.pt"):
         assert (corrida / nombre).exists(), nombre
@@ -57,9 +66,17 @@ def test_script_entrena_evalua_y_reevalua(tmp_path, escribir_historial):
         assert fila["politica"] not in por_politica
         por_politica[fila["politica"]] = float(fila["aciertos_pct"])
     assert set(por_politica) == politicas
+    for fila in metricas:
+        assert fila["semilla_pueblo"] == "6"  # se evalúa en validación, no en test
     assert por_politica["oraculo"] >= por_politica["azar"]
     for fila in _leer(corrida / "entrenamiento.csv"):
         assert "seg_por_paso" in fila
+
+    esperado = Normalizador.ajustar(
+        DatasetHistorial(tmp_path / "hist", "entrenamiento", semillas=[5]).matriz_features(),
+        registrada_nombres(tmp_path / "hist"), config["normalizacion"],
+    )
+    assert Normalizador.cargar(corrida / "normalizador.json").a_dict() == esperado.a_dict()
 
     antes = _sin_segundos(metricas)
     modulo.main(["--reevaluar", str(corrida), "--sin-copia"])
@@ -80,9 +97,9 @@ def test_corrida_registra_la_escala_y_copia_con_el_nombre_configurado(tmp_path, 
 
     assert corrida.name.endswith("_e6_recompensa_cobro")
     registrada = yaml.safe_load((corrida / "config.yaml").read_text(encoding="utf-8"))
-    dataset = DatasetHistorial(historial, recompensa="cobro", escala_recompensa=None)
+    dataset = DatasetHistorial(historial, recompensa="cobro", semillas=[5], escala_recompensa=None)
     assert registrada["escala_recompensa"] == dataset.escala_recompensa
-    copia = tmp_path / "outputs" / "results" / "e6_recompensa_cobro.csv"
+    copia = tmp_path / "outputs" / "results" / "e6_recompensa_cobro_validacion.csv"
     assert copia.read_bytes() == (corrida / "resumen.csv").read_bytes()
 
 
@@ -131,3 +148,61 @@ def _tensores_iguales(a, b) -> bool:
                 return False
         return True
     return a == b
+
+
+def _config_chica(tmp_path, **extra):
+    """Config de `pueblo_e005.yaml` achicada para correr en segundos sobre el historial de prueba."""
+    config = yaml.safe_load((RAIZ / "configs" / "pueblo_e005.yaml").read_text(encoding="utf-8"))
+    config.update(
+        historial=str(tmp_path / "hist"), semillas=[0], hilos=1,
+        metodos={"iql": {"tipo": "iql", "tau": 0.7, "beta": 10.0}}, **extra,
+    )
+    config["entrenamiento"]["pasos"] = 2
+    ruta = tmp_path / "config_chica.yaml"
+    ruta.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+    return ruta
+
+
+def _argumentos(ruta, tmp_path, *extra):
+    return ["--config", str(ruta), "--dispositivo", "cpu", "--raiz-runs", str(tmp_path / "runs"), "--sin-copia", *extra]
+
+
+def test_test_exige_config_congelada_y_commiteada(tmp_path, escribir_historial):
+    escribir_historial(tmp_path / "hist", entrenamiento=(5, 6), test=(99,))
+    sin_marca = _config_chica(tmp_path, congelada=False)
+    with pytest.raises(SystemExit):
+        modulo.main(_argumentos(sin_marca, tmp_path, "--split", "test"))
+    fuera_de_git = _config_chica(tmp_path, congelada=True)  # tmp_path no es un repositorio
+    with pytest.raises(SystemExit):
+        modulo.main(_argumentos(fuera_de_git, tmp_path, "--split", "test"))
+    assert not (tmp_path / "runs").exists()
+
+
+def test_config_congelada_no_se_pisa_desde_la_linea_de_comandos(tmp_path, escribir_historial):
+    escribir_historial(tmp_path / "hist", entrenamiento=(5, 6), test=(99,))
+    ruta = _config_chica(tmp_path, congelada=True)
+    with pytest.raises(SystemExit):
+        modulo.main(_argumentos(ruta, tmp_path, "--pasos", "2"))
+
+
+def test_test_con_config_congelada_evalua_en_los_pueblos_de_test(tmp_path, escribir_historial, monkeypatch):
+    escribir_historial(tmp_path / "hist", entrenamiento=(5, 6), test=(99,))
+    ruta = _config_chica(tmp_path, congelada=True)
+    monkeypatch.setattr(modulo, "verificar_config_congelada", lambda ruta, config: "abc")
+
+    corrida = modulo.main(_argumentos(ruta, tmp_path, "--split", "test"))
+
+    registrada = yaml.safe_load((corrida / "config.yaml").read_text(encoding="utf-8"))
+    assert registrada["hash_config"] == "abc" and registrada["evaluacion"]["split"] == "test"
+    pueblos = set()
+    for fila in _leer(corrida / "metricas.csv"):
+        pueblos.add(fila["semilla_pueblo"])
+    assert pueblos == {"99"}
+
+
+def test_reevaluar_una_corrida_de_validacion_no_se_acepta_en_test(tmp_path, escribir_historial):
+    escribir_historial(tmp_path / "hist", entrenamiento=(5, 6), test=(99,))
+    ruta = _config_chica(tmp_path)
+    corrida = modulo.main(_argumentos(ruta, tmp_path))
+    with pytest.raises(SystemExit):
+        modulo.main(["--reevaluar", str(corrida), "--split", "test", "--sin-copia"])
