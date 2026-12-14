@@ -36,6 +36,7 @@ METRICAS_RESUMEN = _METRICAS_ANTERIORES + (
     "ingreso_cobro_ars", "costo_visitas_ars", "resultado_inspecciones_ars",
     "semanas_hasta_encontrar", "semanas_hasta_encontrar_nuevos", "pct_tramos_encontrados",
     "semanas_hasta_encontrar_censurada",
+    "prevalencia_media_pct", "prevalencia_final_pct", "robo_kwh_total",
 )
 SEMANAS_CENSURA = 104  # demora que se le asigna a un tramo que nunca se encontró (dos años)
 
@@ -232,7 +233,8 @@ def correr_episodio(
     La energía no recuperada es una medida contable. El cobro puede incluir meses
     previos al episodio y solo representa una fracción del robo. La demora de los
     tramos activos en la semana 1 se mide desde esa semana y se excluye de la media
-    de tramos nuevos por censura a izquierda.
+    de tramos nuevos por censura a izquierda. Las métricas de prevalencia y de kWh
+    robados dependen de la política solo si el pueblo tiene dinámica.
     """
     inicio = time.perf_counter()
     obs = pueblo.reset(semilla)
@@ -292,6 +294,11 @@ def correr_episodio(
         recompensa_total += fila["r_simple"]
     cobro_kwh = sum(cobros) if cobros else np.nan
     perdida_kwh = sum(perdidas) if perdidas else np.nan
+    resumen_robo = {
+        "prevalencia_media_pct": np.nan, "prevalencia_final_pct": np.nan, "robo_kwh_total": np.nan,
+    }
+    if hasattr(pueblo, "resumen_robo"):
+        resumen_robo = pueblo.resumen_robo()
     config = getattr(pueblo, "configuracion", None)
     ingreso_cobro = getattr(config, "tarifa_kwh", np.nan) * cobro_kwh
     costo_visitas = getattr(config, "costo_visita", np.nan) * visitas
@@ -314,6 +321,7 @@ def correr_episodio(
         "ingreso_cobro_ars": ingreso_cobro,
         "costo_visitas_ars": costo_visitas,
         "resultado_inspecciones_ars": ingreso_cobro - costo_visitas,
+        **resumen_robo,
         **tramos.metricas(),
         "segundos": time.perf_counter() - inicio,
     }
