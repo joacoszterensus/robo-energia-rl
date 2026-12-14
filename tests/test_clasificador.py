@@ -12,8 +12,10 @@ from robo_energia.evaluacion import METRICAS_RESUMEN
 from robo_energia.historial import DatasetHistorial, cargar_pueblo, generar_pueblo
 from robo_energia.pueblo import Observacion
 from robo_energia.metodos.clasificador import (
-    DatasetSupervisado, PoliticaTopK, armar_dataset, entrenar_regresor,
+    DatasetSupervisado, PoliticaTopK, armar_dataset, contar_empates, entrenar_regresor, fabrica_topk,
+    medir_empates,
 )
+from robo_energia.metodos.comun import rng_desempate
 from robo_energia.pueblo import Pueblo
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -87,7 +89,7 @@ class _EnergiaPorColumna:
         return features[:, 1]
 
 
-def test_topk_respeta_la_mascara_y_desempata_por_menor_indice():
+def test_topk_respeta_la_mascara_y_sin_rng_desempata_por_menor_indice():
     politica = PoliticaTopK(_ProbabilidadPorColumna())
     features = np.array([[0.9], [0.2], [0.8], [0.8]], dtype=np.float32)
     obs = Observacion(features, np.array([False, True, True, True]), 3)
@@ -98,6 +100,51 @@ def test_topk_respeta_la_mascara_y_desempata_por_menor_indice():
         obs.visitas_restantes -= 1
     with pytest.raises(ValueError, match="No hay casas disponibles"):
         politica.elegir(obs)
+
+
+def test_topk_con_rng_sortea_entre_las_empatadas_y_es_reproducible():
+    features = np.array([[0.9], [0.2], [0.9], [0.5]], dtype=np.float32)
+    obs = Observacion(features, np.array([True, True, True, True]), 3)
+    elegidas = set()
+    for semilla in range(20):
+        primera = PoliticaTopK(_ProbabilidadPorColumna(), rng=rng_desempate(1, semilla)).elegir(obs)
+        segunda = PoliticaTopK(_ProbabilidadPorColumna(), rng=rng_desempate(1, semilla)).elegir(obs)
+        assert primera == segunda
+        elegidas.add(primera)
+    assert elegidas == {0, 2}
+    obs.disponibles[0] = False
+    for semilla in range(20):
+        assert PoliticaTopK(_ProbabilidadPorColumna(), rng=rng_desempate(1, semilla)).elegir(obs) == 2
+    unico = Observacion(np.array([[0.1], [0.7], [0.3]], dtype=np.float32), np.ones(3, dtype=bool), 3)
+    assert PoliticaTopK(_ProbabilidadPorColumna(), rng=rng_desempate(1, 0)).elegir(unico) == 1
+
+
+def test_fabrica_topk_siembra_el_desempate_por_modelo_y_pueblo():
+    politica = PoliticaTopK(_ProbabilidadPorColumna())
+    fabrica = fabrica_topk(politica, 4)
+    assert politica.rng is None
+    obs = Observacion(np.array([[0.9], [0.9]], dtype=np.float32), np.ones(2, dtype=bool), 2)
+    assert fabrica(None, 7).elegir(obs) == fabrica(None, 7).elegir(obs)
+
+
+def test_contar_empates_a_mano():
+    cuentas = contar_empates(np.array([0.9, 0.9, 0.5, 0.5, 0.5]), 3)
+    assert cuentas == {"empatadas_en_maximo": 2, "casas_hasta_el_corte": 5, "puntajes_distintos": 2, "casas": 5}
+
+
+def test_medir_empates_da_una_fila_por_variante(tmp_path, escribir_historial):
+    escribir_historial(tmp_path)
+    politicas = {
+        "prob": PoliticaTopK(_ProbabilidadPorColumna()),
+        "valor": PoliticaTopK(_ProbabilidadPorColumna(), "valor", _EnergiaPorColumna()),
+    }
+    filas = medir_empates(politicas, tmp_path, "validacion", [6], 3)
+    assert [fila["variante"] for fila in filas] == ["prob", "valor"]
+    for fila in filas:
+        assert fila["semanas"] > 0
+        assert 0 <= fila["pct_semanas_empate_maximo"] <= 100
+        assert 0 <= fila["pct_semanas_empate_top_k"] <= 100
+        assert 0 < fila["frac_puntajes_distintos"] <= 1
 
 
 def test_topk_sin_revisita_saltea_casas_limpias_salvo_que_no_quede_otra():

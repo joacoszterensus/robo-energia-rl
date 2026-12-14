@@ -19,20 +19,44 @@ def a_tensores(obs: Observacion, dispositivo: torch.device | str = "cpu") -> tup
     return casas, visitas, mascara
 
 
+SEMILLA_DESEMPATE = 20261126  # distinta de SEMILLA_MUESTREO (20261125)
+
+
+def rng_desempate(semilla_modelo: int, semilla_pueblo: int) -> np.random.Generator:
+    """Generador que sortea los empates de un modelo en un pueblo."""
+    return np.random.default_rng([SEMILLA_DESEMPATE, semilla_modelo, semilla_pueblo])
+
+
+def elegir_maximo(puntajes: np.ndarray, rng: np.random.Generator | None) -> int:
+    """Índice del mayor puntaje; si hay empate lo sortea con `rng` (sin `rng`, gana el menor índice)."""
+    mejor = int(np.argmax(puntajes))
+    if rng is None:
+        return mejor
+    empatadas = np.flatnonzero(puntajes == puntajes[mejor])
+    if empatadas.size == 1:
+        return mejor
+    return int(rng.choice(empatadas))
+
+
 class PoliticaGreedy:
-    """Elige la casa disponible con mayor puntaje según `puntajes(casas, visitas)`."""
+    """Elige la casa disponible con mayor puntaje según `puntajes(casas, visitas)`.
+
+    En empate sortea con `rng`; sin `rng` gana el menor índice.
+    """
 
     def __init__(
-        self, puntajes: Callable[[Tensor, Tensor], Tensor], dispositivo: torch.device | str = "cpu"
+        self, puntajes: Callable[[Tensor, Tensor], Tensor], dispositivo: torch.device | str = "cpu",
+        rng: np.random.Generator | None = None,
     ) -> None:
         self._puntajes = puntajes
         self._dispositivo = dispositivo
+        self._rng = rng
 
     @torch.no_grad()
     def elegir(self, obs: Observacion) -> int:
         casas, visitas, mascara = a_tensores(obs, self._dispositivo)
-        puntajes = self._puntajes(casas, visitas).masked_fill(~mascara, -torch.inf)
-        return int(puntajes.argmax(dim=-1).item())
+        puntajes = self._puntajes(casas, visitas).masked_fill(~mascara, -torch.inf)[0].cpu().numpy()
+        return elegir_maximo(puntajes, self._rng)
 
 
 class PoliticaMuestreada:

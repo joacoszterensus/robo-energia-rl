@@ -23,7 +23,7 @@ from .datos import Normalizador, PoliticaNormalizada
 from .historial import (
     ConfigCriterio, CriterioActual, carpeta_de_split, crear_pueblo, grupo_hogares_de_split,
 )
-from .metodos.comun import PoliticaSinRevisita
+from .metodos.comun import PoliticaSinRevisita, rng_desempate
 from .pueblo import NOMBRE_FEATURE_MEMORIA, Observacion, Politica, PoliticaAzar, PoliticaOraculo, Pueblo
 
 SEMILLA_AZAR = 20261124  # independiente de las semillas de entrenamiento ⇒ mismo azar en todos los barridos
@@ -125,6 +125,7 @@ def politicas_de_modelo(
 ) -> dict[str, tuple[FabricaPolitica, Estimador | None]]:
     """Políticas a evaluar de un método entrenado, ya envueltas en PoliticaNormalizada.
 
+    Las greedy sortean los empates con `rng_desempate(semilla_modelo, semilla_pueblo)`.
     bc: `<nombre>_greedy`, `<nombre>_muestreada`; iql: además `<nombre>_argmax_q` (diagnóstico);
     dqn: `<nombre>_greedy`. Las de IQL y DQN llevan estimador de valor.
     Con `indice_memoria` (columna de la memoria de inspección), agrega de cada una la versión
@@ -141,7 +142,9 @@ def politicas_de_modelo(
 
     politicas: dict[str, tuple[FabricaPolitica, Estimador | None]] = {}
     if "greedy" in modos:
-        politicas[f"{nombre}_greedy"] = (lambda pueblo, semilla: envolver(metodo.politica()), estimador)
+        politicas[f"{nombre}_greedy"] = (
+            lambda pueblo, semilla: envolver(metodo.politica(rng_desempate(semilla_modelo, semilla))), estimador,
+        )
     if "muestreada" in modos and tipo in ("bc", "iql"):
         politicas[f"{nombre}_muestreada"] = (
             lambda pueblo, semilla: envolver(
@@ -150,7 +153,9 @@ def politicas_de_modelo(
             estimador,
         )
     if tipo == "iql":
-        politicas[f"{nombre}_argmax_q"] = (lambda pueblo, semilla: envolver(metodo.politica_q()), estimador)
+        politicas[f"{nombre}_argmax_q"] = (
+            lambda pueblo, semilla: envolver(metodo.politica_q(rng_desempate(semilla_modelo, semilla))), estimador,
+        )
     if indice_memoria is not None:
         # La regla mira la feature cruda: el envoltorio va por fuera de PoliticaNormalizada.
         for clave, (fabrica, est) in list(politicas.items()):

@@ -100,6 +100,22 @@ def test_referencias_incluye_criterio_e0_con_los_pesos_del_manifiesto(mundo):
     assert replace(con_azar, epsilon=0.0) == sin_azar  # los demás pesos son los del manifiesto
 
 
+def test_evaluar_dos_veces_el_mismo_modelo_da_las_mismas_metricas(mundo):
+    carpeta, manifiesto = mundo
+    crear, semillas = pueblos_de_test(manifiesto)
+    dataset = DatasetHistorial(carpeta, "entrenamiento")
+    normalizador = Normalizador.ajustar(dataset.matriz_features(), dataset.nombres_features, TIPOS_PUEBLO)
+    metodo = crear_metodo("iql", {}, dataset.n_features)
+    politicas = politicas_de_modelo("iql", "iql", metodo, normalizador, 0, ["greedy"])
+    resultados = []
+    for repeticion in range(2):
+        metricas, _ = evaluar_politicas(crear, semillas, politicas)
+        for fila in metricas:
+            del fila["segundos"]
+        resultados.append(metricas)
+    assert resultados[0] == resultados[1]
+
+
 def test_criterio_reproduce_el_historial_de_validacion(mundo):
     carpeta, manifiesto = mundo
     crear = fabrica_de_pueblos(manifiesto, "validacion")

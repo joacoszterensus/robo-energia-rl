@@ -121,13 +121,13 @@ class IQL:
             "frac_peso_recortado": (c.beta * ventaja >= torch.log(torch.tensor(c.peso_max))).float().mean().item(),
         }
 
-    def politica(self) -> PoliticaGreedy:
+    def politica(self, rng: np.random.Generator | None = None) -> PoliticaGreedy:
         """Política determinista: la casa disponible más probable según π."""
-        return PoliticaGreedy(lambda casas, visitas: self.pi.red_puntajes(casas, visitas), self.dispositivo)
+        return PoliticaGreedy(lambda casas, visitas: self.pi.red_puntajes(casas, visitas), self.dispositivo, rng)
 
-    def politica_q(self) -> PoliticaGreedy:
+    def politica_q(self, rng: np.random.Generator | None = None) -> PoliticaGreedy:
         """argmax de Q sobre todas las disponibles (diagnóstico; no es la política de IQL)."""
-        return PoliticaGreedy(self.q1, self.dispositivo)
+        return PoliticaGreedy(self.q1, self.dispositivo, rng)
 
     def politica_muestreada(self, rng: np.random.Generator) -> PoliticaMuestreada:
         """Política estocástica: sortea la casa con π(·|s) y el rng dado."""
