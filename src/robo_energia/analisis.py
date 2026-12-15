@@ -9,7 +9,8 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from .evaluacion import diferencia_pareada, media_por_pueblo
+from .evaluacion import diferencia_pareada, media_por_pueblo, nombre_muestreada
+from .pueblo import NOMBRE_FEATURE_MEMORIA
 from .registro import cargar_config
 
 REFERENCIAS = ("azar", "criterio", "criterio_e0", "oraculo")
@@ -464,3 +465,111 @@ def comportamiento_a_markdown(resumen: pd.DataFrame) -> str:
             celdas.append(" / ".join(valores))
         lineas.append("| " + " | ".join(celdas) + " |")
     return "\n".join(lineas) + "\n"
+
+
+# --- Greedy contra muestreada: temperatura, soporte y quintiles (#44) ------------------------------------
+
+METRICAS_TEMPERATURA = ("aciertos_pct", "infractores_distintos")
+
+
+def metricas_por_episodio(visitas: pd.DataFrame) -> pd.DataFrame:
+    """Aciertos e infractores distintos de cada episodio, desde las visitas: lo mismo que `correr_episodio`."""
+    filas = []
+    claves = ["politica", "semilla_modelo", "semilla_pueblo"]
+    for (politica, semilla_modelo, semilla_pueblo), grupo in visitas.groupby(claves, dropna=False, sort=False):
+        hallazgos = grupo[grupo["hallazgo"].astype(bool)]
+        filas.append({
+            "politica": politica, "semilla_modelo": semilla_modelo, "semilla_pueblo": semilla_pueblo,
+            "aciertos_pct": 100 * grupo["hallazgo"].astype(bool).mean(),
+            "infractores_distintos": hallazgos["casa"].nunique(),
+        })
+    return pd.DataFrame(filas)
+
+
+def tabla_temperaturas(episodios: pd.DataFrame, metodos: list[str], temperaturas: list[float]) -> pd.DataFrame:
+    """Por método, greedy (temperatura 0) y muestreada con cada T: media por pueblo y diferencia pareada contra T = 1.
+
+    T = 1 es la política oficial; las demás son sensibilidad en validación (#44).
+    """
+    presentes = set(episodios["politica"])
+    todas = sorted(set(temperaturas) | {1.0})
+    filas = []
+    for metodo in metodos:
+        oficial = nombre_muestreada(metodo)
+        candidatas = [(f"{metodo}_greedy", 0.0)]
+        for temperatura in todas:
+            candidatas.append((nombre_muestreada(metodo, temperatura), temperatura))
+        for politica, temperatura in candidatas:
+            if politica not in presentes or oficial not in presentes:
+                continue
+            fila = {"metodo": metodo, "politica": politica, "temperatura": temperatura}
+            for metrica in METRICAS_TEMPERATURA:
+                medias = media_por_pueblo(episodios, politica, metrica)
+                diferencia = diferencia_pareada(episodios, politica, oficial, metrica)
+                fila[f"{metrica}_media"] = float(np.mean(list(medias.values())))
+                fila[f"{metrica}_dif"] = diferencia["media"]
+                fila[f"{metrica}_ic95"] = diferencia["ic95"]
+                fila["n_pueblos"] = diferencia["n_pueblos"]
+            filas.append(fila)
+    return pd.DataFrame(filas)
+
+
+def _fila_soporte(politica: str, subconjunto: str, visitas: pd.DataFrame) -> dict:
+    """Propensión relativa del criterio (π_β·n; 1 = azar), memoria y antecedente de las casas elegidas."""
+    fila = {"politica": politica, "visitas": subconjunto, "n_visitas": len(visitas)}
+    for columna, sufijo in (("prop_criterio_e0", "e0"), ("prop_criterio", "eps")):
+        relativa = (visitas[columna] * visitas["n_disponibles"]).dropna()
+        fila[f"log10_prop_relativa_{sufijo}_mediana"] = float(np.log10(relativa).median())
+        fila[f"prop_bajo_azar_{sufijo}_pct"] = 100 * float((relativa < 1).mean())
+    fila["con_memoria_pct"] = np.nan
+    fila["memoria_media"] = np.nan
+    if NOMBRE_FEATURE_MEMORIA in visitas:
+        fila["con_memoria_pct"] = 100 * float((visitas[NOMBRE_FEATURE_MEMORIA] > 0).mean())
+        fila["memoria_media"] = float(visitas[NOMBRE_FEATURE_MEMORIA].mean())
+    fila["antecedente_pct"] = np.nan
+    if "antecedente" in visitas:
+        fila["antecedente_pct"] = 100 * float(visitas["antecedente"].astype(bool).mean())
+    fila["memoria_sin_antecedente_pct"] = np.nan
+    if "memoria_sin_antecedente" in visitas:
+        fila["memoria_sin_antecedente_pct"] = 100 * float(visitas["memoria_sin_antecedente"].astype(bool).mean())
+    fila["aciertos_pct"] = 100 * float(visitas["hallazgo"].astype(bool).mean())
+    return fila
+
+
+def tabla_soporte(visitas: pd.DataFrame) -> pd.DataFrame:
+    """Por política, una fila con todas las visitas y otra con las primeras (#44, hipótesis de soporte)."""
+    filas = []
+    for politica, grupo in visitas.groupby("politica", sort=False):
+        filas.append(_fila_soporte(politica, "todas", grupo))
+        filas.append(_fila_soporte(politica, "primeras", grupo[~grupo["revisita"].astype(bool)]))
+    return pd.DataFrame(filas)
+
+
+def tabla_quintiles(visitas: pd.DataFrame, politicas: list[str], columna: str, n: int = 5) -> pd.DataFrame:
+    """Aciertos en las primeras visitas por quintil de `columna`, con bordes comunes a `politicas` (#44, hipótesis 2).
+
+    Las visitas sin dato (balance no disponible) quedan afuera.
+    """
+    todas = set(visitas["politica"])
+    presentes = []
+    for politica in politicas:
+        if politica in todas:
+            presentes.append(politica)
+    elegidas = visitas[visitas["politica"].isin(presentes)]
+    primeras = elegidas[~elegidas["revisita"].astype(bool) & np.isfinite(elegidas[columna])]
+    quintil, bordes = pd.qcut(primeras[columna], n, labels=False, retbins=True, duplicates="drop")
+    primeras = primeras.assign(quintil=quintil + 1)
+    filas = []
+    for politica in presentes:
+        de_la_politica = primeras[primeras["politica"] == politica]
+        episodios = elegidas[elegidas["politica"] == politica].groupby(
+            ["semilla_modelo", "semilla_pueblo"], dropna=False
+        ).ngroups
+        for q in range(1, len(bordes)):
+            en_quintil = de_la_politica[de_la_politica["quintil"] == q]
+            aciertos = 100 * en_quintil["hallazgo"].astype(bool).mean() if len(en_quintil) else np.nan
+            filas.append({
+                "variable": columna, "politica": politica, "quintil": q, "desde": bordes[q - 1], "hasta": bordes[q],
+                "visitas": len(en_quintil), "visitas_por_episodio": len(en_quintil) / episodios, "aciertos_pct": aciertos,
+            })
+    return pd.DataFrame(filas)

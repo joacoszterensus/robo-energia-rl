@@ -60,19 +60,27 @@ class PoliticaGreedy:
 
 
 class PoliticaMuestreada:
-    """Sortea la casa con π(·|s) = softmax(logits) sobre las disponibles, con un rng propio."""
+    """Sortea la casa con π(·|s) = softmax(logits / T) sobre las disponibles, con un rng propio.
+
+    T = 1 (default) es la política que ajusta AWR y queda bit a bit igual que antes (x / 1,0 == x).
+    T → 0 tiende a la greedy de π; T grande reparte más (#44). T es una perilla posterior, no el β de AWR.
+    """
 
     def __init__(
-        self, red: RedPolitica, rng: np.random.Generator, dispositivo: torch.device | str = "cpu"
+        self, red: RedPolitica, rng: np.random.Generator, dispositivo: torch.device | str = "cpu",
+        temperatura: float = 1.0,
     ) -> None:
+        if not np.isfinite(temperatura) or temperatura <= 0:
+            raise ValueError("La temperatura tiene que ser finita y mayor que 0.")
         self._red = red
         self._rng = rng
         self._dispositivo = dispositivo
+        self._temperatura = float(temperatura)
 
     @torch.no_grad()
     def elegir(self, obs: Observacion) -> int:
         casas, visitas, mascara = a_tensores(obs, self._dispositivo)
-        logits = self._red.logits(casas, visitas, mascara)[0].double()
+        logits = self._red.logits(casas, visitas, mascara)[0].double() / self._temperatura
         probabilidades = logits.softmax(dim=-1).cpu().numpy()
         probabilidades = probabilidades / probabilidades.sum()
         return int(self._rng.choice(probabilidades.size, p=probabilidades))

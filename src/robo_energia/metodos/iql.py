@@ -134,9 +134,9 @@ class IQL:
         """argmax de Q sobre todas las disponibles (diagnóstico; no es la política de IQL)."""
         return PoliticaGreedy(self.q1, self.dispositivo, rng)
 
-    def politica_muestreada(self, rng: np.random.Generator) -> PoliticaMuestreada:
-        """Política estocástica: sortea la casa con π(·|s) y el rng dado."""
-        return PoliticaMuestreada(self.pi, rng, self.dispositivo)
+    def politica_muestreada(self, rng: np.random.Generator, temperatura: float = 1.0) -> PoliticaMuestreada:
+        """Política estocástica: sortea la casa con π(·|s) y el rng dado (`temperatura` = T de softmax(logits / T), #44)."""
+        return PoliticaMuestreada(self.pi, rng, self.dispositivo, temperatura)
 
     @torch.no_grad()
     def estimar_valor(self, casas: Tensor, visitas: Tensor, accion: Tensor) -> dict[str, Tensor]:

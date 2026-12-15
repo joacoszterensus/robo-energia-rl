@@ -1617,3 +1617,72 @@ que no sirvió para el control). `pytest -q --ignore=tests/test_ecd_uy.py` en un
 **Pendiente.** Correr las tres configs en la VM (paso 11 del runbook), la comparación pareada y la tabla con la frase del
 "terminado cuando" (si un clasificador con soporte alcanza a IQL, con qué ε); congelar y correr test una sola vez;
 historiales viejos (`e000`, `e005`, `e020`) con una config propia.
+
+### 2026-12-15 — Greedy contra muestreada: temperatura y soporte (#44)
+
+**Pregunta.** En las corridas viejas la greedy acierta menos que la muestreada (IQL 24 contra 30 %, BC 9 contra
+18 %), aunque las dos usan los mismos puntajes de `RedPolitica`. Dos hipótesis: (1) soporte, la greedy cae en casas
+que el criterio casi no elige; (2) factura baja, la greedy va a facturas relativas bajas (casas que consumen poco) y
+acierta menos en las primeras visitas.
+
+**Método.** Todo sale de `scripts/analizar_comportamiento.py`, que reevalúa en vivo sin reentrenar.
+- `--corte` evalúa un solo checkpoint por método y semilla: el del corte de `<m>_muestreada` (`<m>_greedy` en DQN).
+  La greedy y todas las T usan la misma red, así que la comparación es solo de la regla de decisión.
+- `--temperaturas 0.5 2` suma `<m>_muestreada_t<T>` = softmax(logits / T), con el mismo rng que la oficial.
+  T = 1 queda bit a bit igual (`x / 1,0 == x`). T → 0 da la greedy de π, no el límite sin KL (ese es β → ∞); T no
+  cambia el entrenamiento.
+- Soporte: cada visita registra la propensión del criterio de la casa elegida (`prop_criterio` con el ε del
+  historial, `prop_criterio_e0` con ε = 0) y `n_disponibles`. `soporte_criterio.csv` informa la propensión relativa
+  π_β·n (1 = como el azar): mediana del log10 y % bajo el azar, más memoria y antecedente, en todas las visitas y
+  en las primeras. El criterio está muy concentrado (temperatura 0,05), por eso no se usan medias.
+- `quintiles.csv`: aciertos en las primeras visitas por quintil de `factura_relativa_zona` y de `balance`, con bordes
+  comunes a las políticas comparadas. `temperaturas.csv`: media por pueblo y diferencia pareada contra T = 1.
+
+**Decisión.** La política oficial sigue siendo la muestreada con T = 1. Las otras T son sensibilidad, solo en
+validación (`--temperaturas` y `--corte` rechazan el split de test).
+
+**Verificación.** Tests nuevos: temperatura (chica = greedy, T = 1 igual que antes, inválidas), nombres y
+políticas extra sin cambiar las actuales, propensión del criterio sin cambiar las columnas viejas, métricas desde
+las visitas iguales a `correr_episodio`, tablas a mano y el script de punta a punta con una corrida chica (la fila
+T = 1 coincide con `valor_elegido` del corte). `pytest -q --ignore=tests/test_ecd_uy.py`: 409 pasan y 5 errores
+previos de `pyarrow`; `ruff check src scripts tests` limpio.
+
+**Resultado.** Pendiente: se completa con 3 o 4 líneas al correr sobre la tanda (qué hipótesis queda y cuál se
+descarta). Comando, en la VM `tanda-robo` y por cada `prod_e005`, `prod_e000`, `prod_e020`:
+`python scripts/analizar_comportamiento.py --corrida "$corrida" --corte --temperaturas 0.5 2`.
+
+```bash
+# En la Mac: llevar la rama a la VM (no tiene remoto de GitHub).
+git bundle create /tmp/rama44.bundle feature/44-temperatura-soporte
+gcloud compute scp /tmp/rama44.bundle tanda-robo:~/rama44.bundle --project spartan-concord-500318-f7 --zone us-central1-c
+
+# En la VM: traer la rama sin cambiar el árbol.
+cd ~/TPF_RL && source .venv/bin/activate && export PYTHONPATH=src
+git fetch ~/rama44.bundle feature/44-temperatura-soporte:feature/44-temperatura-soporte
+# NO hacer checkout hasta ver "Tanda completa." en runs/tanda/tanda.log: los procesos con spawn
+# vuelven a importar el código del disco.
+git merge-base --is-ancestor <commit_vm> feature/44-temperatura-soporte && echo ok   # commit_vm = el de la tanda
+git checkout feature/44-temperatura-soporte
+for nombre in prod_e005 prod_e000 prod_e020; do
+  corrida="$(cat runs/tanda/$nombre.hecho)"
+  python scripts/analizar_comportamiento.py --corrida "$corrida" --corte --temperaturas 0.5 2 \
+    > "runs/tanda/comportamiento_$nombre.log" 2>&1
+done
+```
+
+Antes de volver a lanzar `tanda.sh` (por ejemplo para el clasificador de #71): volver al commit de la tanda
+(`git checkout <commit_vm>`) y mover o hacer `git stash -u` de los CSV nuevos de `outputs/results/`, porque
+`tanda.sh` se niega a correr con el árbol sucio.
+Control: `aciertos_pct_media` de T = 1 igual, a menos de 1e-9, al `valor_elegido` de `corte_validacion.csv` (la diferencia sale de sumar en distinto
+orden; en IQL difiere en un ulp).
+
+**Riesgos.**
+- El corte se eligió maximizando la muestreada (T = 1) en los mismos 10 pueblos de validación: T = 1 tiene una
+  pequeña ventaja de selección. Mitigación: correr también sin `--corte` (modelo final); `curva_validacion.csv`
+  trae la brecha greedy/muestreada en cada paso.
+- Con 10 pueblos los IC95 pareados son anchos: T no se elige con esto.
+- La propensión se mide en los estados que visita cada política, no en la densidad del historial: "fuera del
+  dataset" es una aproximación.
+- Bins finos en los quintiles: la tabla trae `visitas` para leerlo con cuidado.
+- Las trayectorias con distinta T divergen tras la primera elección distinta, aunque el rng sea el mismo.
+- Comparar contra el control en otra máquina puede no ser exacto (punto flotante): correr en la VM.
