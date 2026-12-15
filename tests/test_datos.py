@@ -169,3 +169,13 @@ def test_lote_sin_contrafacticas_tiene_none_y_a_los_respeta():
     con = _lote_a_mano(sig_casas_no=torch.zeros(2, 3, 4), sig_visitas_no=torch.ones(2), recompensa_no=torch.zeros(2))
     assert con.a("cpu").sig_casas_no.shape == (2, 3, 4)
 
+
+
+def test_dataset_normalizado_normaliza_sig_casas_no(historial):
+    carpeta, nombres = historial
+    _, norm = _ajustar(carpeta, nombres)
+    ds = DatasetHistorial(carpeta, "entrenamiento", contrafacticas=True)
+    lote = DatasetNormalizado(ds, norm).muestrear(8, torch.Generator().manual_seed(3))
+    crudo = ds.muestrear(8, torch.Generator().manual_seed(3))
+    torch.testing.assert_close(lote.sig_casas_no, norm.aplicar(crudo.sig_casas_no))
+    assert torch.equal(lote.recompensa_no, crudo.recompensa_no)
