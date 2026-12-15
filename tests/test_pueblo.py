@@ -10,7 +10,7 @@ import yaml
 from conftest import comparar_politicas
 from robo_energia.pueblo import (
     h1, h2, h3, h4, sortear_tramo, ConfiguracionPueblo, NOMBRES_FEATURES, NOMBRES_FEATURES_HISTORIA, Observacion,
-    PoliticaAzar, PoliticaOraculo, PoliticaReglaFija, Pueblo,
+    PoliticaAzar, PoliticaOraculo, PoliticaReglaFija, Pueblo, no_inspeccionar,
 )
 
 
@@ -1756,3 +1756,107 @@ def test_info_salieron_son_ladrones_que_dejan_solos():
         disponibles = np.flatnonzero(~sin_tasas._visitadas)
         _, _, _, done, info = sin_tasas.step(int(disponibles[0]))
         assert "salieron" not in info
+
+
+# --- #60: la acción n_casas es "no inspeccionar" ---
+
+def _pueblo_produccion(anios=1):
+    raiz = Path(__file__).resolve().parents[1]
+    config = yaml.safe_load((raiz / "configs" / "pueblo_produccion.yaml").read_text(encoding="utf-8"))
+    return Pueblo(**{**config["pueblo"], "anios": anios})
+
+
+def test_no_inspeccionar_consume_el_lugar_sin_tocar_el_pueblo():
+    pueblo = Pueblo(**_CHICO)
+    obs = pueblo.reset(3)
+    obs, _, _, _, _ = pueblo.step(0)
+    antes = obs
+    sigue, r, gamma, done, info = pueblo.step(no_inspeccionar(obs))
+    assert r == 0.0
+    assert info["r_simple"] == 0.0
+    assert info["hallazgo"] is False
+    assert info["inspeccion"] is False
+    assert info["casa"] == 100
+    assert sigue.visitas_restantes == antes.visitas_restantes - 1
+    assert gamma == 1.0
+    assert not done
+    np.testing.assert_array_equal(sigue.disponibles, antes.disponibles)
+    np.testing.assert_array_equal(sigue.features, antes.features)
+    _, _, _, _, visita = pueblo.step(1)
+    assert visita["inspeccion"] is True
+
+
+def test_no_inspeccionar_no_paga_la_visita_pero_carga_la_perdida():
+    pueblo = Pueblo(
+        **_CHICO, usar_balance=True, semanas_por_anio=12, ruido_balance_relativo=0.0, tarifa_kwh=100.0,
+        costo_visita=500.0, prevalencia=0.1, recompensa="economica",
+    )
+    obs = pueblo.reset(7)
+    recompensas = []
+    infos = []
+    for _ in range(3):
+        obs, r, _, _, info = pueblo.step(no_inspeccionar(obs))
+        recompensas.append(r)
+        infos.append(info)
+    assert recompensas[:2] == [0.0, 0.0]
+    perdida = 0.0
+    for balance in infos[2]["balances_cerrados_kwh"].values():
+        perdida += float(balance.sum())
+    assert perdida > 0
+    assert recompensas[2] == -100.0 * perdida
+    assert infos[2]["r_economica"] == recompensas[2]
+    assert infos[2]["cobro_kwh"] == 0.0
+
+
+def test_no_inspeccionar_no_sortea_nada():
+    estados = []
+    columnas = []
+    for saltea in (False, True):
+        pueblo = _pueblo_produccion()
+        obs = pueblo.reset(0)
+        sin_robo = np.flatnonzero(~pueblo.verdad_oraculo())[:3]
+        for casa in sin_robo:
+            accion = no_inspeccionar(obs) if saltea else int(casa)
+            obs, *_ = pueblo.step(accion)
+        estados.append([
+            pueblo._rng_denuncias.bit_generator.state, pueblo._rng_entrada_salida.bit_generator.state,
+            pueblo._rng_dinamica.bit_generator.state,
+        ])
+        columnas.append(obs.features[:, :2].copy())
+    assert estados[0] == estados[1]
+    np.testing.assert_array_equal(columnas[0][:, :2], columnas[1][:, :2])
+
+
+def test_semanas_sin_inspeccionar_no_cambian_el_registro():
+    pueblo = _pueblo_produccion()
+    obs = pueblo.reset(0)
+    nombres = pueblo.nombres_features
+    done = False
+    while not done:
+        obs, _, _, done, info = pueblo.step(no_inspeccionar(obs))
+        assert info["inspeccion"] is False
+    tasa = obs.features[:, nombres.index("tasa_hallazgos_zona")]
+    np.testing.assert_allclose(tasa, 1 / 20)
+    for nombre in ("antecedente_positivo", "inspeccion_sin_hallazgo_reciente", "inspecciones_previas"):
+        assert not obs.features[:, nombres.index(nombre)].any()
+
+
+def test_no_inspeccionar_rechaza_otros_indices():
+    pueblo = Pueblo(**_CHICO)
+    pueblo.reset(0)
+    with pytest.raises(ValueError, match="fuera del pueblo"):
+        pueblo.step(101)
+    with pytest.raises(ValueError, match="fuera del pueblo"):
+        pueblo.step(-1)
+    with pytest.raises(TypeError, match="índice entero"):
+        pueblo.step(True)
+    _, _, _, _, info = pueblo.step(100)
+    assert info["inspeccion"] is False
+
+
+def test_no_inspeccionar_con_robo_por_casa_no_informa_tipo():
+    pueblo = Pueblo(n_transformadores=2, casas_por_transformador=5, robo_por_casa=True)
+    obs = pueblo.reset(0)
+    _, _, _, _, info = pueblo.step(no_inspeccionar(obs))
+    assert "conexion_directa" not in info
+    assert info["casa"] == 10

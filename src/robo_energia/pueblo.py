@@ -28,7 +28,7 @@ class Politica(Protocol):
     """Regla de decisión que recibe la observación del ambiente."""
 
     def elegir(self, obs: Observacion) -> int:
-        """Devolver el índice de una casa disponible en `obs`."""
+        """Devolver el índice de una casa disponible en `obs` o `no_inspeccionar(obs)`."""
         ...
 
 
@@ -49,6 +49,11 @@ class Transicion:
     siguiente_obs: Observacion
     done: bool
     prob_accion: float | None
+
+
+def no_inspeccionar(obs: Observacion) -> int:
+    """Acción que deja el lugar de la semana sin usar (#60): el índice que sigue a la última casa."""
+    return obs.disponibles.size
 
 
 _FACTOR = (0.1, 0.8)
@@ -309,6 +314,7 @@ class Pueblo:
     Con `usar_historia_casa` (#59), cada casa suma sus denuncias de las últimas 4 y 12 semanas, los años
     desde su último hallazgo (tope 1) y sus inspecciones previas (tope 8); hallazgos e inspecciones entran al cerrar
     la semana.
+    La acción `n_casas` no inspecciona (#60): consume el lugar y no cambia el registro de las casas.
     """
 
     def __init__(
@@ -459,25 +465,32 @@ class Pueblo:
         Con `robo_por_casa`, `conexion_directa` dice si la casa visitada roba colgándose de la red.
         Con `tasa_salida_ladrones > 0`, en el último paso de cada semana (salvo el del episodio) `salieron`
         trae las casas cuyo ladrón dejó de robar solo (μ) al cerrar la semana.
+        Con la acción `n_casas` (#60) no se inspecciona: consume el lugar, la recompensa es 0 más la pérdida
+        imputada (sin pagar la visita), no se sortea nada nuevo e `info["inspeccion"]` es `False`.
         """
         config = self.configuracion
         if self._visitas is None or self._visitas == config.visitas_por_episodio:
             raise RuntimeError("Llamá a reset antes de iniciar un año de inspecciones.")
         if isinstance(casa, (bool, np.bool_)) or not isinstance(casa, (int, np.integer)):
             raise TypeError("La casa debe ser un índice entero.")
-        if not 0 <= casa < config.n_casas:
+        if not 0 <= casa <= config.n_casas:
             raise ValueError("La casa está fuera del pueblo.")
-        if self._visitadas[casa]:
+        inspecciona = casa != config.n_casas
+        if inspecciona and self._visitadas[casa]:
             raise ValueError("La casa ya fue inspeccionada esta semana.")
 
         semana = self._visitas // config.visitas_por_semana
-        hallazgo = bool(self._robando[casa])
         verdad = self.verdad_oraculo()
-        r_simple = 1.0 if hallazgo else -0.1
         mes = self._mes(semana)
-        cobro_kwh = self._cobrar(int(casa), mes) if hallazgo and config.cobro_retroactivo else 0.0
-        self._visitadas[casa] = True
-        self._hallazgos_semana[casa] = hallazgo
+        hallazgo = False
+        r_simple = 0.0
+        cobro_kwh = 0.0
+        if inspecciona:
+            hallazgo = bool(self._robando[casa])
+            r_simple = 1.0 if hallazgo else -0.1
+            cobro_kwh = self._cobrar(int(casa), mes) if hallazgo and config.cobro_retroactivo else 0.0
+            self._visitadas[casa] = True
+            self._hallazgos_semana[casa] = hallazgo
         self._visitas += 1
         fin_semana = self._visitas % config.visitas_por_semana == 0
         done = self._visitas == config.visitas_por_episodio
@@ -497,8 +510,9 @@ class Pueblo:
             "hallazgo": hallazgo,
             "verdad": verdad,
             "r_simple": r_simple,
+            "inspeccion": inspecciona,
         }
-        if config.robo_por_casa:
+        if config.robo_por_casa and inspecciona:
             info["conexion_directa"] = bool(self._conexion_directa[casa])
         if fin_semana and not done and config.tasa_salida_ladrones > 0:
             info["salieron"] = self._salieron.copy()  # ladrones que dejaron solos (μ) al cerrar esta semana
@@ -512,8 +526,9 @@ class Pueblo:
                     balance = self._balances[mes_cerrado].copy()
                     info["balances_cerrados_kwh"][mes_cerrado + 1] = balance
                     perdida_kwh += float(balance.sum())
+            costo = config.costo_visita if inspecciona else 0.0
             r_economica = (
-                config.tarifa_kwh * cobro_kwh - config.costo_visita
+                config.tarifa_kwh * cobro_kwh - costo
                 - config.tarifa_kwh * perdida_kwh
             )
             info["r_economica"] = r_economica
