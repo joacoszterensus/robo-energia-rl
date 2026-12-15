@@ -125,9 +125,16 @@ def _estimador(metodo, normalizador: Normalizador) -> Estimador | None:
     return estimar
 
 
+def nombre_muestreada(nombre: str, temperatura: float = 1.0) -> str:
+    """`<nombre>_muestreada` con T = 1 (la oficial) y `<nombre>_muestreada_t<T>` con otra temperatura (#44)."""
+    if temperatura == 1:
+        return f"{nombre}_muestreada"
+    return f"{nombre}_muestreada_t{temperatura:g}"
+
+
 def politicas_de_modelo(
     nombre: str, tipo: str, metodo, normalizador: Normalizador, semilla_modelo: int, modos: Sequence[str],
-    indice_memoria: int | None = None,
+    indice_memoria: int | None = None, temperaturas: Sequence[float] = (),
 ) -> dict[str, tuple[FabricaPolitica, Estimador | None]]:
     """Políticas a evaluar de un método entrenado, ya envueltas en PoliticaNormalizada.
 
@@ -136,6 +143,8 @@ def politicas_de_modelo(
     dqn: `<nombre>_greedy`. Las de IQL y DQN llevan estimador de valor.
     Con `indice_memoria` (columna de la memoria de inspección), agrega de cada una la versión
     `<nombre>_<modo>_sin_revisita`, envuelta en `PoliticaSinRevisita` (sin reentrenar).
+    Con `temperaturas`, suma `<nombre>_muestreada_t<T>` (BC e IQL) con el mismo rng que la muestreada;
+    T = 1 se saltea porque es la muestreada.
     El clasificador arma sus políticas en su propio script y llama a `evaluar_politicas`.
     """
     if tipo not in ("bc", "dqn", "iql"):
@@ -158,6 +167,15 @@ def politicas_de_modelo(
             ),
             estimador,
         )
+        for temperatura in temperaturas:
+            if temperatura == 1:
+                continue
+            politicas[nombre_muestreada(nombre, temperatura)] = (
+                lambda pueblo, semilla, t=temperatura: envolver(
+                    metodo.politica_muestreada(np.random.default_rng([SEMILLA_MUESTREO, semilla_modelo, semilla]), t)
+                ),
+                estimador,
+            )
     if tipo == "iql":
         politicas[f"{nombre}_argmax_q"] = (
             lambda pueblo, semilla: envolver(metodo.politica_q(rng_desempate(semilla_modelo, semilla))), estimador,

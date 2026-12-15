@@ -14,7 +14,7 @@ from conftest import tipos_de
 from robo_energia.datos import DatasetNormalizado, Normalizador
 from robo_energia.evaluacion import (
     correr_episodio, diferencia_pareada, es_visita_de_memoria_sin_antecedente,
-    evaluar_comportamiento, evaluar_politicas, fabrica_de_pueblos, media_por_pueblo, politicas_de_modelo,
+    evaluar_comportamiento, evaluar_politicas, fabrica_de_pueblos, media_por_pueblo, nombre_muestreada, politicas_de_modelo,
     pueblos_de_test, referencias, resumir, sin_estimador, PoliticaConRegistro, SEMILLA_AZAR,
 )
 from robo_energia import evaluacion
@@ -695,3 +695,43 @@ def test_tramos_con_salida_en_el_pueblo_de_produccion(monkeypatch):
     seguidor = tramos[0]
     viejo = (sum(seguidor._demoras) + 104 * (seguidor._total - len(seguidor._demoras))) / seguidor._total
     assert metricas["semanas_hasta_encontrar_censurada"] < viejo
+
+
+def test_politicas_de_modelo_suma_temperaturas_sin_cambiar_las_actuales(mundo):
+    carpeta, manifiesto = mundo
+    nombres = tuple(manifiesto["features"])
+    ds = DatasetHistorial(carpeta, "entrenamiento")
+    norm = Normalizador.ajustar(ds.matriz_features(), nombres, tipos_de(nombres))
+    metodo = crear_metodo("iql", {}, len(nombres))
+    modos = ["greedy", "muestreada"]
+    base = politicas_de_modelo("iql", "iql", metodo, norm, 0, modos)
+    con_t = politicas_de_modelo("iql", "iql", metodo, norm, 0, modos, temperaturas=(0.5, 1.0, 2.0))
+    assert set(con_t) - set(base) == {"iql_muestreada_t0.5", "iql_muestreada_t2"}
+    anteriores = []
+    for clave in con_t:
+        if "_t" not in clave:
+            anteriores.append(clave)
+    assert anteriores == list(base)
+
+    crear, semillas = pueblos_de_test(manifiesto)
+    sin, _ = evaluar_politicas(crear, semillas[:1], base, {"semilla_modelo": 0})
+    con, _ = evaluar_politicas(crear, semillas[:1], con_t, {"semilla_modelo": 0})
+    filas_con = []
+    for fila in con:
+        if fila["politica"] in base:
+            filas_con.append(fila)
+    pd.testing.assert_frame_equal(
+        pd.DataFrame(filas_con).drop(columns="segundos"), pd.DataFrame(sin).drop(columns="segundos")
+    )
+
+    dqn = politicas_de_modelo(
+        "dqn", "dqn", crear_metodo("dqn", {}, len(nombres)), norm, 0, modos, temperaturas=(0.5, 2.0)
+    )
+    for clave in dqn:
+        assert "_muestreada_t" not in clave
+
+
+def test_nombre_muestreada():
+    assert nombre_muestreada("iql", 1.0) == "iql_muestreada"
+    assert nombre_muestreada("iql", 0.5) == "iql_muestreada_t0.5"
+    assert nombre_muestreada("bc", 2.0) == "bc_muestreada_t2"
