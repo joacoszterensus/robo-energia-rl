@@ -55,7 +55,11 @@ class PoliticaGreedy:
     @torch.no_grad()
     def elegir(self, obs: Observacion) -> int:
         casas, visitas, mascara = a_tensores(obs, self._dispositivo)
-        puntajes = self._puntajes(casas, visitas).masked_fill(~mascara, -torch.inf)[0].cpu().numpy()
+        puntajes = self._puntajes(casas, visitas)
+        if puntajes.shape[-1] == mascara.shape[-1] + 1:
+            # La última columna es no inspeccionar (#60): siempre se puede.
+            mascara = torch.cat((mascara, torch.ones_like(mascara[:, :1])), dim=-1)
+        puntajes = puntajes.masked_fill(~mascara, -torch.inf)[0].cpu().numpy()
         return elegir_maximo(puntajes, self._rng)
 
 
@@ -92,7 +96,7 @@ class PoliticaSinRevisita:
     Es la regla de "no volver a una casa limpia" que usaría una cooperativa, aplicable a
     cualquier política: si todas las disponibles tienen memoria, no filtra. Va por fuera de
     `PoliticaNormalizada`, así mira la feature cruda (la memoria se normaliza con identidad,
-    de todos modos).
+    de todos modos). Si la política interna devuelve `n_casas` (no inspeccionar, #60), lo deja pasar.
     """
 
     def __init__(self, politica: Politica, indice_memoria: int) -> None:

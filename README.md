@@ -76,10 +76,10 @@ y evalúa va en `src/robo_energia/`. [Plantilla de organización de TP2](docs/fo
 | Archivo | Qué tiene |
 |---|---|
 | [`pueblo.py`](src/robo_energia/pueblo.py) | El simulador: observaciones, recetas de robo, el pueblo y las políticas de referencia (azar, oráculo, regla fija) |
-| [`historial.py`](src/robo_energia/historial.py) | Historial offline: el criterio actual, su generación y su lectura como dataset |
+| [`historial.py`](src/robo_energia/historial.py) | Historial offline: el criterio actual, su generación y su lectura como dataset (con las transiciones contrafácticas de no inspeccionar) |
 | [`ecd_uy.py`](src/robo_energia/ecd_uy.py) | Carga de los consumos mensuales de ECD-UY ya procesados |
 | [`datos.py`](src/robo_energia/datos.py) | Transiciones a tensores, lotes y normalización de las features |
-| [`redes.py`](src/robo_energia/redes.py) | Redes Deep Sets de las políticas y los valores |
+| [`redes.py`](src/robo_energia/redes.py) | Redes Deep Sets de las políticas y los valores (con la cabeza opcional de no inspeccionar) |
 | [`metodos/iql.py`](src/robo_energia/metodos/iql.py) | IQL desde cero: V por expectil, dos Q y política por AWR |
 | [`metodos/bc.py`](src/robo_energia/metodos/bc.py) | Behavioral cloning |
 | [`metodos/dqn.py`](src/robo_energia/metodos/dqn.py) | DQN offline sin correcciones |
@@ -323,6 +323,23 @@ normalizacion:
 - Configs `configs/prod_*.yaml` (14 features, 100.000 pasos, 50.000 las de γ = 0; `dispositivo: cuda`) y lanzador
   `scripts/tanda.sh`; el paso a paso está en `docs/tanda-gpu.md`. `tanda.sh` también lanza las configs
   `clasificador_*` (en CPU, paso 11 del runbook).
+
+**No inspeccionar con IQL (#60, parte 2).** `metodos.<m>.no_inspeccionar: true` (solo IQL) agrega la acción `n_casas` a
+las redes y entrena con las transiciones contrafácticas de `DatasetHistorial(contrafacticas=True)`: cada transición real
+trae su gemela `(s, no inspeccionar, r, s′)` con la misma `s`, `γ` y `done`, armada solo con el historial. Es exacta salvo,
+con hallazgo en el último lugar de la semana, lo latente de la semana siguiente (denuncias de la semana siguiente, de esa casa y, por el
+efecto vecinos y los frenos, de alguna otra; sacar el hallazgo cambia el contador de la zona y el consumo de `_rng_dinamica`: 0,024 % de las
+gemelas en producción; sin `factura_mes_cerrado`, también la factura del mes que abre). La cabeza de no inspeccionar sale
+del resumen del pueblo; V es el expectil de max(Q(s, a), Q(s, no)); `<m>_argmax_q_sin_revisita` es el umbral aprendido: salta
+si Q(s, no) supera a la mejor casa. El corte de estas configs va por `recompensa_total` (simple) o
+`recompensa_economica_total` (cobro), no por aciertos, que con saltos se inflan. Configs: `prod_e005_no_inspeccionar.yaml`
+(simple, `iql` contra `iql_no`) y `prod_e005_no_inspeccionar_cobro.yaml` (`iql_cobro` contra `iql_cobro_no`). La
+comparación pareada contra la regla del PR A y contra IQL sin la acción:
+```bash
+python scripts/analizar_resultados.py pareada runs/<prod_e005_no_inspeccionar> runs/<clasificador_umbral_prod_e005> \
+  --corte --contra iql_argmax_q_sin_revisita --iql iql_no_argmax_q_sin_revisita \
+  --salida outputs/results/no_inspeccionar_prod_e005_pareado
+```
 
 ### Qué casas elige cada política
 

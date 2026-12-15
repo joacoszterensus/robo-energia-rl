@@ -27,7 +27,8 @@ from numpy.typing import NDArray
 from .datos import Lote
 from .ecd_uy import cargar_consumos
 from .pueblo import (
-    NOMBRE_FEATURE_MEMORIA, NOMBRES_FEATURES, ConfiguracionPueblo, Observacion, Pueblo, Transicion,
+    HALLAZGOS_PREVIOS_PRIOR, NOMBRE_FEATURE_MEMORIA, NOMBRES_FEATURES, VISITAS_PREVIAS_PRIOR, ConfiguracionPueblo,
+    Observacion, Pueblo, Transicion,
 )
 from .registro import cargar_config
 
@@ -506,6 +507,51 @@ def _validar_gamma(valor, nombre: str) -> None:
         raise ValueError(f"{nombre} debe ser null o estar en [0, 1].")
 
 
+def registro_sin_inspeccion(
+    accion: NDArray, hallazgo: NDArray, visitas_semana: int, config: ConfiguracionPueblo,
+) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]:
+    """Memoria, años desde el hallazgo y tasa de la zona que tendría la casa del paso t en la foto de la semana
+    siguiente si ese paso no hubiera inspeccionado (#60).
+
+    Repite las cuentas de `Pueblo._cerrar_semana` con el registro de inspecciones del historial (`accion` y
+    `hallazgo` de un pueblo, forma [T]), en float64 y con el mismo pasaje a float32 que el simulador, así los valores
+    son idénticos. Se usan solo en el último lugar de cada semana: dentro de la semana el registro no cambia.
+    """
+    pasos = accion.size
+    memoria = np.zeros(pasos, dtype=np.float32)
+    anios = np.zeros(pasos, dtype=np.float32)
+    tasa = np.zeros(pasos, dtype=np.float32)
+    ultima_negativa = np.full(config.n_casas, -1, dtype=np.int64)
+    ultimo_hallazgo = np.full(config.n_casas, -1, dtype=np.int64)
+    visitas_zona = np.zeros(config.n_transformadores, dtype=np.int64)
+    hallazgos_zona = np.zeros(config.n_transformadores, dtype=np.int64)
+    for semana in range(pasos // visitas_semana):
+        pasos_semana = range(semana * visitas_semana, (semana + 1) * visitas_semana)
+        for t in pasos_semana:  # la tasa de la semana siguiente ya cuenta las inspecciones de esta
+            zona = accion[t] // config.casas_por_transformador
+            visitas_zona[zona] += 1
+            hallazgos_zona[zona] += int(hallazgo[t])
+        for t in pasos_semana:
+            casa = accion[t]
+            zona = casa // config.casas_por_transformador
+            tasa[t] = (hallazgos_zona[zona] - int(hallazgo[t]) + HALLAZGOS_PREVIOS_PRIOR) / (
+                visitas_zona[zona] - 1 + VISITAS_PREVIAS_PRIOR
+            )
+            if ultima_negativa[casa] >= 0:  # semanas desde la negativa vistas en la semana siguiente
+                memoria[t] = max(0.0, 1 - (semana - ultima_negativa[casa]) / config.memoria_inspeccion_semanas)
+            anios[t] = 1.0
+            if ultimo_hallazgo[casa] >= 0:
+                anios[t] = min((semana + 1 - ultimo_hallazgo[casa]) / config.semanas_por_anio, 1.0)
+        for t in pasos_semana:  # cierre de la semana, como `_cerrar_semana`
+            casa = accion[t]
+            if hallazgo[t]:
+                ultima_negativa[casa] = -1
+                ultimo_hallazgo[casa] = semana
+            else:
+                ultima_negativa[casa] = semana
+    return memoria, anios, tasa
+
+
 class DatasetHistorial:
     """Historial en disco como dataset de entrenamiento, reconstruido paso a paso en memoria.
 
@@ -524,6 +570,16 @@ class DatasetHistorial:
     se calcula en entrenamiento para igualar el desvío de la recompensa simple.
     `gamma_entre_semanas` y `gamma_dentro_semana` (#43) pisan el γ del historial: el primero en el último
     paso de cada semana y el segundo en los demás; None deja el del historial.
+
+    Con `contrafacticas` (#60), cada transición trae su gemela de no inspeccionar: `(s, no, r_no, s′_no)` con la
+    misma `s`, `γ` y `done`. La s′ es la misma semana sin la marca del paso, o la foto de la semana siguiente con
+    el registro de esa casa y de su zona sin esa inspección (`registro_sin_inspeccion`). Es exacta salvo, cuando
+    el último lugar de la semana encontró un ladrón, lo latente de la semana siguiente que no depende de la
+    inspección pero sí de que el ladrón siga robando: las denuncias de la semana siguiente (de esa casa y, por el
+    efecto vecinos y los frenos, de alguna otra; 0,024 % de las gemelas en producción) y, sin `factura_mes_cerrado`,
+    la factura del mes que abre. Sacar el hallazgo cambia el contador de la zona y el consumo de `_rng_dinamica`. La recompensa es 0 con `simple` y
+    `cobro`, y `−tarifa·pérdida` con `economica`; se multiplica por la misma escala, que se calcula solo con las
+    transiciones reales.
     """
 
     def __init__(
@@ -537,12 +593,16 @@ class DatasetHistorial:
         truncar_final: bool = False,
         gamma_entre_semanas: float | None = None,
         gamma_dentro_semana: float | None = None,
+        contrafacticas: bool = False,
     ) -> None:
         _validar_gamma(gamma_entre_semanas, "gamma_entre_semanas")
         _validar_gamma(gamma_dentro_semana, "gamma_dentro_semana")
         if not isinstance(truncar_final, bool):
             raise ValueError("truncar_final debe ser booleano.")
+        if not isinstance(contrafacticas, bool):
+            raise ValueError("contrafacticas debe ser booleano.")
         self.truncar_final = truncar_final
+        self.contrafacticas = contrafacticas
         if recompensa not in ("simple", "cobro", "economica"):
             raise ValueError("recompensa debe ser 'simple', 'cobro' o 'economica'.")
         if escala_recompensa is None and split != "entrenamiento":
@@ -565,7 +625,7 @@ class DatasetHistorial:
             raise ValueError(f"No hay pueblos en {carpeta / split}.")
 
         fotos, accion, r_simple, r_economica = [], [], [], []
-        gamma, done, prob_accion, cobros = [], [], [], []
+        gamma, done, prob_accion, cobros, hallazgo = [], [], [], [], []
         self.semillas = []
         for ruta in rutas:
             pueblo = cargar_pueblo(ruta)
@@ -578,6 +638,7 @@ class DatasetHistorial:
             done.append(pueblo["done"])
             prob_accion.append(pueblo["prob_accion"])
             cobros.append(pueblo["cobro_kwh"])
+            hallazgo.append(pueblo["hallazgo"])
 
         self.manifiesto = manifiesto
         self.nombres_features = tuple(manifiesto["features"])
@@ -595,6 +656,7 @@ class DatasetHistorial:
         self._gamma = pisar_gamma(np.stack(gamma), self._visitas_semana, gamma_entre_semanas, gamma_dentro_semana)
         self._done = np.stack(done)
         self._prob_accion = np.stack(prob_accion)
+        self._hallazgo = np.stack(hallazgo)
         if recompensa == "economica" and np.isnan(self._r_economica).any():
             raise ValueError("Hay transiciones sin recompensa económica.")
         if recompensa == "cobro":
@@ -618,6 +680,37 @@ class DatasetHistorial:
         if not np.isfinite(self.escala_recompensa) or self.escala_recompensa <= 0:
             raise ValueError("La escala de la recompensa debe ser finita y positiva.")
         self._recompensa = recompensas if self.escala_recompensa == 1 else recompensas * self.escala_recompensa
+        if self.contrafacticas:
+            self._preparar_contrafacticas(recompensa, np.stack(cobros))
+
+    def _preparar_contrafacticas(self, recompensa: str, cobros: NDArray) -> None:
+        """Registro sin la inspección de cada paso, columnas a corregir y recompensa del salto (#60)."""
+        config = ConfiguracionPueblo(**self.manifiesto["parametros"])
+        self._casas_zona = config.casas_por_transformador
+        self._columnas = {}
+        for nombre in ("antecedente_positivo", "tasa_hallazgos_zona", NOMBRE_FEATURE_MEMORIA,
+                       "anios_desde_hallazgo", "inspecciones_previas"):
+            self._columnas[nombre] = None
+            if nombre in self.nombres_features:
+                self._columnas[nombre] = self.nombres_features.index(nombre)
+        for nombre in ("antecedente_positivo", "tasa_hallazgos_zona"):
+            if self._columnas[nombre] is None:
+                raise ValueError(f"Las contrafácticas necesitan la feature {nombre}.")
+        self._memoria_no = np.zeros(self._accion.shape, dtype=np.float32)
+        self._anios_no = np.zeros(self._accion.shape, dtype=np.float32)
+        self._tasa_no = np.zeros(self._accion.shape, dtype=np.float32)
+        for p in range(self._accion.shape[0]):
+            memoria, anios, tasa = registro_sin_inspeccion(
+                self._accion[p], self._hallazgo[p], self._visitas_semana, config
+            )
+            self._memoria_no[p], self._anios_no[p], self._tasa_no[p] = memoria, anios, tasa
+        # Sin inspección no hay cobro ni costo de visita: solo queda la pérdida imputada (NaN sin cobro_kwh válido).
+        self._r_economica_no = self._r_economica + config.costo_visita - config.tarifa_kwh * cobros
+        self._recompensa_no = np.zeros(self._r_simple.shape)  # simple y cobro no ven la pérdida del pueblo
+        if recompensa == "economica":
+            if not np.isfinite(self._r_economica_no).all():
+                raise ValueError("La recompensa contrafáctica 'economica' requiere cobro_kwh válido.")
+            self._recompensa_no = self._r_economica_no * self.escala_recompensa
 
     def __len__(self) -> int:
         """Cantidad de transiciones (pasos de todos los pueblos cargados)."""
@@ -669,7 +762,7 @@ class DatasetHistorial:
             np.where(cambia_semana, np.where(fin, 0, visitas_semana), visitas_semana - pos - 1),
             fin,
         )
-        return {
+        datos = {
             "casas": casas, "disponibles": disponibles, "visitas": visitas,
             "accion": self._accion[p, t], "recompensa": self._recompensa[p, t],
             "r_simple": self._r_simple[p, t], "r_economica": self._r_economica[p, t],
@@ -677,6 +770,40 @@ class DatasetHistorial:
             "sig_disponibles": sig_disponibles, "sig_visitas": sig_visitas, "done": fin,
             "prob_accion": self._prob_accion[p, t],
         }
+        if self.contrafacticas:
+            datos.update(self._contrafactica(p, t, semana, pos, inicio, cambia_semana, fin))
+        return datos
+
+    def _contrafactica(self, p, t, semana, pos, inicio, cambia_semana, fin) -> dict[str, NDArray]:
+        """s′ y recompensa si el paso t no inspeccionaba (#60): la misma semana sin la marca de t, o la foto
+        siguiente con el registro de esa casa y de su zona sin esa inspección (ver `registro_sin_inspeccion`)."""
+        visitas_semana = self._visitas_semana
+        marcas = np.where(cambia_semana, np.where(fin, visitas_semana, 0), pos)
+        visitas = np.where(cambia_semana, np.where(fin, 0, visitas_semana), visitas_semana - pos - 1)
+        casas, disponibles, sig_visitas = self._observaciones(
+            p, semana + cambia_semana, inicio, marcas, visitas, fin
+        )
+        for fila in np.flatnonzero(cambia_semana & (semana < self._semanas - 1)):
+            self._deshacer_inspeccion(casas[fila], p[fila], t[fila], semana[fila])
+        return {
+            "sig_casas_no": casas, "sig_disponibles_no": disponibles, "sig_visitas_no": sig_visitas,
+            "recompensa_no": self._recompensa_no[p, t], "r_economica_no": self._r_economica_no[p, t],
+        }
+
+    def _deshacer_inspeccion(self, foto: NDArray, p: int, t: int, semana: int) -> None:
+        """Corrige en el lugar la foto de la semana siguiente: la casa del paso t y su zona sin esa inspección."""
+        casa = self._accion[p, t]
+        zona = casa // self._casas_zona
+        columnas = self._columnas
+        # Una casa se inspecciona a lo sumo una vez por semana: antecedente e inspecciones son los de la semana t.
+        foto[casa, columnas["antecedente_positivo"]] = self._fotos[p, semana, casa, columnas["antecedente_positivo"]]
+        if columnas["inspecciones_previas"] is not None:
+            foto[casa, columnas["inspecciones_previas"]] = self._fotos[p, semana, casa, columnas["inspecciones_previas"]]
+        if columnas[NOMBRE_FEATURE_MEMORIA] is not None:
+            foto[casa, columnas[NOMBRE_FEATURE_MEMORIA]] = self._memoria_no[p, t]
+        if columnas["anios_desde_hallazgo"] is not None:
+            foto[casa, columnas["anios_desde_hallazgo"]] = self._anios_no[p, t]
+        foto[zona * self._casas_zona:(zona + 1) * self._casas_zona, columnas["tasa_hallazgos_zona"]] = self._tasa_no[p, t]
 
     def transicion(self, i: int) -> Transicion:
         """Transición `i` con observaciones armadas igual que las vivas del simulador."""
@@ -695,10 +822,29 @@ class DatasetHistorial:
             prob_accion=float(d["prob_accion"][0]),
         )
 
+    def transicion_contrafactica(self, i: int) -> Transicion:
+        """Gemela de no inspeccionar de la transición `i` (#60): misma `s`, `γ` y `done`, acción `n_casas`."""
+        if not self.contrafacticas:
+            raise ValueError("El dataset se creó sin contrafacticas=True.")
+        if not 0 <= i < len(self):
+            raise IndexError(i)
+        d = self._lote_numpy(np.array([i]))
+        economica = float(d["r_economica_no"][0])
+        return Transicion(
+            obs=Observacion(d["casas"][0], d["disponibles"][0], int(d["visitas"][0])),
+            accion=self._n_casas,
+            r_simple=0.0,
+            r_economica=None if np.isnan(economica) else economica,
+            gamma=float(d["gamma"][0]),
+            siguiente_obs=Observacion(d["sig_casas_no"][0], d["sig_disponibles_no"][0], int(d["sig_visitas_no"][0])),
+            done=bool(d["done"][0]),
+            prob_accion=None,
+        )
+
     def lote(self, indices: NDArray[np.intp]) -> Lote:
         """Lote con las transiciones de los `indices` dados."""
         d = self._lote_numpy(np.asarray(indices, dtype=np.intp))
-        return Lote(
+        lote = Lote(
             casas=torch.from_numpy(d["casas"]),
             disponibles=torch.from_numpy(d["disponibles"]),
             visitas=torch.from_numpy(d["visitas"]),
@@ -710,6 +856,11 @@ class DatasetHistorial:
             sig_visitas=torch.from_numpy(d["sig_visitas"]),
             done=torch.from_numpy(d["done"].astype(np.float32)),
         )
+        if self.contrafacticas:
+            lote.sig_casas_no = torch.from_numpy(d["sig_casas_no"])
+            lote.sig_visitas_no = torch.from_numpy(d["sig_visitas_no"])
+            lote.recompensa_no = torch.from_numpy(d["recompensa_no"].astype(np.float32))
+        return lote
 
     def muestrear(self, n: int, generador: torch.Generator) -> Lote:
         """Lote de `n` transiciones con reposición."""

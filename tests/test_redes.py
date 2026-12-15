@@ -134,3 +134,58 @@ def test_puntaje_de_igual_a_gather(crear):
     g2 = torch.autograd.grad(completo.sum(), list(red.parameters()), allow_unused=True)
     for a, b in zip(g1, g2):
         torch.testing.assert_close(a, b, atol=1e-5, rtol=0)
+
+
+def test_sin_cabeza_no_el_state_dict_es_el_de_siempre():
+    red = RedQ(8)
+    assert red.cabeza_no is None
+    for clave in red.state_dict():
+        assert "cabeza_no" not in clave
+    parametros = 0
+    for parametro in red.parameters():
+        parametros += parametro.numel()
+    assert parametros == 25_537  # h = 64, F = 8: φ (4.736) + ρ (12.416) + cabeza (8.385), como antes de #60
+    for clave in RedPolitica(8).state_dict():
+        assert "cabeza_no" not in clave
+
+
+def test_cabeza_no_no_cambia_lo_demas():
+    casas, visitas = torch.randn(3, 20, 8), torch.tensor([1.0, 2.0, 3.0])
+    torch.manual_seed(5)
+    sin = RedQ(8)
+    torch.manual_seed(5)
+    con = RedQ(8, con_no_inspeccionar=True)
+    estado_con = con.state_dict()
+    for clave, valor in sin.state_dict().items():
+        assert torch.equal(valor, estado_con[clave]), clave
+    assert "cabeza_no.0.weight" in estado_con
+    salida_sin, salida_con = sin(casas, visitas), con(casas, visitas)
+    assert salida_con.shape == (3, 21)
+    assert torch.equal(salida_con[:, :20], salida_sin)
+
+
+def test_puntaje_de_con_no_inspeccionar():
+    torch.manual_seed(3)
+    red = RedQ(8, con_no_inspeccionar=True)
+    casas, visitas = torch.randn(4, 12, 8), torch.tensor([1.0, 2.0, 3.0, 1.0])
+    accion = torch.tensor([0, 12, 5, 12])
+    completa = red(casas, visitas)
+    esperado = completa.gather(1, accion.unsqueeze(1)).squeeze(1)
+    torch.testing.assert_close(red.puntaje_de(casas, visitas, accion), esperado)
+    casa, no = red.puntaje_y_no(casas, visitas, torch.tensor([0, 1, 5, 7]))
+    torch.testing.assert_close(casa, completa[[0, 1, 2, 3], [0, 1, 5, 7]])
+    torch.testing.assert_close(no, completa[:, 12])
+    with pytest.raises(ValueError, match="con_no_inspeccionar"):
+        RedQ(8).puntaje_y_no(casas, visitas, accion)
+
+
+def test_logits_de_politica_con_no_inspeccionar():
+    torch.manual_seed(4)
+    politica = RedPolitica(8, con_no_inspeccionar=True)
+    casas, visitas = torch.randn(2, 10, 8), torch.tensor([1.0, 2.0])
+    mascara = torch.zeros(2, 10, dtype=torch.bool)
+    mascara[:, 3] = True
+    logits = politica.logits(casas, visitas, mascara)
+    assert logits.shape == (2, 11) and torch.isfinite(logits[:, 10]).all()
+    assert torch.isneginf(logits[:, :10][~mascara]).all()
+    torch.testing.assert_close(politica(casas, visitas, mascara).sum(dim=-1), torch.ones(2))

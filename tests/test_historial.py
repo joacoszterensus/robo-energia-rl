@@ -1,3 +1,4 @@
+import copy
 from dataclasses import asdict, replace
 from hashlib import sha256
 from pathlib import Path
@@ -11,13 +12,15 @@ from robo_energia.historial import (
     calcular_escala_balance, calibrar, calibrar_entrada, carpeta_de_split, splits_efectivos,
     cargar_pueblo, config_criterio_de, crear_manifiesto, crear_pueblo, elegir_combinacion,
     elegir_tasa_entrada, generar_pueblo, guardar_manifiesto, guardar_pueblo, parametros_pueblo,
-    resumir_calibracion, resumir_entrada, semillas_split, CLAVES_PUEBLO, ConfigCriterio,
+    resumir_calibracion, resumir_entrada, semillas_split, registro_sin_inspeccion, CLAVES_PUEBLO, ConfigCriterio,
     ConfigRegla, CriterioActual, DatasetHistorial, ReglaPuntaje,
 )
 from robo_energia.datos import TIPOS_PUEBLO
 from robo_energia.metodos import BC, ConfigBC, IQL
 from robo_energia.metodos.comun import entrenar
-from robo_energia.pueblo import NOMBRES_FEATURES, NOMBRES_FEATURES_HISTORIA, Observacion, PoliticaAzar, Pueblo
+from robo_energia.pueblo import (
+    NOMBRES_FEATURES, NOMBRES_FEATURES_HISTORIA, ConfiguracionPueblo, Observacion, PoliticaAzar, Pueblo,
+)
 from robo_energia.registro import cargar_config
 
 
@@ -834,3 +837,137 @@ def test_pisar_gamma(tmp_path):
             DatasetHistorial(tmp_path, gamma_entre_semanas=malo)
         with pytest.raises(ValueError, match="gamma_dentro_semana"):
             DatasetHistorial(tmp_path, gamma_dentro_semana=malo)
+
+
+def test_registro_sin_inspeccion_a_mano():
+    config = ConfiguracionPueblo(
+        n_transformadores=2, casas_por_transformador=20, visitas_por_semana=3, semanas_por_anio=12,
+        usar_memoria_inspeccion=True, memoria_inspeccion_semanas=26,
+    )
+    accion = np.array([0, 21, 5, 21, 7, 8, 1, 2, 0, 21, 22, 23])
+    hallazgo = np.array([0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0], dtype=bool)
+    memoria, anios, tasa = registro_sin_inspeccion(accion, hallazgo, 3, config)
+    assert memoria.dtype == anios.dtype == tasa.dtype == np.float32
+
+    # Una casa nunca inspeccionada antes: memoria 0 y años 1.
+    assert memoria[0] == 0 and anios[0] == 1
+    # Casa 0: negativa en la semana 0 y otra vez en el último lugar de la semana 2.
+    assert memoria[8] == np.float32(1 - 2 / 26)
+    # Casa 21: hallazgo en la semana 1 y otra vez en la 3.
+    assert anios[9] == np.float32(min(3 / 12, 1))
+    # Zona 0 hasta la semana 2: 7 visitas y 1 hallazgo (el del paso 6).
+    assert tasa[6] == np.float32((1 - 1 + 1) / (7 - 1 + 20))
+    assert tasa[7] == np.float32((1 - 0 + 1) / (7 - 1 + 20))
+
+
+_COLUMNAS_ULTIMO_LUGAR = (
+    "visitada_esta_semana", "antecedente_positivo", "tasa_hallazgos_zona", "inspeccion_sin_hallazgo_reciente",
+    "anios_desde_hallazgo", "inspecciones_previas",
+)
+
+
+@pytest.mark.parametrize(
+    "historia, factura_cerrada", [(False, True), (True, True), (True, False)],
+)
+@pytest.mark.parametrize("truncar", [False, True])
+def test_contrafactica_igual_al_simulador(tmp_path, historia, factura_cerrada, truncar):
+    parametros = dict(
+        _PARAMETROS, usar_historia_casa=historia, usar_cambio_consumo=historia, factura_mes_cerrado=factura_cerrada,
+    )
+    semillas = _escribir_historial(tmp_path, semillas=(5, 6, 7), parametros=parametros)
+    dataset = DatasetHistorial(tmp_path, recompensa="economica", truncar_final=truncar, contrafacticas=True)
+    config = Pueblo(**parametros).configuracion
+    pasos, visitas_semana, n_casas = config.visitas_por_episodio, config.visitas_por_semana, config.n_casas
+    nombres = dataset.nombres_features
+    exactas = hallazgo_ultimo = sin_hallazgo_ultimo = 0
+    for p, semilla in enumerate(semillas):
+        guardado = cargar_pueblo(tmp_path / "entrenamiento" / f"pueblo_{semilla}.npz")
+        pueblo = Pueblo(**parametros)
+        obs = pueblo.reset(semilla)
+        for t, casa in enumerate(guardado["accion"]):
+            copia = copy.deepcopy(pueblo)
+            obs_no, _, _, _, info_no = copia.step(n_casas)
+            siguiente, _, _, _, _ = pueblo.step(int(casa))
+            gemela = dataset.transicion_contrafactica(p * pasos + t)
+            real = dataset.transicion(p * pasos + t)
+            assert gemela.accion == n_casas and gemela.r_simple == 0
+            assert gemela.r_economica == pytest.approx(info_no["r_economica"], rel=1e-9, abs=1e-6)
+            assert gemela.gamma == real.gamma and gemela.done == real.done
+            np.testing.assert_array_equal(gemela.obs.features, obs.features)
+            np.testing.assert_array_equal(gemela.obs.disponibles, real.obs.disponibles)
+            if t == pasos - 1:
+                np.testing.assert_array_equal(gemela.siguiente_obs.features, real.siguiente_obs.features)
+                np.testing.assert_array_equal(gemela.siguiente_obs.disponibles, real.siguiente_obs.disponibles)
+                assert gemela.siguiente_obs.visitas_restantes == real.siguiente_obs.visitas_restantes
+            else:
+                np.testing.assert_array_equal(gemela.siguiente_obs.disponibles, obs_no.disponibles)
+                assert gemela.siguiente_obs.visitas_restantes == obs_no.visitas_restantes
+                ultimo_lugar = t % visitas_semana == visitas_semana - 1
+                if ultimo_lugar and guardado["hallazgo"][t]:
+                    hallazgo_ultimo += 1
+                    for nombre in _COLUMNAS_ULTIMO_LUGAR:
+                        if nombre in nombres:
+                            columna = nombres.index(nombre)
+                            np.testing.assert_array_equal(
+                                gemela.siguiente_obs.features[:, columna], obs_no.features[:, columna], err_msg=nombre
+                            )
+                else:
+                    exactas += 1
+                    sin_hallazgo_ultimo += ultimo_lugar
+                    np.testing.assert_array_equal(gemela.siguiente_obs.features, obs_no.features)
+            obs = siguiente
+    assert exactas > 0 and hallazgo_ultimo > 0 and sin_hallazgo_ultimo > 0
+
+
+@pytest.mark.parametrize("recompensa", ["simple", "cobro", "economica"])
+def test_contrafacticas_por_defecto_no_cambian_el_lote(tmp_path, recompensa):
+    _escribir_historial(tmp_path)
+    base = DatasetHistorial(tmp_path, recompensa=recompensa, escala_recompensa=None)
+    con = DatasetHistorial(tmp_path, recompensa=recompensa, escala_recompensa=None, contrafacticas=True)
+    assert base.contrafacticas is False and con.contrafacticas is True
+    assert con.escala_recompensa == base.escala_recompensa
+    lote_base = base.muestrear(64, torch.Generator().manual_seed(1))
+    lote_con = con.muestrear(64, torch.Generator().manual_seed(1))
+    assert lote_base.sig_casas_no is None and lote_base.sig_visitas_no is None and lote_base.recompensa_no is None
+    for campo in _CAMPOS_DEL_LOTE:
+        assert torch.equal(getattr(lote_base, campo), getattr(lote_con, campo)), campo
+    with pytest.raises(ValueError, match="contrafacticas"):
+        base.transicion_contrafactica(0)
+
+
+@pytest.mark.parametrize("recompensa", ["simple", "economica"])
+def test_lote_contrafactico_coincide_con_la_transicion(tmp_path, recompensa):
+    _escribir_historial(tmp_path)
+    dataset = DatasetHistorial(tmp_path, recompensa=recompensa, escala_recompensa=None, contrafacticas=True)
+    indices = torch.randint(len(dataset), (64,), generator=torch.Generator().manual_seed(3)).numpy()
+    lote = dataset.muestrear(64, torch.Generator().manual_seed(3))
+    for fila, i in enumerate(indices):
+        gemela = dataset.transicion_contrafactica(int(i))
+        np.testing.assert_array_equal(lote.sig_casas_no[fila].numpy(), gemela.siguiente_obs.features)
+        assert lote.sig_visitas_no[fila].item() == gemela.siguiente_obs.visitas_restantes
+        esperada = 0.0
+        if recompensa == "economica":
+            esperada = gemela.r_economica * dataset.escala_recompensa
+        assert lote.recompensa_no[fila].item() == pytest.approx(esperada, rel=1e-5, abs=1e-6)
+
+
+@pytest.mark.parametrize("recompensa", ["simple", "cobro", "economica"])
+def test_recompensa_contrafactica(tmp_path, recompensa):
+    parametros = dict(_PARAMETROS, tarifa_kwh=17.0, costo_visita=31.0)
+    _escribir_historial(tmp_path, semillas=(5,), parametros=parametros)
+    pueblo = cargar_pueblo(tmp_path / "entrenamiento" / "pueblo_5.npz")
+    dataset = DatasetHistorial(tmp_path, recompensa=recompensa, escala_recompensa=2.0, contrafacticas=True)
+    lote = dataset.lote(np.arange(len(dataset)))
+    if recompensa == "economica":
+        # −tarifa·pérdida imputada: la económica sin el costo de la visita ni el cobro, por la escala.
+        esperada = (pueblo["r_economica"] + 31.0 - 17.0 * pueblo["cobro_kwh"]) * 2.0
+        assert (esperada <= 1e-9).all() and (esperada < 0).any()
+        np.testing.assert_allclose(lote.recompensa_no.numpy(), esperada, rtol=1e-5, atol=1e-5)
+    else:
+        assert (lote.recompensa_no == 0).all()
+
+
+def test_contrafacticas_debe_ser_booleano(tmp_path):
+    for valor in (1, "true"):
+        with pytest.raises(ValueError, match="contrafacticas"):
+            DatasetHistorial(tmp_path, contrafacticas=valor)

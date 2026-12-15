@@ -640,6 +640,19 @@ def test_resumir_por_paso_y_elegir_corte():
         evaluacion.elegir_corte(curva, "retorno", 0.5)
 
 
+@pytest.mark.parametrize("metrica, valores, tolerancia", [
+    ("recompensa_total", {1: -30.0, 2: -11.0, 3: -10.0}, 1.7),
+    ("recompensa_economica_total", {1: -5.0e6, 2: -3.05e6, 3: -3.0e6}, 1.0e5),
+])
+def test_elegir_corte_por_recompensa(metrica, valores, tolerancia):
+    curva = []
+    for paso, valor in valores.items():
+        curva.append({"politica": "iql_no_argmax_q_sin_revisita", "paso": paso, f"{metrica}_media": valor})
+    elegido = evaluacion.elegir_corte(curva, metrica, tolerancia)
+    assert elegido[0]["paso_elegido"] == 2 and elegido[0]["paso_maximo"] == 3
+    assert evaluacion.elegir_corte(curva, metrica, 0.0)[0]["paso_elegido"] == 3
+
+
 def test_tramo_que_termina_por_salida_cuenta_aparte():
     visitas = [
         # semana, casa visitada, casas que robaban al abrir la semana, casas que dejan al cerrarla

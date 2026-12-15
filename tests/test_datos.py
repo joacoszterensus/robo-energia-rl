@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from conftest import CRITERIO_CHICO, PARAMETROS_CHICO, SEMILLA_CRITERIO_CHICO, tipos_de
-from robo_energia.datos import DatasetNormalizado, Normalizador, PoliticaNormalizada, TIPOS_PUEBLO
+from robo_energia.datos import DatasetNormalizado, Lote, Normalizador, PoliticaNormalizada, TIPOS_PUEBLO
 from robo_energia.historial import generar_pueblo, guardar_pueblo, DatasetHistorial
 from robo_energia.pueblo import NOMBRES_FEATURES_HISTORIA, Observacion, Pueblo
 
@@ -149,3 +149,32 @@ def test_politica_normalizada_aplica_el_normalizador(historial):
     obs = Observacion(feats, np.ones(20, bool), 2)
     assert PoliticaNormalizada(Interna(), norm).elegir(obs) == 0
     np.testing.assert_array_equal(vistas[0], norm.aplicar(feats))
+
+
+def _lote_a_mano(**extra):
+    casas = torch.randn(2, 3, 4)
+    return Lote(
+        casas=casas, disponibles=torch.ones(2, 3, dtype=torch.bool), visitas=torch.full((2,), 3.0),
+        accion=torch.zeros(2, dtype=torch.long), recompensa=torch.ones(2), gamma=torch.full((2,), 0.98),
+        sig_casas=casas.clone(), sig_disponibles=torch.ones(2, 3, dtype=torch.bool),
+        sig_visitas=torch.full((2,), 2.0), done=torch.zeros(2), **extra,
+    )
+
+
+def test_lote_sin_contrafacticas_tiene_none_y_a_los_respeta():
+    lote = _lote_a_mano()
+    assert lote.sig_casas_no is None and lote.sig_visitas_no is None and lote.recompensa_no is None
+    movido = lote.a("cpu")
+    assert movido.sig_casas_no is None and movido.recompensa_no is None
+    con = _lote_a_mano(sig_casas_no=torch.zeros(2, 3, 4), sig_visitas_no=torch.ones(2), recompensa_no=torch.zeros(2))
+    assert con.a("cpu").sig_casas_no.shape == (2, 3, 4)
+
+
+def test_dataset_normalizado_normaliza_sig_casas_no(historial):
+    carpeta, nombres = historial
+    _, norm = _ajustar(carpeta, nombres)
+    ds = DatasetHistorial(carpeta, "entrenamiento", contrafacticas=True)
+    lote = DatasetNormalizado(ds, norm).muestrear(8, torch.Generator().manual_seed(3))
+    crudo = ds.muestrear(8, torch.Generator().manual_seed(3))
+    torch.testing.assert_close(lote.sig_casas_no, norm.aplicar(crudo.sig_casas_no))
+    assert torch.equal(lote.recompensa_no, crudo.recompensa_no)

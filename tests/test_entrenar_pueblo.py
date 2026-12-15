@@ -13,7 +13,7 @@ from robo_energia import registro
 from robo_energia.datos import Normalizador
 from robo_energia.evaluacion import METRICAS_CORTE
 from robo_energia.historial import DatasetHistorial, parametros_pueblo
-from robo_energia.metodos import crear_metodo
+from robo_energia.metodos import cargar_modelo, crear_metodo
 from robo_energia.pueblo import Pueblo
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -289,6 +289,11 @@ def test_armar_tareas_rechaza_corte_invalido():
             modulo.armar_tareas(config, Path("hist"), Path("corrida"), "cpu")
 
 
+@pytest.mark.parametrize("metrica", ["recompensa_total", "recompensa_economica_total"])
+def test_validar_corte_acepta_las_metricas_de_recompensa(metrica):
+    modulo.validar_corte({"metrica": metrica, "tolerancia": 1.7})
+
+
 def test_pasos_por_metodo():
     config = yaml.safe_load((RAIZ / "configs" / "pueblo_e005.yaml").read_text(encoding="utf-8"))
     config.update(
@@ -420,7 +425,7 @@ def test_configs_de_produccion_son_coherentes():
     nombres = {}
     for variante in historial["variantes"]:
         nombres[variante] = Pueblo(**parametros_pueblo(historial, RAIZ, variante)).nombres_features
-    assert len(_configs_de_produccion()) == 6
+    assert len(_configs_de_produccion()) == 8
     for ruta in _configs_de_produccion():
         config = yaml.safe_load(ruta.read_text(encoding="utf-8"))
         variante = Path(config["historial"]).name
@@ -457,7 +462,7 @@ def test_tanda_es_bash_valido():
     subprocess.run(["bash", "-n", str(RAIZ / "scripts" / "tanda.sh")], check=True)
 
 
-def _correr_config_de_produccion(tmp_path, escribir_historial, nombre, monkeypatch):
+def _correr_config_de_produccion(tmp_path, escribir_historial, nombre, monkeypatch, metodo="iql"):
     historial = tmp_path / "hist"
     manifiesto = escribir_historial(
         historial, parametros={**PARAMETROS_CHICO, "usar_historia_casa": True, "usar_cambio_consumo": True},
@@ -466,7 +471,7 @@ def _correr_config_de_produccion(tmp_path, escribir_historial, nombre, monkeypat
     config.update(historial=str(historial), semillas=[0], hilos=1, trabajos=1)
     config["normalizacion"] = tipos_de(manifiesto["features"])
     config["entrenamiento"].update(pasos=4, cada_checkpoint=2)
-    config["metodos"] = {"iql": config["metodos"]["iql"]}
+    config["metodos"] = {metodo: config["metodos"][metodo]}
     ruta = tmp_path / "config.yaml"
     ruta.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
 
@@ -479,7 +484,7 @@ def _correr_config_de_produccion(tmp_path, escribir_historial, nombre, monkeypat
 
     monkeypatch.setattr(modulo, "armar_tareas", espiar)
     corrida = _correr_chica(tmp_path, ruta, "runs")
-    assert (corrida / "checkpoints" / "iql_s0_p000002.pt").exists()
+    assert (corrida / "checkpoints" / f"{metodo}_s0_p000002.pt").exists()
     assert (corrida / "curva_validacion.csv").exists() and (corrida / "corte_validacion.csv").exists()
     return tareas
 
@@ -487,6 +492,36 @@ def _correr_config_de_produccion(tmp_path, escribir_historial, nombre, monkeypat
 def test_config_de_produccion_corre_en_un_historial_chico(tmp_path, escribir_historial, monkeypatch):
     tareas = _correr_config_de_produccion(tmp_path, escribir_historial, "prod_e005", monkeypatch)
     assert tareas[0]["truncar_final"] is True and tareas[0]["gamma_entre_semanas"] is None
+
+
+@pytest.mark.parametrize("nombre, metodo, metrica", [
+    ("prod_e005_no_inspeccionar", "iql_no", "recompensa_total"),
+    ("prod_e005_no_inspeccionar_cobro", "iql_cobro_no", "recompensa_economica_total"),
+])
+def test_config_no_inspeccionar_corre_en_un_historial_chico(
+    tmp_path, escribir_historial, monkeypatch, nombre, metodo, metrica
+):
+    tareas = _correr_config_de_produccion(tmp_path, escribir_historial, nombre, monkeypatch, metodo)
+    assert tareas[0]["params"]["no_inspeccionar"] is True
+    corrida = next((tmp_path / "runs").iterdir())
+    metricas_del_corte = set()
+    for fila in _leer(corrida / "corte_validacion.csv"):
+        metricas_del_corte.add(fila["metrica"])
+    assert metricas_del_corte == {metrica}
+    politicas = set()
+    for fila in _leer(corrida / "cortes_metricas.csv"):
+        politicas.add(fila["politica"])
+    assert f"{metodo}_argmax_q_sin_revisita" in politicas
+    modelo, _, _ = cargar_modelo(corrida / "modelos" / f"{metodo}_s0.pt")
+    assert modelo.config.no_inspeccionar is True and modelo.q1.cabeza_no is not None
+
+
+def test_no_inspeccionar_solo_con_iql():
+    config = yaml.safe_load((RAIZ / "configs" / "pueblo_e005.yaml").read_text(encoding="utf-8"))
+    config.update(hilos=1, escala_recompensa=1.0, splits_efectivos={"entrenamiento": [5]}, semillas=[0])
+    config["metodos"] = {"dqn": {"tipo": "dqn", "no_inspeccionar": True}}
+    with pytest.raises(ValueError, match="solo vale para IQL"):
+        modulo.armar_tareas(config, Path("hist"), Path("corrida"), "cpu")
 
 
 def test_config_de_produccion_con_gamma_cero_corre_en_un_historial_chico(tmp_path, escribir_historial, monkeypatch):

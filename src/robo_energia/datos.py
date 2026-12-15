@@ -55,12 +55,19 @@ class Lote:
     sig_disponibles: Tensor  # [B, N] bool
     sig_visitas: Tensor  # [B] float
     done: Tensor  # [B] float (1.0 en el último paso del episodio, salvo con `truncar_final`)
+    # #60: la transición contrafáctica de no inspeccionar del mismo estado; None sin contrafácticas
+    sig_casas_no: Tensor | None = None  # [B, N, F] float
+    sig_visitas_no: Tensor | None = None  # [B] float
+    recompensa_no: Tensor | None = None  # [B] float
 
     def a(self, dispositivo: torch.device | str) -> "Lote":
         """Copia del lote en otro dispositivo."""
         movidos = {}
         for campo in fields(self):
-            movidos[campo.name] = getattr(self, campo.name).to(dispositivo)
+            valor = getattr(self, campo.name)
+            if valor is not None:
+                valor = valor.to(dispositivo)
+            movidos[campo.name] = valor
         return Lote(**movidos)
 
 
@@ -121,7 +128,10 @@ class DatasetOffline:
         indices = torch.randint(len(self), (n,), generator=generador)
         elegidos = {}
         for campo in fields(Lote):
-            elegidos[campo.name] = getattr(self.datos, campo.name)[indices]
+            valor = getattr(self.datos, campo.name)
+            if valor is not None:
+                valor = valor[indices]
+            elegidos[campo.name] = valor
         return Lote(**elegidos)
 
 
@@ -243,6 +253,8 @@ class DatasetNormalizado:
         lote = self._dataset.muestrear(n, generador)
         lote.casas = self._normalizador.aplicar(lote.casas)
         lote.sig_casas = self._normalizador.aplicar(lote.sig_casas)
+        if lote.sig_casas_no is not None:
+            lote.sig_casas_no = self._normalizador.aplicar(lote.sig_casas_no)
         return lote
 
 
