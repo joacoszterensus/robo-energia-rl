@@ -611,10 +611,16 @@ def _media_disponible(columna: np.ndarray, disponibles: np.ndarray) -> float:
 
 
 class PoliticaConRegistro:
-    """Delega la elección y guarda la observación cruda de cada visita de un episodio."""
+    """Delega la elección y guarda la observación cruda de cada visita de un episodio.
 
-    def __init__(self, politica: Politica, nombres_features: Sequence[str]) -> None:
+    Con `criterios`, guarda la propensión de la casa elegida según cada criterio (`probabilidades` no sortea).
+    """
+
+    def __init__(
+        self, politica: Politica, nombres_features: Sequence[str], criterios: Mapping[str, CriterioActual] = {},
+    ) -> None:
         self._politica = politica
+        self._criterios = criterios
         self._nombres_features = tuple(nombres_features)
         self._visitas_por_casa: Counter[int] = Counter()
         self.visitas: list[dict] = []
@@ -636,6 +642,10 @@ class PoliticaConRegistro:
             visita[nombre] = valores[casa].item()
         for nombre, valores in columnas.items():
             visita[f"poblacion_{nombre}"] = _media_disponible(valores, obs.disponibles)
+        for columna, criterio in self._criterios.items():
+            visita[columna] = float(criterio.probabilidades(obs)[casa])
+        if self._criterios:
+            visita["n_disponibles"] = int(obs.disponibles.sum())
         self.visitas.append(visita)
         self._visitas_por_casa[casa] += 1
         return accion
@@ -646,19 +656,29 @@ def evaluar_comportamiento(
     semillas_pueblo: Sequence[int],
     politicas: Mapping[str, FabricaPolitica],
     semilla_modelo: int | None = None,
+    config_criterio: ConfigCriterio | None = None,
 ) -> list[dict]:
     """Corre un episodio por política y pueblo, y devuelve una fila por visita.
 
     Además de las features, cada fila guarda la semana, el hallazgo, la recompensa económica y el cobro
     de esa visita, para poder acumular el resultado neto semana a semana.
+    Con `config_criterio` (el del manifiesto), cada fila guarda `prop_criterio` (π_β con el ε del historial),
+    `prop_criterio_e0` (ε = 0) y `n_disponibles` (#44).
     """
     pueblo = crear_pueblo()
+    criterios = {}
+    if config_criterio is not None:
+        rng = np.random.default_rng(0)  # `probabilidades` no sortea: este rng no se usa
+        criterios["prop_criterio"] = CriterioActual(pueblo.nombres_features, config_criterio, rng)
+        criterios["prop_criterio_e0"] = CriterioActual(
+            pueblo.nombres_features, replace(config_criterio, epsilon=0.0), rng
+        )
     filas = []
     for nombre, fabrica in politicas.items():
         for semilla in semillas_pueblo:
             semilla = int(semilla)
             obs = pueblo.reset(semilla)
-            politica = PoliticaConRegistro(fabrica(pueblo, semilla), pueblo.nombres_features)
+            politica = PoliticaConRegistro(fabrica(pueblo, semilla), pueblo.nombres_features, criterios)
             terminado = False
             while not terminado:
                 casa = politica.elegir(obs)

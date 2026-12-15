@@ -18,7 +18,7 @@ from robo_energia.evaluacion import (
     pueblos_de_test, referencias, resumir, sin_estimador, PoliticaConRegistro, SEMILLA_AZAR,
 )
 from robo_energia import evaluacion
-from robo_energia.historial import cargar_pueblo, splits_efectivos, DatasetHistorial
+from robo_energia.historial import cargar_pueblo, splits_efectivos, ConfigCriterio, CriterioActual, DatasetHistorial
 from robo_energia.juguete import PuebloJuguete
 from robo_energia.metodos import crear_metodo
 from robo_energia.metodos.comun import entrenar
@@ -735,3 +735,38 @@ def test_nombre_muestreada():
     assert nombre_muestreada("iql", 1.0) == "iql_muestreada"
     assert nombre_muestreada("iql", 0.5) == "iql_muestreada_t0.5"
     assert nombre_muestreada("bc", 2.0) == "bc_muestreada_t2"
+
+
+def test_registro_guarda_la_propension_del_criterio(historial_test):
+    crear, semillas = pueblos_de_test(historial_test)
+    semilla = semillas[0]
+    fabrica = referencias(historial_test)["criterio"]
+    pueblo = crear()
+    obs = pueblo.reset(semilla)
+    original = fabrica(pueblo, semilla)
+    config = ConfigCriterio(**historial_test["criterio"])
+    criterios = {
+        "prop_criterio": CriterioActual(pueblo.nombres_features, config, np.random.default_rng(0)),
+        "prop_criterio_e0": CriterioActual(pueblo.nombres_features, replace(config, epsilon=0.0), np.random.default_rng(0)),
+    }
+    envuelta = PoliticaConRegistro(fabrica(pueblo, semilla), pueblo.nombres_features, criterios)
+
+    terminado = False
+    while not terminado:
+        casa = envuelta.elegir(obs)
+        assert casa == original.elegir(obs)
+        fila = envuelta.visitas[-1]
+        assert fila["prop_criterio"] == pytest.approx(original.ultima_prob, abs=0)
+        assert fila["n_disponibles"] == obs.disponibles.sum()
+        assert 0 < fila["prop_criterio_e0"] <= 1
+        obs, _, _, terminado, _ = pueblo.step(casa)
+
+
+def test_comportamiento_con_criterio_no_cambia_las_columnas_existentes(historial_test):
+    crear, semillas = pueblos_de_test(historial_test)
+    fabricas = {"azar": referencias(historial_test)["azar"]}
+    sin = pd.DataFrame(evaluar_comportamiento(crear, semillas, fabricas))
+    config = ConfigCriterio(**historial_test["criterio"])
+    con = pd.DataFrame(evaluar_comportamiento(crear, semillas, fabricas, config_criterio=config))
+    assert set(con.columns) - set(sin.columns) == {"prop_criterio", "prop_criterio_e0", "n_disponibles"}
+    pd.testing.assert_frame_equal(con[list(sin.columns)], sin)
