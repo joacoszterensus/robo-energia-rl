@@ -6,11 +6,13 @@ import joblib
 import numpy as np
 import pytest
 import yaml
-from conftest import CRITERIO_CHICO, PARAMETROS_CHICO, SEMILLA_CRITERIO_CHICO
+from conftest import CRITERIO_CHICO, PARAMETROS_CHICO, SEMILLA_CRITERIO_CHICO, tipos_de
 
 from robo_energia import registro
 from robo_energia.evaluacion import METRICAS_RESUMEN
-from robo_energia.historial import ConfigCriterio, DatasetHistorial, cargar_pueblo, generar_pueblo
+from robo_energia.historial import (
+    ConfigCriterio, CriterioActual, DatasetHistorial, cargar_pueblo, generar_pueblo, parametros_pueblo,
+)
 from robo_energia.metodos.clasificador import (
     DatasetSupervisado,
     PoliticaTopK,
@@ -406,3 +408,85 @@ def test_test_con_config_congelada_evalua_en_los_pueblos_de_test(tmp_path, escri
     for fila in _leer(corrida / "clasificacion.csv"):
         splits.add(fila["split"])
     assert splits == {"test"}
+
+
+def test_criterio_sin_azar_reproduce_la_propension_del_historial(tmp_path, escribir_historial):
+    manifiesto = escribir_historial(tmp_path)
+    nombres = tuple(manifiesto["features"])
+    completo = CriterioActual(nombres, ConfigCriterio(**manifiesto["criterio"]), None)
+    sin_azar = modulo.criterio_sin_azar(manifiesto)
+    assert manifiesto["criterio"]["epsilon"] == 0.1 and sin_azar.config.epsilon == 0.0
+    esperado = dict(manifiesto["criterio"], epsilon=0.0)
+    assert ConfigCriterio(**esperado) == sin_azar.config
+    historial = DatasetHistorial(tmp_path, "test")
+    for i in range(len(historial)):
+        transicion = historial.transicion(i)
+        assert completo.probabilidades(transicion.obs)[transicion.accion] == transicion.prob_accion
+        uniforme = transicion.obs.disponibles / transicion.obs.disponibles.sum()
+        esperada = (completo.probabilidades(transicion.obs) - 0.1 * uniforme) / 0.9
+        np.testing.assert_allclose(sin_azar.probabilidades(transicion.obs), esperada, atol=1e-12)
+
+
+def test_script_clasificador_con_soporte(tmp_path, escribir_historial):
+    historial = tmp_path / "hist"
+    parametros = {**PARAMETROS_CHICO, "usar_historia_casa": True, "usar_cambio_consumo": True}
+    manifiesto = escribir_historial(historial, entrenamiento=(5, 6), test=(99, 100), parametros=parametros)
+    config = yaml.safe_load((RAIZ / "configs" / "clasificador_prod_e005.yaml").read_text(encoding="utf-8"))
+    config.update(
+        historial=str(historial), semillas=[2], hilos=1, normalizacion=tipos_de(manifiesto["features"]),
+        soporte={"bases": ["prob"], "top_n": [2], "umbral": [1.0e-8], "alfa": [0.1]},
+    )
+    ruta = tmp_path / "con_soporte.yaml"
+    ruta.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+
+    corrida = modulo.main(["--config", str(ruta), "--pueblos-test", "1", "--raiz-runs", str(tmp_path / "runs"), "--sin-copia"])
+
+    nombres = {"prob", "valor", "prob_sin_revisita", "valor_sin_revisita"}
+    for soporte in ("top2", "umbral1e-08", "alfa0.1"):
+        nombres.add(f"prob_{soporte}")
+        nombres.add(f"prob_{soporte}_sin_revisita")
+    for tipo in ("logistica", "gbm"):
+        guardadas = joblib.load(corrida / "modelos" / f"{tipo}_s2.joblib")
+        assert set(guardadas) == nombres
+        assert guardadas["prob_top2_sin_revisita"].criterio.config.epsilon == 0.0
+        assert guardadas["prob"].soporte is None
+    politicas = set()
+    for fila in _leer(corrida / "metricas.csv"):
+        politicas.add(fila["politica"])
+    assert "clf_gbm_prob_umbral1e-08_sin_revisita" in politicas
+    elegidas = _leer(corrida / "soporte_validacion.csv")
+    assert len(elegidas) == 12  # 2 modelos × 3 soportes × 2 reglas
+    for fila in elegidas:
+        assert int(fila["n_valores"]) == 1
+    assert "precision_top3_prob_alfa0.1" in _leer(corrida / "clasificacion.csv")[0]
+
+
+def test_soporte_mal_escrito_corta_antes_de_entrenar(tmp_path, escribir_historial):
+    historial = tmp_path / "hist"
+    escribir_historial(historial, entrenamiento=(5, 6), test=(99, 100))
+    config = yaml.safe_load((RAIZ / "configs" / "clasificador_e005.yaml").read_text(encoding="utf-8"))
+    config.update(historial=str(historial), soporte={"umbral": ["1e-8"]})
+    ruta = tmp_path / "mala.yaml"
+    ruta.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        modulo.main(["--config", str(ruta), "--raiz-runs", str(tmp_path / "runs"), "--sin-copia"])
+    assert not (tmp_path / "runs").exists()
+
+
+def test_configs_de_clasificador_de_produccion_son_coherentes():
+    produccion = yaml.safe_load((RAIZ / "configs" / "historial_produccion.yaml").read_text(encoding="utf-8"))
+    rutas = sorted((RAIZ / "configs").glob("clasificador_prod_*.yaml"))
+    assert len(rutas) == 3
+    primera = None
+    for ruta in rutas:
+        config = yaml.safe_load(ruta.read_text(encoding="utf-8"))
+        variante = Path(config["historial"]).name
+        assert variante in produccion["variantes"], ruta.name
+        nombres = Pueblo(**parametros_pueblo(produccion, RAIZ, variante)).nombres_features
+        assert len(nombres) == 14 and config["normalizacion"] == tipos_de(nombres), ruta.name
+        assert config["congelada"] is False
+        assert len(variantes_de_soporte(config["soporte"])) == 26
+        del config["historial"]
+        if primera is None:
+            primera = config
+        assert config == primera, ruta.name
