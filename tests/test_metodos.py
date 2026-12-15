@@ -347,3 +347,56 @@ def test_objetivo_q_con_gamma_cero_es_la_recompensa(tmp_path, escribir_historial
     torch.manual_seed(0)
     for metodo in (IQL(dataset.n_features), DQNOffline(dataset.n_features)):
         torch.testing.assert_close(metodo.objetivo_q(lote), lote.recompensa, rtol=0, atol=0)
+
+
+def _observaciones_al_azar(n_obs, n_casas, n_features, semilla):
+    g = np.random.default_rng(semilla)
+    observaciones = []
+    for _ in range(n_obs):
+        disponibles = g.random(n_casas) < 0.7
+        disponibles[0] = True
+        observaciones.append(Observacion(g.normal(size=(n_casas, n_features)).astype(np.float32), disponibles, 5))
+    return observaciones
+
+
+@pytest.mark.parametrize("tipo", ["bc", "iql"])
+def test_muestreada_con_temperatura_chica_elige_como_la_greedy(tipo):
+    torch.manual_seed(0)
+    metodo = crear_metodo(tipo, {}, 3)
+    for k, obs in enumerate(_observaciones_al_azar(50, 40, 3, 1)):
+        muestreada = metodo.politica_muestreada(np.random.default_rng(k), temperatura=1e-6)
+        assert metodo.politica().elegir(obs) == muestreada.elegir(obs)
+
+
+def test_muestreada_con_temperatura_uno_es_la_de_siempre():
+    torch.manual_seed(0)
+    red = RedPolitica(3)
+    observaciones = _observaciones_al_azar(20, 40, 3, 2)
+    for semilla in range(3):
+        sin_t = PoliticaMuestreada(red, np.random.default_rng(semilla))
+        con_t = PoliticaMuestreada(red, np.random.default_rng(semilla), temperatura=1.0)
+        for obs in observaciones:
+            assert sin_t.elegir(obs) == con_t.elegir(obs)
+
+
+def test_muestreada_rechaza_temperatura_invalida():
+    red = RedPolitica(3)
+    for temperatura in (0, -1, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            PoliticaMuestreada(red, np.random.default_rng(0), temperatura=temperatura)
+
+
+def test_muestreada_con_temperatura_alta_reparte_mas():
+    torch.manual_seed(0)
+    red = RedPolitica(3)
+    g = np.random.default_rng(3)
+    casas = g.normal(size=(6, 3)).astype(np.float32)
+    obs = Observacion(casas, np.ones(6, dtype=bool), 5)
+    elegidas = {}
+    for temperatura in (100.0, 0.01):
+        politica = PoliticaMuestreada(red, np.random.default_rng(0), temperatura=temperatura)
+        elegidas[temperatura] = set()
+        for _ in range(300):
+            elegidas[temperatura].add(politica.elegir(obs))
+    assert len(elegidas[100.0]) >= 5
+    assert len(elegidas[0.01]) <= 2

@@ -42,9 +42,9 @@ class BC:
         """Política determinista: la casa disponible más probable según π."""
         return PoliticaGreedy(lambda casas, visitas: self.pi.red_puntajes(casas, visitas), self.dispositivo, rng)
 
-    def politica_muestreada(self, rng: np.random.Generator) -> PoliticaMuestreada:
-        """Política estocástica: sortea la casa con π(·|s) y el rng dado."""
-        return PoliticaMuestreada(self.pi, rng, self.dispositivo)
+    def politica_muestreada(self, rng: np.random.Generator, temperatura: float = 1.0) -> PoliticaMuestreada:
+        """Política estocástica: sortea la casa con π(·|s) y el rng dado (`temperatura` = T de softmax(logits / T), #44)."""
+        return PoliticaMuestreada(self.pi, rng, self.dispositivo, temperatura)
 
     def modulos(self) -> dict[str, nn.Module]:
         """Las redes que se guardan en el checkpoint."""
