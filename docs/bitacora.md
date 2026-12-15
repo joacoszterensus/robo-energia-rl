@@ -1686,3 +1686,125 @@ orden; en IQL difiere en un ulp).
 - Bins finos en los quintiles: la tabla trae `visitas` para leerlo con cuidado.
 - Las trayectorias con distinta T divergen tras la primera elección distinta, aunque el rng sea el mismo.
 - Comparar contra el control en otra máquina puede no ser exacto (punto flotante): correr en la VM.
+
+### 2026-12-15 — No inspeccionar: regla de umbral (#60, parte 1)
+
+**Síntoma.** Hoy hay que usar siempre las 3 visitas de la semana, aunque la mejor casa disponible tenga poca chance de
+robo. El issue pide dejar que la política no inspeccione y comparar una regla de umbral sobre la logística calibrada
+(este PR) con IQL con la acción nueva (PR B, otra rama).
+
+**Decisión.**
+- **D1. La acción es `n_casas`** (el índice que sigue a la última casa), con el helper `no_inspeccionar(obs)`. No es
+  `None` porque `Politica.elegir` devuelve `int` y el historial guarda la acción en `int16`; no es `-1` porque
+  `features[-1]` tomaría la última casa en silencio (con `n_casas` una indexación olvidada da `IndexError`). Sin flag
+  en `ConfiguracionPueblo`: la acción siempre es válida y ningún criterio, referencia ni modelo existente la devuelve,
+  así que no cambia ninguna config, manifiesto ni huella.
+- **D2. El paso.** Consume el lugar (`_visitas += 1`, cierre de semana, facturación y γ igual). Sin hallazgo: `r_simple = 0`,
+  `cobro_kwh = 0`, y no cambia nada del registro (marca, memoria, antecedente, tasa de la zona, inspecciones previas, años
+  desde el hallazgo). No hay sorteos nuevos. Recompensa económica = `−tarifa·pérdida_imputada`: no se paga la visita pero la
+  pérdida de los meses que cierra el paso se imputa igual. `info` gana `inspeccion` (bool, siempre) y no trae
+  `conexion_directa` al saltear. El lugar no usado se pierde.
+- **D3. Métricas.** `visitas` sigue siendo la cantidad de pasos (156 por año); `inspecciones` cuenta las que revisaron una
+  casa. `aciertos_pct` pasa a ser hallazgos por inspección (NaN si no hubo ninguna); `costo_visitas_ars`,
+  `resultado_inspecciones_ars`, `frac_visitas_memoria_sin_antecedente`, `pct_visitas_denunciadas` y `casas_distintas` se
+  miden sobre inspecciones. El inicio de semana para contar denuncias se detecta por `info["semana"]` (con `disponibles.all()`
+  un salto en el primer lugar las contaría 3 veces). `METRICAS_RESUMEN` suma `inspecciones`, `hallazgos` y
+  `recompensa_total` al final (esta última no estaba en el plan: hace falta para elegir el umbral de la recompensa
+  simple). **Aviso:** `aciertos_pct` se infla inspeccionando poco, así que nada que saltee se elige por aciertos.
+- **D4. Puntaje y calibración.** La regla elige la casa como siempre (puntaje crudo, sin revisita) y **después** compara el
+  puntaje calibrado de esa casa con el umbral; si no llega, `no_inspeccionar`. La calibración se ajusta **en vivo** en los
+  40 pueblos de ajuste con la casa que elige la propia política base sin umbral: Platt para `prob`
+  (σ(a + b·logit p̂), `LogisticRegression(C=1e6)`) y recta para `valor` (E[cobro] = máx(0, a + b·p̂·k̂)). Son dos números
+  y suaves: la isotónica deja mesetas (varios umbrales dan la misma política). Si `b ≤ 0` el script falla ("el puntaje no
+  ordena"). Solo la logística; sin soporte en la config por defecto (el mecanismo compone: basta nombrar una base como
+  `prob_top10`).
+- **D5. Umbrales teóricos** (**SUPUESTOS**, a confirmar con la cooperativa en #46): recompensa simple, inspeccionar si
+  P > 0,1/1,1 = 1/11 ≈ 0,0909 (**SUPUESTO**: la penalidad de −0,1 por visita sin hallazgo es de diseño); cobro,
+  inspeccionar si E[cobro] > `costo_visita / tarifa_kwh` = 30.000 / 150 = 200 kWh (**SUPUESTOS**: costo por visita de
+  30.000 ARS y tarifa de 150 ARS/kWh, ambos "provisorios" desde el 20/11, sin derivación en el repo; y **SUPUESTO** de que la
+  cuadrilla no se paga igual cuando no sale: si se paga igual, el costo evitable es casi 0 y no inspeccionar casi nunca
+  conviene).
+- **D6. Elección en validación** con regla fijada antes de correr (`configs/clasificador_umbral_prod_e005.yaml`): por
+  familia (modelo, base) el umbral con mayor `<objetivo>_media` en los 10 pueblos de validación; candidatos: la base sin
+  umbral (0) y la grilla; empate, el menor. Objetivo de `prob`: `recompensa_total`; de `valor`:
+  `recompensa_economica_total` (neto), y además se reporta el que maximiza `resultado_inspecciones_ars` (cobro − costo, el
+  miope). Sensibilidad al costo sin volver a simular (el neto es lineal en el costo):
+  `neto(c) = neto_medio + (costo_visita − c)·inspecciones_media`, para c ∈ {0; 10.000; 30.000; 60.000} ARS (**SUPUESTOS**).
+  `umbral_validacion.csv` trae además las diferencias pareadas (IC95) del elegido contra la base sin umbral y contra
+  `criterio_e0`.
+- **D7. Dónde corre.** Los tests y una corrida chica en la Mac. La corrida real (`prod_e005`, 3 semillas) va a la VM
+  `tanda-robo` cuando termine la tanda: calibración ≈ 6,5 min + grilla ≈ 16 min + bases y referencias ≈ 3 min ≈ 25–30 min
+  en un proceso (`hilos: 2`), sin GPU. Requiere `data/processed/historial/prod_e005`.
+
+**Evidencia (prototipo descartable, solo pueblos de AJUSTE 1000–1011, nunca validación ni test).** Con la logística
+(C = 1) y el GBM de cobro entrenados con 1000–1007:
+- Sobre las visitas del criterio (fuera de muestra, 1008–1011) la logística está bien calibrada: p̂ medio 0,178 contra 0,184
+  real. En vivo, sobre la casa que elige el top-k, sobreestima: `prob` sin revisita da p̂ 0,352 contra 0,264 real (bin ≥ 0,6:
+  0,660 → 0,214); `valor`, p̂·k̂ de 149 kWh contra 83 kWh de cobro real (×1,8). Es la maldición del ganador más un
+  cambio de distribución: hay que calibrar en vivo (por eso la calibración no se ajusta con las visitas del historial).
+- Barrido con calibración isotónica en 1000–1007 y umbrales en 1008–1011 (2 años, media de 4 pueblos, sin IC; solo orienta la
+  grilla; costos de hoy, **SUPUESTOS**):
+
+| base | umbral calibrado | inspecciones | hallazgos | aciertos % | cobro − costo (M ARS) | neto (M ARS) |
+|---|---|---|---|---|---|---|
+| prob | 0 (sin umbral) | 312 | 82,5 | 26,4 | −5,89 | −39,15 |
+| prob | 0,25 | 223 | 60,0 | 26,9 | −3,94 | −39,20 |
+| prob | 0,30 | 72 | 21,8 | 30,4 | −0,98 | −39,57 |
+| valor | 0 | 312 | 72,2 | 23,2 | −5,21 | −38,81 |
+| valor | 75 kWh | 202 | 49,8 | 24,6 | −2,81 | −38,34 |
+| valor | 100 kWh | 75 | 20,5 | 27,4 | −0,40 | −38,70 |
+| valor | 200 kWh (teórico de cobro) | 18,5 | 6,0 | 32,4 | +0,33 | −39,29 |
+
+  Con la recompensa simple no inspeccionar no conviene nunca (la casa elegida siempre tiene P calibrada ≥ 0,2, muy por encima
+  de 1/11). Con la de cobro el umbral miope (200 kWh) corta el 94 % de las inspecciones y deja la caja de las inspecciones en
+  positivo, pero el neto (que cuenta la pérdida del pueblo, que crece si se inspecciona menos) empeora; el mejor neto está
+  en un umbral intermedio de unos 75 kWh. Los aciertos por inspección suben poco (26 a 30–33 %).
+
+**Resultado.** Pendiente de la corrida en la VM: se completa con la tabla de validación (10 pueblos, 3 semillas, totales por
+año; IC95 pareado contra la base) con las columnas política, umbral (unidad), inspecciones por año, ahorradas, hallazgos por
+año, perdidos, hallazgos por inspección, cobro − costo y neto, para `criterio_e0`, la logística `prob` y `valor` sin umbral,
+y el umbral elegido con `recompensa_total`, con el neto a 30.000 ARS y con cobro − costo; más la tabla por decil de
+`calibracion_umbral.csv` y la sensibilidad al costo (umbral elegido e inspecciones por año para 0, 10, 30 y 60 mil ARS).
+Al pie: "Costos y tarifa: SUPUESTOS a confirmar con la cooperativa (#46)". La frase del "terminado cuando" dirá cuántas
+inspecciones ahorra la regla y cuántos hallazgos cuesta.
+
+```bash
+# En la VM, cuando termine la tanda (mismo procedimiento que #44: bundle de la rama, git fetch y checkout recién después de "Tanda completa.").
+python scripts/entrenar_clasificador.py --config configs/clasificador_umbral_prod_e005.yaml
+python scripts/analizar_resultados.py pareada runs/<clasificador_umbral_prod_e005> --contra clf_logistica_prob_sin_revisita \
+  --salida outputs/results/umbral_prod_e005_pareado
+# copiar curva_umbral.csv y umbral_validacion.csv a outputs/results/umbral_prod_e005_{curva,validacion}.csv
+```
+
+**Verificación.** Tests nuevos (21): en `test_pueblo.py` el salto no toca el pueblo ni sortea nada, recompensa económica a mano,
+episodio entero de saltos, índices inválidos y robo por casa; en `test_evaluacion.py` inspecciones, denuncias sin duplicar y
+política que nunca inspecciona; en `test_clasificador.py` umbral `None` igual a 0 (con y sin soporte), calibrado a mano,
+ajuste y pendiente negativa, `puntajes_en_vivo`, grilla, elección y sensibilidad a mano, `.joblib` viejo y el script de
+punta a punta con una corrida chica (no cambian `clasificacion.csv` ni `empates.csv`). Las huellas y todos los tests viejos
+pasan sin cambiar valores esperados. Control bit a bit: la misma corrida chica (historial sintético, `clasificador_e005.yaml`,
+1 semilla) en `main` y en la rama da `metricas.csv`, `clasificacion.csv`, `empates.csv` y `resumen.csv` iguales en las
+columnas viejas (`metricas.csv` suma `inspecciones` y `resumen.csv` suma columnas al final).
+`pytest -q --ignore=tests/test_ecd_uy.py` en un worktree limpio: 457 pasan y 5 errores previos de `pyarrow`;
+`ruff check src scripts tests` limpio.
+
+**Riesgos.**
+- Todo depende de supuestos de costo (**SUPUESTOS** de costo por visita, tarifa y −0,1); los números se presentan como
+  condicionales y la sensibilidad al costo va en la tabla.
+- La calibración en vivo es de la política sin umbral: con umbral, las semanas salteadas cambian la dinámica (menos frenos) y
+  la distribución se corre un poco (efecto de segundo orden).
+- `valor` es lineal y la relación del prototipo es algo cóncava (crudo 97/137/212 → 69/79/107): la tabla por decil de
+  `calibracion_umbral.csv` lo muestra. Si el desvío es grande, la alternativa es Platt para p̂ por un factor de escala para k̂.
+- Se elige entre ≈ 11 umbrales en 10 pueblos de validación: el elegido es optimista y el neto es ruidoso (la pérdida del
+  pueblo domina). Van IC pareados contra la base; la cifra definitiva sale en test con config congelada.
+- Doble uso de los pueblos de ajuste (logística y regresor con las visitas del criterio, calibración con episodios en vivo): 2
+  parámetros sobre ≈ 12.500 puntos, sobreajuste despreciable, anotado igual.
+- `aciertos_pct` pasa a ser por inspección: las selecciones viejas por aciertos (corte de #61, soporte de #63) siguen valiendo
+  porque ahí no hay saltos, pero nada que saltee se puede elegir por aciertos.
+- `info` siempre trae `inspeccion` y `pasos`/`valores.csv` ganan una columna al final: puede romper código externo que compare
+  dicts o columnas exactas (en el repo no hay).
+
+**Pendiente.** PR B (rama `feature/60-iql-no-inspeccionar`): transiciones contrafácticas en `DatasetHistorial`, logit de no
+inspeccionar en las redes e IQL con la acción nueva, comparado en diferencia pareada contra esta regla; la corrida en la VM de
+este PR; congelar (`clasificador_umbral_prod_e005_congelada.yaml`, un valor por base) y correr test una sola vez; confirmar
+costo, tarifa y si la cuadrilla se paga igual con la cooperativa (#46). `PoliticaConRegistro` y `analizar_comportamiento.py`
+no manejan saltos todavía.

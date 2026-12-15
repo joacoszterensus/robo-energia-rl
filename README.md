@@ -137,7 +137,8 @@ de mirar (detalle en la [bitácora](docs/bitacora.md)).
 | Freno al hallado y retorno | 26 semanas y 0,5 | supuesto | `pueblo_produccion.yaml` |
 | Vecinos | 3 hallazgos frenan 1 vecino 8 semanas | Rincke y Traxler (2011) | `pueblo_produccion.yaml` |
 | Cobro retroactivo | 12 meses, 50 % | supuesto | `pueblo_produccion.yaml` |
-| Tarifa y costo de visita | 150 ARS/kWh y 30.000 ARS | supuesto provisorio | `pueblo_produccion.yaml` |
+| Tarifa y costo de visita | 150 ARS/kWh y 30.000 ARS | supuesto provisorio; deciden el umbral de no inspeccionar (#60) | `pueblo_produccion.yaml` |
+| Penalidad por visita sin hallazgo | −0,1 | supuesto de diseño, umbral 1/11 (#60) | `pueblo.py` |
 
 ## Reparto
 
@@ -399,6 +400,27 @@ solo la fila de cada familia que figura en `soporte_validacion.csv`. Ojo con los
 semanas el criterio con ε = 0 empata en muchas casas y `top_n` deja más de N casas en ≈ 8 % de los pasos (hasta
 2000); en esos pasos la variante actúa como el clasificador solo.
 
+**No inspeccionar (#60).** La acción `n_casas` (el índice que sigue a la última casa) deja el lugar de la semana sin
+usar: no cambia el registro de las casas ni sortea nada, la recompensa es 0 más la pérdida imputada (no se paga la visita).
+`visitas` sigue contando los lugares (156 por año) e `inspecciones` las que revisaron una casa; `aciertos_pct` es hallazgos
+por inspección y el costo de visitas se cobra por inspección. Ningún criterio ni modelo existente la usa: solo la regla de
+umbral. Con un bloque `no_inspeccionar` en la config (`configs/clasificador_umbral_prod_e005.yaml`), la política
+`<base>_sin_revisita` elige la casa como siempre y la inspecciona solo si su puntaje calibrado llega al umbral. La
+calibración (Platt para `prob`, recta para `valor`) se ajusta en vivo en los pueblos de ajuste y el umbral se elige en
+validación (nada mira test). Los umbrales teóricos son **SUPUESTOS** a confirmar con la cooperativa (#46): 1/11 para la
+recompensa simple (por la penalidad de −0,1) y `costo_visita / tarifa_kwh` = 30.000 / 150 = 200 kWh para el cobro (por el
+costo de visita y la tarifa provisorios; si la cuadrilla se paga igual cuando no sale, el costo evitable es casi 0).
+
+```bash
+python scripts/entrenar_clasificador.py --config configs/clasificador_umbral_prod_e005.yaml   # en la VM, no en la Mac
+python scripts/analizar_resultados.py pareada runs/<clasificador_umbral_prod_e005> --contra clf_logistica_prob_sin_revisita
+```
+
+Deja `calibracion_umbral.csv` (por decil: puntaje crudo, calibrado y real), `curva_umbral.csv` (inspecciones, hallazgos y
+neto según el umbral) y `umbral_validacion.csv` (umbral elegido por familia, con la sensibilidad al costo por visita y las
+diferencias pareadas contra la base y contra `criterio_e0`). Las políticas se llaman
+`clf_<tipo>_<base>_u<umbral>_sin_revisita`. En test, cada lista de umbrales lleva un solo valor. Sin el bloque nada cambia.
+
 ## Reglas escritas a mano
 
 ¿Alcanza con una regla que mire lo mismo que IQL? `scripts/evaluar_reglas.py` evalúa el criterio
@@ -420,7 +442,7 @@ exploración (20,2 %); IQL muestreada acierta 30,1 %.
 El ambiente devuelve una observación con una fila por casa, una máscara de casas
 disponibles y las visitas restantes de la semana. Cada llamada a `step(casa)`
 devuelve también la recompensa, el descuento del paso, el indicador de fin y un
-diccionario de diagnóstico. La política recibe únicamente la observación. El
+diccionario de diagnóstico. `step(n_casas)` es la acción de no inspeccionar (#60): consume el lugar sin tocar nada más. La política recibe únicamente la observación. El
 contrato completo y los campos de una transición offline están en
 [`pueblo.py`](src/robo_energia/pueblo.py).
 
