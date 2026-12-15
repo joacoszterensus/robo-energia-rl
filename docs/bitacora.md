@@ -1815,3 +1815,103 @@ este PR; congelar (`clasificador_umbral_prod_e005_congelada.yaml`, un valor por 
 sacarla de `bases`, porque la base sin umbral ya se evalúa sola) y correr test una sola vez; confirmar
 costo, tarifa y si la cuadrilla se paga igual con la cooperativa (#46). `PoliticaConRegistro` y `analizar_comportamiento.py`
 no manejan saltos todavía.
+
+### 2026-12-15 — No inspeccionar con IQL: transiciones contrafácticas (#60, parte 2)
+
+**Síntoma.** El historial nunca saltea un lugar, así que ni AWR ni Q pueden aprender la acción de no inspeccionar: la
+regla del PR A (umbral calibrado) es la única forma de saltear, y queda afuera de lo que IQL podría descubrir.
+
+**Decisión** (rama `feature/60b-iql-no-inspeccionar`, apilada sobre el PR A, #73).
+- **Transiciones contrafácticas pareadas, no filas sueltas.** Cada transición real trae su gemela
+  `(s, no, r_no, s′_no)` con la misma `s`, `γ` y `done`. `len(dataset)` no cambia, los lotes reales salen idénticos a los de
+  IQL sin la acción con la misma semilla (la comparación contra el control es pareada también en los datos) y Q(s, no) sale
+  del mismo resumen del pueblo que Q(s, a); no hay una proporción arbitraria de saltos.
+- **s′ contrafáctica del historial, sin volver a simular.** Dentro de la semana: la misma foto con las marcas de los lugares
+  previos y una visita menos. En el último lugar: la foto de la semana siguiente con el registro de esa casa y de su zona sin
+  esa inspección (`registro_sin_inspeccion`: memoria, años desde el hallazgo y tasa de la zona, en float64 como el
+  simulador). No se excluyen las transiciones con hallazgo en el último lugar: excluirlas seleccionaría estados por la
+  etiqueta a cambio de casi nada.
+- **Recompensa del salto:** 0 para `simple` y `cobro`; `−tarifa·pérdida_imputada` para `economica`; misma escala, calculada
+  solo con las transiciones reales.
+- **IQL:** Q(s, no) por TD con V(s′_no); V es el expectil de max(Q_obj(s, a), Q_obj(s, no)) (el salto tiene soporte en todos
+  los estados, así que el máximo no extrapola; el expectil de una mezcla de filas dependería de una proporción arbitraria
+  de saltos y cambiaría la escala de V respecto del control); AWR sobre N + 1 logits con el peso del salto aparte. La
+  candidata principal es argmax Q sobre N + 1 (`<m>_argmax_q_sin_revisita`): el umbral aprendido. Peso 1 para el salto y sin
+  perilla.
+- **Redes:** `cabeza_no = _mlp(h + 1, h, 1)` sobre el contexto del resumen, creada después de `cabeza`, solo con
+  `con_no_inspeccionar`; sin la opción el `state_dict` y las salidas no cambian. `cargar_modelo` la reconstruye desde
+  `params`.
+- **Corte por recompensa:** `recompensa_total` y `recompensa_economica_total` entran a `METRICAS_CORTE`. Simple:
+  `recompensa_total`, tolerancia 1,7 (0,5 puntos de aciertos a 312 inspecciones, 0,005 · 312 · 1,1). Cobro: neto,
+  tolerancia 100.000 ARS (1,56 hallazgos × 412 kWh × 150 ARS/kWh ≈ 96.000). Regla de borde: si el corte cae en 1.000, se
+  agrega una corrida con cortes cada 250 hasta 2.000.
+- **Configs:** `prod_e005_no_inspeccionar.yaml` (simple, `iql` e `iql_no`) y `prod_e005_no_inspeccionar_cobro.yaml`
+  (`iql_cobro` e `iql_cobro_no`), 20.000 pasos con cortes cada 1.000, 6 procesos de 1 hilo.
+- **Comparación en validación:** `METRICAS_PAREADAS` y `METRICAS_CONTRA_CLASIFICADORES` suman `hallazgos`, `inspecciones`
+  y el neto (y `resultado_inspecciones_ars` contra los clasificadores), todo como diferencia pareada por pueblo con IC95.
+
+**Evidencia** (prototipos descartables sobre los 40 pueblos de ajuste de producción, sin mirar validación ni test).
+Repitiendo cada paso con `copy.deepcopy` del pueblo y `step(n_casas)` contra la s′ armada solo con el historial:
+
+| clase de paso | cantidad | % | s′ distinta del simulador |
+|---|---:|---:|---:|
+| dentro de la semana (lugares 1 y 2) | 8.320 | 66,7 | 0 |
+| último lugar, la inspección real no encontró | 3.473 | 27,8 | 0 |
+| último lugar, la inspección real encontró | 647 | 5,2 | 3 (0,46 % de esa clase) |
+| último paso del episodio | 40 | 0,3 | 0 |
+
+Las 3 diferencias son de una sola casa y solo en `denuncia_semana`, `denuncias_4_semanas` y `denuncias_12_semanas` de la
+semana siguiente (0,024 % de todas las contrafácticas): con `factura_mes_cerrado: true` la factura, el balance y el
+cambio de consumo visibles son de meses ya cerrados, y lo único latente son las denuncias, que usan el mismo uniforme por
+casa y semana. Con `factura_mes_cerrado: false` (pueblo chico de los tests) las transiciones con hallazgo en el último lugar
+difieren además en `consumo_facturado_kwh` y en el promedio del transformador; las demás siguen exactas. Recompensa
+contrafáctica: `r_simple = 0` y `cobro_kwh = 0` en los 312 pasos probados, y la fórmula de la económica coincide con el
+simulador (1,8·10⁻¹² ARS). En el repo, `cobro` es `tarifa·cobro_kwh − costo_visita` y no incluye la pérdida del pueblo, por eso
+su contrafáctica es 0.
+
+**Resultado.** Pendiente de la VM (`TRABAJOS=6 bash scripts/tanda.sh configs/prod_e005_no_inspeccionar.yaml
+configs/prod_e005_no_inspeccionar_cobro.yaml`, ≈ 2,7 h las dos). Se completa con la tabla de validación por recompensa:
+
+| política | corte | inspecciones/año | salteadas/año | hallazgos/año | hallazgos por inspección | cobro − costo | neto |
+|---|---|---|---|---|---|---|---|
+
+con IC95 pareado contra IQL sin la acción y contra la regla elegida del PR A (`clf_logistica_prob_u*_sin_revisita` para la
+simple, `clf_logistica_valor_u*_sin_revisita` para cobro), y la frase del "terminado cuando": cuántas inspecciones ahorra IQL
+y cuántos hallazgos cuesta, contra la regla. Costos y tarifa: SUPUESTOS a confirmar con la cooperativa (#46). Si IQL rinde
+igual que la regla, conviene quedarse con la regla.
+
+**Verificación.** Tests nuevos (39): `registro_sin_inspeccion` a mano; la gemela contra el simulador (con `copy.deepcopy` y
+`step(n_casas)`, en tres combinaciones de historia de la casa y factura del mes cerrada, con y sin `truncar_final`, y las
+tres clases de paso presentes); lote por defecto sin cambios; recompensa contrafáctica; cabeza de no inspeccionar en las
+redes (`state_dict`, parámetros comunes, `puntaje_de`, logits); objetivo de Q, V con el máximo, entrenamiento de las cabezas,
+políticas que saltean y checkpoint; corte por recompensa; columnas nuevas de la pareada; las dos configs corriendo de punta a
+punta en un historial chico. Las huellas y todos los tests viejos pasan sin cambiar valores esperados; solo cambia el conteo
+de configs `prod_*` (6 a 8). `pytest -q --ignore=tests/test_ecd_uy.py` en un worktree limpio: 497 pasan y 5 errores previos
+de `pyarrow`; `ruff check src scripts tests` limpio. Control bit a bit: la misma corrida chica (historial sintético con
+historia de la casa y cambio de consumo, `prod_e005.yaml` con bc, dqn e iql, 40 pasos, cortes cada 20) en
+`feature/60-no-inspeccionar` y en esta rama da `analizar_resultados.py iguales` sin diferencias (modelos, checkpoints, CSV de
+entrenamiento, métricas, valores, resumen y cortes). Además, el `iql` de una config con `iql` e `iql_no` es igual
+tensor a tensor al de la config sin `iql_no`.
+
+**Riesgos.**
+- argmax Q compara Q(s, no), que está dentro de la distribución, con el máximo de Q sobre 2000 casas, que incluye casas que
+  el criterio nunca eligió y se sobreestima (maldición del ganador): puede saltear de menos de lo conveniente. La métrica
+  que importa es `inspecciones` en validación; `frac_no_mejor` de `entrenamiento.csv` compara contra la acción del historial.
+- La s′ del salto dentro de la semana (marcas + visitas = V − 1) no aparece en el historial: V extrapola un poco. Dos saltos
+  seguidos nunca aparecen en los datos.
+- V con máximo sesga un poco hacia arriba y su escala puede diferir del control: E2 (`valores.csv`) no es comparable entre
+  `iql` e `iql_no`, y en los pasos salteados `v` y `q` quedan en NaN. La cabeza nueva consume números del generador al
+  crearse, así que, con la misma semilla, las redes que se crean después arrancan distinto que en el control.
+- La muestreada (AWR) arranca con 50 % de "no" (una acción real y un salto por estado con el mismo peso); con β = 10 puede
+  saltear de más. Por eso la candidata es argmax Q.
+- La recompensa de cobro no ve la pérdida del pueblo: IQL con cobro puede aprender a saltear casi todo, como el umbral miope
+  del PR A. El corte por neto lo mitiga.
+- Aproximación con hallazgo en el último lugar: ver la tabla; queda en el docstring y en el test.
+- Selección optimista (20 cortes × 6 políticas en 10 pueblos de validación) y todo depende de los supuestos de costo (#46).
+- `pareada` suma columnas (`hallazgos`, `inspecciones`, neto) y la tabla markdown de IQL contra clasificadores sigue con
+  sus tres columnas; las nuevas van en el CSV `_iql_vs_clasificadores.csv`.
+
+**Pendiente.** La corrida en la VM y la tabla de arriba; congelar la config ganadora
+(`prod_e005_no_inspeccionar*_congelada.yaml`, con `metodos.<m>.pasos` = el corte, `cada_checkpoint: null`, `congelada: true`)
+y correr test una sola vez junto con la regla congelada del PR A; BC y DQN con la acción, estados "después de un salto" y una
+perilla de peso para las contrafácticas quedan fuera; `PoliticaConRegistro` y `analizar_comportamiento.py` no manejan saltos.
