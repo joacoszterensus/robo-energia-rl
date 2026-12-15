@@ -141,7 +141,10 @@ def test_sin_cabeza_no_el_state_dict_es_el_de_siempre():
     assert red.cabeza_no is None
     for clave in red.state_dict():
         assert "cabeza_no" not in clave
-    assert sum(p.numel() for p in red.parameters()) == sum(p.numel() for p in RedQ(8).parameters())
+    parametros = 0
+    for parametro in red.parameters():
+        parametros += parametro.numel()
+    assert parametros == 25_537  # h = 64, F = 8: φ (4.736) + ρ (12.416) + cabeza (8.385), como antes de #60
     for clave in RedPolitica(8).state_dict():
         assert "cabeza_no" not in clave
 

@@ -11,7 +11,7 @@ from robo_energia.metodos import (
     ConfigDQN, ConfigIQL, DQNOffline, IQL,
 )
 from robo_energia.metodos.comun import (
-    a_tensores, elegir_maximo, entrenar, rng_desempate, PoliticaGreedy, PoliticaMuestreada,
+    a_tensores, elegir_maximo, entrenar, rng_desempate, PoliticaGreedy, PoliticaMuestreada, PoliticaSinRevisita,
 )
 from robo_energia.metodos.iql import pesos_awr
 from robo_energia.pueblo import Observacion, Transicion
@@ -501,9 +501,8 @@ def _obs_para_no():
 
 
 def test_politica_q_saltea_si_la_cabeza_no_domina():
-    from robo_energia.metodos.comun import PoliticaSinRevisita
-
     obs = _obs_para_no()
+    obs.features[0, 0] = 0.5  # la casa 0 tiene memoria: el filtro de revisita la quita
     for valor, saltea in ((1e3, True), (-1e3, False)):
         iql = _iql_con_no()
         _fijar_puntaje_no(iql.q1, valor)
@@ -512,6 +511,8 @@ def test_politica_q_saltea_si_la_cabeza_no_domina():
             eleccion = politica.elegir(obs)
             assert (eleccion == _N_CASAS_NO) == saltea
             assert 0 <= eleccion <= _N_CASAS_NO
+            if not saltea and isinstance(politica, PoliticaSinRevisita):
+                assert eleccion != 0
 
 
 def test_muestreada_puede_no_inspeccionar():

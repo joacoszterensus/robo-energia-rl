@@ -575,8 +575,9 @@ class DatasetHistorial:
     misma `s`, `γ` y `done`. La s′ es la misma semana sin la marca del paso, o la foto de la semana siguiente con
     el registro de esa casa y de su zona sin esa inspección (`registro_sin_inspeccion`). Es exacta salvo, cuando
     el último lugar de la semana encontró un ladrón, lo latente de la semana siguiente que no depende de la
-    inspección pero sí de que el ladrón siga robando: las denuncias de esa casa (0,024 % de las gemelas en
-    producción) y, sin `factura_mes_cerrado`, la factura del mes que abre. La recompensa es 0 con `simple` y
+    inspección pero sí de que el ladrón siga robando: las denuncias de la semana siguiente (de esa casa y, por el
+    efecto vecinos y los frenos, de alguna otra; 0,024 % de las gemelas en producción) y, sin `factura_mes_cerrado`,
+    la factura del mes que abre. Sacar el hallazgo cambia el contador de la zona y el consumo de `_rng_dinamica`. La recompensa es 0 con `simple` y
     `cobro`, y `−tarifa·pérdida` con `economica`; se multiplica por la misma escala, que se calcula solo con las
     transiciones reales.
     """

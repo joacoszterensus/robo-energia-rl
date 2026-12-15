@@ -6,8 +6,9 @@
 # 20.000 pasos con cortes cada 1.000 (ver prod_e005_no_inspeccionar). El corte va por el resultado neto
 # (recompensa_economica_total), el mismo objetivo con el que el PR A eligió el umbral de `valor`: los dos brazos se
 # eligen con el mismo criterio. Tolerancia 100.000 ARS ≈ 0,5 puntos de aciertos a 312 inspecciones: 1,56 hallazgos ×
-# 412 kWh por hallazgo (E6, IQL con cobro) × 150 ARS/kWh ≈ 96.000. SUPUESTOS: tarifa y costo de la visita
-# provisorios, a confirmar con la cooperativa (#46). Regla fijada antes de mirar la validación: si el corte elegido
+# 412 kWh por hallazgo (el de IQL con cobro en E6; con el criterio del historial prod_e005 serían 302 kWh y la
+# tolerancia, unos 71.000 ARS) × 150 ARS/kWh ≈ 96.000. SUPUESTO (fijado antes de validación): tarifa y costo de la
+# visita provisorios, a confirmar con la cooperativa (#46). Regla fijada antes de mirar la validación: si el corte elegido
 # cae en 1.000 (borde), se agrega una corrida con cortes cada 250 hasta 2.000 y se anota en la bitácora.
 # Los nombres de los métodos son distintos a los de la config con la simple, así `analizar_resultados.py pareada`
 # puede juntar las dos corridas sin colisión de nombres de política.
@@ -20,7 +21,7 @@ escala_recompensa: null   # iguala el desvío de la simple con los pueblos de aj
 semillas: [0, 1, 2]
 dispositivo: cuda      # la tanda corre en la máquina con GPU; en la Mac se prueba con --dispositivo cpu
 hilos: 1               # 6 procesos × 1 hilo en 8 vCPU
-trabajos: 6            # iql_cobro e iql_cobro_no × 3 semillas a la vez
+trabajos: 6            # iql_cobro e iql_cobro_no × 3 semillas a la vez (lanzar con TRABAJOS=6 bash scripts/tanda.sh …)
 entrenamiento:
   pasos: 20000
   tam_lote: 64

@@ -26,6 +26,7 @@ METRICAS_PAREADAS = {
     "hallazgos": ("Hallazgos", "casas"),  # #60: las tres solo aparecen si la referencia tiene datos
     "inspecciones": ("Inspecciones", "visitas"),
     "recompensa_economica_total": ("Resultado neto (ARS)", "ARS"),
+    "resultado_inspecciones_ars": ("Resultado de inspecciones (ARS)", "ARS"),
 }
 METRICAS_CONTRA_CLASIFICADORES = (
     "aciertos_pct", "infractores_distintos", "recompensa_economica_total",

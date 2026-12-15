@@ -390,6 +390,7 @@ def test_pareada_trae_hallazgos_e_inspecciones(tmp_path):
     tabla = pd.read_csv(tmp_path / "s" / "n.csv").set_index("politica")
     assert tabla.loc["iql_muestreada", "hallazgos_media"] == pytest.approx(12.25)
     assert tabla.loc["iql_muestreada", "inspecciones_dif"] == pytest.approx(0.0)
+    assert tabla.loc["iql_muestreada", "resultado_inspecciones_ars_media"] == pytest.approx(24.5e3)
     contra = pd.read_csv(tmp_path / "s" / "n_iql_vs_clasificadores.csv")
     for columna in ("hallazgos_dif", "inspecciones_dif", "resultado_inspecciones_ars_dif"):
         assert columna in contra and np.isfinite(contra.loc[0, columna])

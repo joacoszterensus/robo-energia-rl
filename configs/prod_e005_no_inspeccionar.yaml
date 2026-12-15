@@ -4,7 +4,7 @@
 # 20.000 pasos con cortes cada 1.000: en la tanda el mejor corte de IQL cayó en el borde de la grilla (5.000) y a
 # 100.000 empeora. Corte por recompensa_total (Σ r_simple), no por aciertos: con saltos los aciertos por
 # inspección se inflan inspeccionando poco. Tolerancia 1,7 = 0,5 puntos de aciertos a 312 inspecciones
-# (0,005 · 312 · 1,1): la regla de #61 en esta unidad. Regla fijada antes de mirar la validación: si el corte
+# (0,005 · 312 · 1,1): la regla de #61 en esta unidad. SUPUESTO (fijado antes de validación). Regla fijada antes de mirar la validación: si el corte
 # elegido cae en 1.000 (borde), se agrega una corrida con cortes cada 250 hasta 2.000 y se anota en la bitácora.
 nombre: prod_e005_no_inspeccionar
 historial: data/processed/historial/prod_e005
@@ -14,7 +14,7 @@ recompensa: simple
 semillas: [0, 1, 2]
 dispositivo: cuda      # la tanda corre en la máquina con GPU; en la Mac se prueba con --dispositivo cpu
 hilos: 1               # 6 procesos × 1 hilo en 8 vCPU
-trabajos: 6            # iql e iql_no × 3 semillas a la vez
+trabajos: 6            # iql e iql_no × 3 semillas a la vez (lanzar con TRABAJOS=6 bash scripts/tanda.sh …)
 entrenamiento:
   pasos: 20000
   tam_lote: 64

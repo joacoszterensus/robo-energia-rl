@@ -327,7 +327,8 @@ normalizacion:
 **No inspeccionar con IQL (#60, parte 2).** `metodos.<m>.no_inspeccionar: true` (solo IQL) agrega la acción `n_casas` a
 las redes y entrena con las transiciones contrafácticas de `DatasetHistorial(contrafacticas=True)`: cada transición real
 trae su gemela `(s, no inspeccionar, r, s′)` con la misma `s`, `γ` y `done`, armada solo con el historial. Es exacta salvo,
-con hallazgo en el último lugar de la semana, lo latente de la semana siguiente (denuncias de esa casa: 0,024 % de las
+con hallazgo en el último lugar de la semana, lo latente de la semana siguiente (denuncias de la semana siguiente, de esa casa y, por el
+efecto vecinos y los frenos, de alguna otra; sacar el hallazgo cambia el contador de la zona y el consumo de `_rng_dinamica`: 0,024 % de las
 gemelas en producción; sin `factura_mes_cerrado`, también la factura del mes que abre). La cabeza de no inspeccionar sale
 del resumen del pueblo; V es el expectil de max(Q(s, a), Q(s, no)); `<m>_argmax_q_sin_revisita` es el umbral aprendido: salta
 si Q(s, no) supera a la mejor casa. El corte de estas configs va por `recompensa_total` (simple) o

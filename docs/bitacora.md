@@ -1843,7 +1843,9 @@ regla del PR A (umbral calibrado) es la única forma de saltear, y queda afuera 
   `params`.
 - **Corte por recompensa:** `recompensa_total` y `recompensa_economica_total` entran a `METRICAS_CORTE`. Simple:
   `recompensa_total`, tolerancia 1,7 (0,5 puntos de aciertos a 312 inspecciones, 0,005 · 312 · 1,1). Cobro: neto,
-  tolerancia 100.000 ARS (1,56 hallazgos × 412 kWh × 150 ARS/kWh ≈ 96.000). Regla de borde: si el corte cae en 1.000, se
+  tolerancia 100.000 ARS (1,56 hallazgos × 412 kWh × 150 ARS/kWh ≈ 96.000; los 412 kWh son los de IQL con cobro en E6, con
+  el criterio del historial `prod_e005` serían 302 kWh y unos 71.000 ARS). Las dos tolerancias son SUPUESTOS fijados antes
+  de mirar validación y no se cambian. Regla de borde: si el corte cae en 1.000, se
   agrega una corrida con cortes cada 250 hasta 2.000.
 - **Configs:** `prod_e005_no_inspeccionar.yaml` (simple, `iql` e `iql_no`) y `prod_e005_no_inspeccionar_cobro.yaml`
   (`iql_cobro` e `iql_cobro_no`), 20.000 pasos con cortes cada 1.000, 6 procesos de 1 hilo.
@@ -1860,8 +1862,9 @@ Repitiendo cada paso con `copy.deepcopy` del pueblo y `step(n_casas)` contra la 
 | último lugar, la inspección real encontró | 647 | 5,2 | 3 (0,46 % de esa clase) |
 | último paso del episodio | 40 | 0,3 | 0 |
 
-Las 3 diferencias son de una sola casa y solo en `denuncia_semana`, `denuncias_4_semanas` y `denuncias_12_semanas` de la
-semana siguiente (0,024 % de todas las contrafácticas): con `factura_mes_cerrado: true` la factura, el balance y el
+Las 3 diferencias son solo en `denuncia_semana`, `denuncias_4_semanas` y `denuncias_12_semanas` de la semana siguiente
+(de esa casa y, por el efecto vecinos y los frenos, de alguna otra; sacar el hallazgo cambia el contador de la zona y el
+consumo de `_rng_dinamica`; 0,024 % de todas las contrafácticas): con `factura_mes_cerrado: true` la factura, el balance y el
 cambio de consumo visibles son de meses ya cerrados, y lo único latente son las denuncias, que usan el mismo uniforme por
 casa y semana. Con `factura_mes_cerrado: false` (pueblo chico de los tests) las transiciones con hallazgo en el último lugar
 difieren además en `consumo_facturado_kwh` y en el promedio del transformador; las demás siguen exactas. Recompensa
@@ -1902,6 +1905,13 @@ tensor a tensor al de la config sin `iql_no`.
 - V con máximo sesga un poco hacia arriba y su escala puede diferir del control: E2 (`valores.csv`) no es comparable entre
   `iql` e `iql_no`, y en los pasos salteados `v` y `q` quedan en NaN. La cabeza nueva consume números del generador al
   crearse, así que, con la misma semilla, las redes que se crean después arrancan distinto que en el control.
+- **Expectativa con `cobro` (I1).** Se espera que IQL con `cobro` saltee casi todo y repita el umbral miope del PR A. Medido
+  en 20 pueblos de ajuste de `prod_e005`: P(hallazgo) del criterio 0,19; cobro medio por hallazgo 302 kWh (unos 45.250 ARS);
+  el equilibrio miope frente a 30.000 ARS por visita es P ≈ 0,66; además el cobro retroactivo premia dejar robar. Plan para la
+  VM: mirar `inspecciones` y `frac_no_mejor` en el primer corte de `iql_cobro_no` y cortar la corrida si ya saltea el 100 %.
+- **La greedy de π (I2).** `<m>_no_greedy` también queda sesgada hacia no inspeccionar: AWR da π(no|s) ≈ w_no/(w_a + w_no)
+  ≈ 0,5 y la masa de las casas se reparte entre casas parecidas. No es candidata: solo lo son argmax Q sobre N + 1 y su
+  variante sin revisita.
 - La muestreada (AWR) arranca con 50 % de "no" (una acción real y un salto por estado con el mismo peso); con β = 10 puede
   saltear de más. Por eso la candidata es argmax Q.
 - La recompensa de cobro no ve la pérdida del pueblo: IQL con cobro puede aprender a saltear casi todo, como el umbral miope

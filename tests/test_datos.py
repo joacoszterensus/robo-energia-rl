@@ -170,7 +170,6 @@ def test_lote_sin_contrafacticas_tiene_none_y_a_los_respeta():
     assert con.a("cpu").sig_casas_no.shape == (2, 3, 4)
 
 
-
 def test_dataset_normalizado_normaliza_sig_casas_no(historial):
     carpeta, nombres = historial
     _, norm = _ajustar(carpeta, nombres)
