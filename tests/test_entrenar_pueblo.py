@@ -289,6 +289,11 @@ def test_armar_tareas_rechaza_corte_invalido():
             modulo.armar_tareas(config, Path("hist"), Path("corrida"), "cpu")
 
 
+@pytest.mark.parametrize("metrica", ["recompensa_total", "recompensa_economica_total"])
+def test_validar_corte_acepta_las_metricas_de_recompensa(metrica):
+    modulo.validar_corte({"metrica": metrica, "tolerancia": 1.7})
+
+
 def test_pasos_por_metodo():
     config = yaml.safe_load((RAIZ / "configs" / "pueblo_e005.yaml").read_text(encoding="utf-8"))
     config.update(

@@ -23,8 +23,14 @@ METRICAS_PAREADAS = {
     "infractores_distintos": ("Infractores distintos", "casas"),
     "pct_tramos_encontrados": ("Tramos de robo encontrados (%)", "puntos"),
     "semanas_hasta_encontrar_censurada": ("Demora censurada (semanas)", "semanas"),
+    "hallazgos": ("Hallazgos", "casas"),  # #60: las tres solo aparecen si la referencia tiene datos
+    "inspecciones": ("Inspecciones", "visitas"),
+    "recompensa_economica_total": ("Resultado neto (ARS)", "ARS"),
 }
-METRICAS_CONTRA_CLASIFICADORES = ("aciertos_pct", "infractores_distintos", "recompensa_economica_total")
+METRICAS_CONTRA_CLASIFICADORES = (
+    "aciertos_pct", "infractores_distintos", "recompensa_economica_total",
+    "hallazgos", "inspecciones", "resultado_inspecciones_ars",
+)
 METRICAS_RECOMPENSA = {
     "aciertos_pct": "Aciertos cada 100 inspecciones",
     "cobro_kwh_total": "Cobro (kWh)",

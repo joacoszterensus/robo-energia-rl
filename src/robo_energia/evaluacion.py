@@ -41,7 +41,10 @@ METRICAS_RESUMEN = _METRICAS_ANTERIORES + (
     "pct_hallazgos_conexion_directa", "pct_tramos_terminados_solos",
     "inspecciones", "hallazgos", "recompensa_total",
 )
-METRICAS_CORTE = ("aciertos_pct", "infractores_distintos", "resultado_inspecciones_ars")
+METRICAS_CORTE = (
+    "aciertos_pct", "infractores_distintos", "resultado_inspecciones_ars",
+    "recompensa_total", "recompensa_economica_total",  # #60: con saltos el corte va por recompensa, no por aciertos
+)
 METRICA_CORTE = "aciertos_pct"  # métrica y tolerancia por defecto de la regla de corte (#61)
 TOLERANCIA_CORTE = 0.5
 SEMANAS_CENSURA = 104  # demora que se le asigna a un tramo que nunca se encontró (dos años)
@@ -523,7 +526,7 @@ def resumir_por_paso(metricas: Sequence[Mapping]) -> list[dict]:
 def elegir_corte(curva: Sequence[Mapping], metrica: str, tolerancia: float) -> list[dict]:
     """Por política, el primer paso cuya media de `metrica` queda a `tolerancia` o menos del máximo de la curva.
 
-    Prefiere menos pasos y no persigue un máximo aislado. Las tres métricas permitidas son "más es mejor".
+    Prefiere menos pasos y no persigue un máximo aislado. Las cinco métricas permitidas son "más es mejor".
     """
     if metrica not in METRICAS_CORTE:
         raise ValueError(f"La métrica del corte debe ser una de {METRICAS_CORTE}, no {metrica!r}.")

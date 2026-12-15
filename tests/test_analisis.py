@@ -377,6 +377,24 @@ def test_pareada_con_corte_usa_el_corte_de_iql(tmp_path):
     assert contra.loc[0, "aciertos_pct_dif"] == pytest.approx(10.0)  # 25 − 15, no 30 − 15
 
 
+def test_pareada_trae_hallazgos_e_inspecciones(tmp_path):
+    a, b = _corridas_pareadas(tmp_path)
+    for carpeta in (a, b):
+        filas = pd.read_csv(carpeta / "metricas.csv").to_dict("records")
+        for fila in filas:
+            fila["hallazgos"] = fila["aciertos_pct"] / 2
+            fila["inspecciones"] = 100
+            fila["resultado_inspecciones_ars"] = fila["aciertos_pct"] * 1e3
+        pd.DataFrame(filas).to_csv(carpeta / "metricas.csv", index=False)
+    _cargar_script().main(["pareada", str(a), str(b), "--salida", str(tmp_path / "s" / "n")])
+    tabla = pd.read_csv(tmp_path / "s" / "n.csv").set_index("politica")
+    assert tabla.loc["iql_muestreada", "hallazgos_media"] == pytest.approx(12.25)
+    assert tabla.loc["iql_muestreada", "inspecciones_dif"] == pytest.approx(0.0)
+    contra = pd.read_csv(tmp_path / "s" / "n_iql_vs_clasificadores.csv")
+    for columna in ("hallazgos_dif", "inspecciones_dif", "resultado_inspecciones_ars_dif"):
+        assert columna in contra and np.isfinite(contra.loc[0, columna])
+
+
 def test_metricas_en_corte_sin_el_paso_elegido_falla(tmp_path):
     carpeta = _corrida_con_cortes(tmp_path)
     pd.DataFrame([{"politica": "iql_muestreada", "paso_elegido": 777}]).to_csv(carpeta / "corte_validacion.csv", index=False)
