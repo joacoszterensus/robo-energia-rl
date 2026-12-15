@@ -4,6 +4,7 @@ Uso:
     python scripts/analizar_resultados.py figuras
     python scripts/analizar_resultados.py figuras --corridas runs/<corrida> [runs/<otra> ...] --salida outputs
     python scripts/analizar_resultados.py pareada runs/<pueblo_e005> runs/<clasificador_e005>
+    python scripts/analizar_resultados.py pareada runs/<prod_e005> runs/<clasificador_prod_e005> --corte --todos-los-clasificadores
     python scripts/analizar_resultados.py recompensas runs/<e6_simple> runs/<e6_cobro> runs/<e6_economica>
     python scripts/analizar_resultados.py iguales runs/<corrida_a> runs/<corrida_b>
 
@@ -15,7 +16,9 @@ curvas de entrenamiento). Las figuras sin datos suficientes se saltean; una corr
 para cada política, da la media absoluta y la diferencia contra `--contra` (por defecto `criterio_e0`, el criterio sin azar, ε = 0) con su IC95 de
 Student sobre los pueblos evaluados (se promedian antes las semillas de modelo de cada pueblo). Escribe `<salida>.csv`,
 `<salida>.md` y, con una política IQL y clasificadores `clf_*_sin_revisita`,
-`<salida>_iql_vs_clasificadores.csv`.
+`<salida>_iql_vs_clasificadores.csv` (aciertos, infractores distintos y resultado neto). `--corte` toma, para las
+políticas con corte elegido en validación (IQL), las métricas de ese corte en vez del modelo final;
+`--todos-los-clasificadores` compara también contra los `clf_*` sin la regla de no revisitar (#63).
 
 `recompensas` compara IQL muestreada con cada recompensa (una corrida de E6 por recompensa; si se repite,
 vale la última) y las referencias de la primera, y escribe `outputs/results/e6_recompensa.csv`.
@@ -62,6 +65,15 @@ def construir_parser() -> argparse.ArgumentParser:
     pareada.add_argument("--contra", default=COMPARADOR_PRINCIPAL, help="política de referencia de las diferencias")
     pareada.add_argument("--iql", default="iql_muestreada", help="política que se compara con los clasificadores")
     pareada.add_argument("--salida", default=str(RAIZ / "outputs" / "results" / "e1_pareado"), help="ruta sin extensión")
+    pareada.add_argument(
+        "--corte", action="store_true",
+        help="para las políticas con corte elegido en validación, usa las métricas de ese corte "
+        "(cortes_metricas.csv) en vez del modelo final",
+    )
+    pareada.add_argument(
+        "--todos-los-clasificadores", action="store_true",
+        help="compara contra todos los clf_*, no solo los _sin_revisita",
+    )
 
     recompensas = comandos.add_parser("recompensas", help="IQL muestreada con cada recompensa (E6)")
     recompensas.add_argument("corridas", nargs="+", type=Path, help="carpetas con config.yaml y resumen.csv")
@@ -234,11 +246,13 @@ def analizar_pareada(args: argparse.Namespace) -> Path:
     rutas = []
     for carpeta in args.corridas:
         rutas.append(Path(carpeta))
-    metricas = juntar_metricas(rutas)
+        if args.corte and not (Path(carpeta) / "corte_validacion.csv").exists():
+            print(f"{carpeta}: no tiene corte_validacion.csv, se usan sus métricas finales.")
+    metricas = juntar_metricas(rutas, args.corte)
     tabla = tabla_pareada(metricas, args.contra)
     iql = None
     if args.iql in set(metricas["politica"]):
-        iql = tabla_contra_clasificadores(metricas, args.iql)
+        iql = tabla_contra_clasificadores(metricas, args.iql, args.todos_los_clasificadores)
     salida = Path(args.salida)
     salida.parent.mkdir(parents=True, exist_ok=True)
     tabla.to_csv(salida.with_suffix(".csv"), index=False)

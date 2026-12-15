@@ -306,3 +306,72 @@ def test_pareada_sin_contra_compara_contra_criterio_e0_y_falla_sin_el(tmp_path):
     pd.DataFrame(filas).to_csv(carpeta / "metricas.csv", index=False)
     with pytest.raises(ValueError, match="no está en las métricas"):
         _cargar_script().main(["pareada", str(carpeta), "--salida", str(tmp_path / "s")])
+
+
+def _agregar_neto(filas, extra):
+    for fila in filas:
+        fila["recompensa_economica_total"] = fila["aciertos_pct"] * 1e6 + extra
+    return filas
+
+
+def _corrida_con_cortes(tmp_path):
+    carpeta = tmp_path / "con_corte"
+    carpeta.mkdir()
+    final = _filas_pareadas("criterio_e0", [10, 12, 14, 16]) + _filas_pareadas("iql_muestreada", [30, 30, 30, 30], 0)
+    pd.DataFrame(final).to_csv(carpeta / "metricas.csv", index=False)
+    cortes = []
+    for paso, valores in ((5000, [20, 20, 20, 20]), (10000, [25, 25, 25, 25])):
+        for fila in _filas_pareadas("iql_muestreada", valores, 0):
+            cortes.append({**fila, "paso": paso})
+    pd.DataFrame(cortes).to_csv(carpeta / "cortes_metricas.csv", index=False)
+    pd.DataFrame([{"politica": "iql_muestreada", "paso_elegido": 10000}]).to_csv(
+        carpeta / "corte_validacion.csv", index=False,
+    )
+    return carpeta
+
+
+def test_metricas_en_corte_toma_el_paso_elegido(tmp_path):
+    carpeta = _corrida_con_cortes(tmp_path)
+    final = pd.read_csv(carpeta / "metricas.csv")
+    resultado = analisis.metricas_en_corte(carpeta, final)
+    assert set(resultado.loc[resultado["politica"] == "iql_muestreada", "aciertos_pct"]) == {25}
+    pd.testing.assert_frame_equal(
+        resultado[resultado["politica"] == "criterio_e0"].drop(columns="paso").reset_index(drop=True),
+        final[final["politica"] == "criterio_e0"].reset_index(drop=True),
+    )
+    for nombre in ("corte_validacion.csv", "cortes_metricas.csv"):
+        (carpeta / nombre).unlink()
+    pd.testing.assert_frame_equal(analisis.metricas_en_corte(carpeta, final), final)
+
+
+def test_pareada_con_todos_los_clasificadores_y_resultado_neto(tmp_path):
+    a, b = _corridas_pareadas(tmp_path)
+    for carpeta, extra in ((a, None), (b, "clf")):
+        filas = pd.read_csv(carpeta / "metricas.csv").to_dict("records")
+        if extra:
+            filas += _filas_pareadas("clf_logistica_prob_top3", [14, 16, 17, 20], 0)
+        pd.DataFrame(_agregar_neto(filas, 0)).to_csv(carpeta / "metricas.csv", index=False)
+    sin_flag = tmp_path / "s" / "sin"
+    con_flag = tmp_path / "s" / "con"
+    _cargar_script().main(["pareada", str(a), str(b), "--salida", str(sin_flag)])
+    _cargar_script().main(["pareada", str(a), str(b), "--todos-los-clasificadores", "--salida", str(con_flag)])
+    sin = pd.read_csv(tmp_path / "s" / "sin_iql_vs_clasificadores.csv")
+    con = pd.read_csv(tmp_path / "s" / "con_iql_vs_clasificadores.csv")
+    assert list(sin["contra"]) == ["clf_logistica_prob_sin_revisita"]
+    assert list(con["contra"]) == ["clf_logistica_prob_sin_revisita", "clf_logistica_prob_top3"]
+    # IQL (21, 22, 25, 30) menos el clasificador top3 (14, 16, 17, 20): 7, 6, 8, 10 puntos.
+    assert con.loc[1, "recompensa_economica_total_dif"] == pytest.approx(7.75e6)
+    assert "Resultado neto (M ARS)" in con_flag.with_suffix(".md").read_text(encoding="utf-8")
+
+
+def test_pareada_con_corte_usa_el_corte_de_iql(tmp_path):
+    carpeta = _corrida_con_cortes(tmp_path)
+    clasificador = tmp_path / "clf"
+    clasificador.mkdir()
+    pd.DataFrame(_filas_pareadas("clf_logistica_prob_sin_revisita", [15, 15, 15, 15], 0)).to_csv(
+        clasificador / "metricas.csv", index=False,
+    )
+    salida = tmp_path / "s" / "corte"
+    _cargar_script().main(["pareada", str(carpeta), str(clasificador), "--corte", "--salida", str(salida)])
+    contra = pd.read_csv(tmp_path / "s" / "corte_iql_vs_clasificadores.csv")
+    assert contra.loc[0, "aciertos_pct_dif"] == pytest.approx(10.0)  # 25 − 15, no 30 − 15
