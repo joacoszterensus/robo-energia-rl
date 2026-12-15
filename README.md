@@ -419,7 +419,11 @@ python scripts/analizar_resultados.py pareada runs/<clasificador_umbral_prod_e00
 Deja `calibracion_umbral.csv` (por decil: puntaje crudo, calibrado y real), `curva_umbral.csv` (inspecciones, hallazgos y
 neto según el umbral) y `umbral_validacion.csv` (umbral elegido por familia, con la sensibilidad al costo por visita y las
 diferencias pareadas contra la base y contra `criterio_e0`). Las políticas se llaman
-`clf_<tipo>_<base>_u<umbral>_sin_revisita`. En test, cada lista de umbrales lleva un solo valor. Sin el bloque nada cambia.
+`clf_<tipo>_<base>_u<umbral>_sin_revisita`. En test, cada lista de umbrales lleva un solo valor; si validación elige umbral 0 (probable en `prob`), esa base se saca
+de `bases` en la config congelada, porque la base sin umbral ya se evalúa sola. En las filas `neto_costo_<c>` de
+`umbral_validacion.csv`, el neto, cobro − costo y sus diferencias pareadas están calculados al costo `c` (`neto_a_costo_media`).
+Ojo: `aciertos_pct_media` queda NaN para toda la política si en un solo episodio no hubo ninguna inspección; la curva usa el
+cociente de `hallazgos_media` e `inspecciones_media` y la pareada descarta los NaN.
 
 ## Reglas escritas a mano
 

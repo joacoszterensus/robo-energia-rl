@@ -1776,15 +1776,15 @@ python scripts/analizar_resultados.py pareada runs/<clasificador_umbral_prod_e00
 # copiar curva_umbral.csv y umbral_validacion.csv a outputs/results/umbral_prod_e005_{curva,validacion}.csv
 ```
 
-**Verificación.** Tests nuevos (21): en `test_pueblo.py` el salto no toca el pueblo ni sortea nada, recompensa económica a mano,
+**Verificación.** Tests nuevos (22): en `test_pueblo.py` el salto no toca el pueblo ni sortea nada, recompensa económica a mano,
 episodio entero de saltos, índices inválidos y robo por casa; en `test_evaluacion.py` inspecciones, denuncias sin duplicar y
 política que nunca inspecciona; en `test_clasificador.py` umbral `None` igual a 0 (con y sin soporte), calibrado a mano,
 ajuste y pendiente negativa, `puntajes_en_vivo`, grilla, elección y sensibilidad a mano, `.joblib` viejo y el script de
 punta a punta con una corrida chica (no cambian `clasificacion.csv` ni `empates.csv`). Las huellas y todos los tests viejos
 pasan sin cambiar valores esperados. Control bit a bit: la misma corrida chica (historial sintético, `clasificador_e005.yaml`,
 1 semilla) en `main` y en la rama da `metricas.csv`, `clasificacion.csv`, `empates.csv` y `resumen.csv` iguales en las
-columnas viejas (`metricas.csv` suma `inspecciones` y `resumen.csv` suma columnas al final).
-`pytest -q --ignore=tests/test_ecd_uy.py` en un worktree limpio: 457 pasan y 5 errores previos de `pyarrow`;
+columnas viejas (`metricas.csv` suma `inspecciones` antes de `segundos` y `resumen.csv` suma columnas al final).
+`pytest -q --ignore=tests/test_ecd_uy.py` en un worktree limpio: 458 pasan y 5 errores previos de `pyarrow`;
 `ruff check src scripts tests` limpio.
 
 **Riesgos.**
@@ -1800,11 +1800,18 @@ columnas viejas (`metricas.csv` suma `inspecciones` y `resumen.csv` suma columna
   parámetros sobre ≈ 12.500 puntos, sobreajuste despreciable, anotado igual.
 - `aciertos_pct` pasa a ser por inspección: las selecciones viejas por aciertos (corte de #61, soporte de #63) siguen valiendo
   porque ahí no hay saltos, pero nada que saltee se puede elegir por aciertos.
+- `aciertos_pct_media` queda NaN para toda la política si en un solo episodio no hubo ninguna inspección (la curva usa el
+  cociente de medias y la pareada filtra los NaN); `aciertos_pct` sigue en `_METRICAS_ANTERIORES`.
+- `diferencias_entre_corridas` va a marcar como distintas una corrida de `main` y una de la rama, porque hay columnas nuevas
+  (`inspecciones`, `hallazgos`, `recompensa_total` en el resumen y `inspeccion` en `valores.csv`).
+- En las filas `neto_costo_<c>` de `umbral_validacion.csv`, el neto, cobro − costo y sus pareadas se recalculan al costo `c`
+  (`neto_a_costo_media`); el resto de las filas va al costo de la config.
 - `info` siempre trae `inspeccion` y `pasos`/`valores.csv` ganan una columna al final: puede romper código externo que compare
   dicts o columnas exactas (en el repo no hay).
 
 **Pendiente.** PR B (rama `feature/60-iql-no-inspeccionar`): transiciones contrafácticas en `DatasetHistorial`, logit de no
 inspeccionar en las redes e IQL con la acción nueva, comparado en diferencia pareada contra esta regla; la corrida en la VM de
-este PR; congelar (`clasificador_umbral_prod_e005_congelada.yaml`, un valor por base) y correr test una sola vez; confirmar
+este PR; congelar (`clasificador_umbral_prod_e005_congelada.yaml`, un valor por base; si validación elige umbral 0 en una base,
+sacarla de `bases`, porque la base sin umbral ya se evalúa sola) y correr test una sola vez; confirmar
 costo, tarifa y si la cuadrilla se paga igual con la cooperativa (#46). `PoliticaConRegistro` y `analizar_comportamiento.py`
 no manejan saltos todavía.
