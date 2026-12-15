@@ -1,0 +1,33 @@
+# Clasificador con soporte del criterio (#63) en el historial de producción prod_e020 (14 features). Se evalúa en
+# validación; la congelada para test se escribe después de mirar validación (README, protocolo de #62).
+historial: data/processed/historial/prod_e020
+congelada: false
+semillas: [0, 1, 2]
+hilos: 2               # 3 configs en paralelo en la VM de 8 vCPU; la predicción del GBM escala 1,7× con 2 hilos
+pueblos_validacion: 10
+normalizacion:         # las 14 features del pueblo de producción (igual que configs/prod_e005.yaml)
+  consumo_facturado_kwh: log_z
+  consumo_facturado_promedio_transformador_kwh: log_z
+  visitada_esta_semana: identidad
+  denuncia_semana: identidad
+  antecedente_positivo: identidad
+  tasa_hallazgos_zona: z
+  balance_transformador_kwh: z
+  balance_disponible: identidad
+  inspeccion_sin_hallazgo_reciente: identidad
+  cambio_consumo_propio: log_z
+  denuncias_4_semanas: identidad
+  denuncias_12_semanas: identidad
+  anios_desde_hallazgo: identidad
+  inspecciones_previas: identidad
+clasificadores:        # los mismos hiperparámetros fijos de clasificador_e005.yaml (#9)
+  logistica: {C: 1.0, max_iter: 500}
+  gbm: {learning_rate: 0.1, max_iter: 100, max_leaf_nodes: 15, min_samples_leaf: 20, early_stopping: false}
+regresor: {learning_rate: 0.1, max_iter: 100, max_leaf_nodes: 15, min_samples_leaf: 20, early_stopping: false}
+soporte:               # #63; sin esta clave no hay variantes de soporte. π = criterio del manifiesto con ε = 0
+  bases: [prob, valor]
+  top_n: [3, 10, 30, 100, 300]                    # (a) solo las N casas de mayor propensión del criterio
+  umbral: [1.0e-4, 1.0e-8, 1.0e-12, 1.0e-16]      # (b) se descartan las de π < umbral (en YAML, con punto)
+  alfa: [0.01, 0.03, 0.1, 0.3]                    # (c) puntaje p̂·π^α
+evaluacion:
+  pueblos_test: null

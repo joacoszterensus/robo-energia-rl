@@ -2,6 +2,7 @@
 
 Uso:
     python scripts/entrenar_clasificador.py --config configs/clasificador_e005.yaml
+    python scripts/entrenar_clasificador.py --config configs/clasificador_prod_e005.yaml   # con soporte (#63)
     python scripts/entrenar_clasificador.py --historial data/processed/historial/e020
     python scripts/entrenar_clasificador.py --semillas 0 --pueblos-test 1 --sin-copia
     python scripts/entrenar_clasificador.py --config configs/<congelada>.yaml --split test   # test, una sola vez
@@ -14,11 +15,16 @@ pisa desde la línea de comandos.
 `resumen.csv` usa las mismas columnas que `entrenar_pueblo.py`. En `clasificacion.csv`,
 AUC y log-loss usan las visitas del historial y la precisión top-3 sale del simulador.
 `empates.csv` cuenta qué tan seguido los puntajes empatan (el desempate se sortea con semilla).
+
+Con un bloque `soporte` en la config (#63) agrega las variantes `clf_<tipo>_<base>_<top|umbral|alfa><valor>[_sin_revisita]`,
+que se quedan en el soporte del criterio (su propensión con ε = 0), y en validación `soporte_validacion.csv` con
+el valor elegido por familia (mayor `aciertos_pct`; en empate, el primero de la grilla). Sin `soporte` no cambia nada.
 """
 
 import argparse
 import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import joblib
@@ -33,9 +39,10 @@ from robo_energia.datos import Normalizador  # noqa: E402
 from robo_energia.evaluacion import (  # noqa: E402
     evaluar_politicas, fabrica_de_pueblos, referencias, resumir, sin_estimador,
 )
-from robo_energia.historial import carpeta_de_split, splits_efectivos  # noqa: E402
+from robo_energia.historial import ConfigCriterio, CriterioActual, carpeta_de_split, splits_efectivos  # noqa: E402
 from robo_energia.metodos.clasificador import (  # noqa: E402
-    PoliticaTopK, armar_dataset, entrenar_clasificador, entrenar_regresor, fabrica_topk, medir_empates,
+    PoliticaTopK, armar_dataset, elegir_soporte, entrenar_clasificador, entrenar_regresor, fabrica_topk,
+    SOPORTES, medir_empates, variantes_de_soporte,
 )
 from robo_energia.registro import (  # noqa: E402
     cargar_config, crear_corrida, guardar_csv, guardar_metricas, revisar_protocolo,
@@ -71,19 +78,47 @@ def indice_de_memoria(nombres: tuple[str, ...]) -> int:
     return nombres.index("inspeccion_sin_hallazgo_reciente")
 
 
-def guardar_politicas(ruta: Path, clasificador, regresor, normalizador, memoria: int) -> dict:
-    """Guarda las cuatro variantes de top-k y las vuelve a cargar: se evalúa siempre desde el archivo."""
-    joblib.dump({
+def criterio_sin_azar(manifiesto: dict) -> CriterioActual:
+    """El criterio del historial con ε = 0 (#63): π del soporte, recalculada en vivo con lo que ve la cooperativa."""
+    config = replace(ConfigCriterio(**manifiesto["criterio"]), epsilon=0.0)
+    return CriterioActual(tuple(manifiesto["features"]), config, None)  # sin rng: solo se usan probabilidades
+
+
+def guardar_politicas(ruta: Path, clasificador, regresor, normalizador, memoria: int, criterio=None, variantes=()) -> dict:
+    """Guarda las variantes de top-k (con soporte si hay `variantes`) y las vuelve a cargar: se evalúa desde el archivo."""
+    politicas = {
         "prob": PoliticaTopK(clasificador, normalizador=normalizador),
         "valor": PoliticaTopK(clasificador, "valor", regresor, normalizador),
         "prob_sin_revisita": PoliticaTopK(clasificador, normalizador=normalizador, indice_memoria=memoria),
         "valor_sin_revisita": PoliticaTopK(clasificador, "valor", regresor, normalizador, memoria),
-    }, ruta)
+    }
+    for variante in variantes:
+        for sufijo in ("", "_sin_revisita"):
+            politicas[variante["nombre"] + sufijo] = replace(
+                politicas[variante["base"] + sufijo], criterio=criterio,
+                soporte=variante["soporte"], parametro_soporte=variante["parametro"],
+            )
+    joblib.dump(politicas, ruta)
     return joblib.load(ruta)
+
+
+def familias_de_soporte(tipos, variantes) -> dict[str, dict]:
+    """Para `elegir_soporte`: la familia (modelo, base, tipo de soporte y regla) de cada política con soporte."""
+    familias = {}
+    for tipo in tipos:
+        for variante in variantes:
+            for sufijo in ("", "_sin_revisita"):
+                familias[f"clf_{tipo}_{variante['nombre']}{sufijo}"] = {
+                    "familia": f"clf_{tipo}_{variante['base']}_{variante['soporte']}{sufijo}",
+                    "soporte": variante["soporte"], "parametro": variante["parametro"],
+                }
+    return familias
 
 
 def correr(corrida: Path, config: dict, historial: Path, manifiesto: dict, split: str) -> None:
     splits = config["splits_efectivos"]
+    variantes = variantes_de_soporte(config.get("soporte"))
+    criterio = criterio_sin_azar(manifiesto) if variantes else None
     entrenamiento = armar_dataset(historial, "entrenamiento", splits["entrenamiento"])
     evaluado = armar_dataset(historial, carpeta_de_split(split), splits[split])
     normalizador = Normalizador.ajustar(
@@ -105,7 +140,7 @@ def correr(corrida: Path, config: dict, historial: Path, manifiesto: dict, split
             norm = normalizador if tipo == "logistica" else None
             ruta = modelos / f"{tipo}_s{semilla}.joblib"
             memoria = indice_de_memoria(entrenamiento.nombres_features)
-            politicas = guardar_politicas(ruta, clasificador, regresor, norm, memoria)
+            politicas = guardar_politicas(ruta, clasificador, regresor, norm, memoria, criterio, variantes)
             fabricas = {}
             for variante, politica in politicas.items():
                 fabricas[f"clf_{tipo}_{variante}"] = fabrica_topk(politica, semilla)
@@ -125,7 +160,11 @@ def correr(corrida: Path, config: dict, historial: Path, manifiesto: dict, split
     guardar_metricas(corrida, metricas)
     guardar_csv(corrida / "clasificacion.csv", clasificacion)
     guardar_csv(corrida / "empates.csv", empates)
-    guardar_csv(corrida / "resumen.csv", resumir(metricas))
+    resumen = resumir(metricas)
+    guardar_csv(corrida / "resumen.csv", resumen)
+    if variantes and split == "validacion":
+        familias = familias_de_soporte(config["clasificadores"], variantes)
+        guardar_csv(corrida / "soporte_validacion.csv", elegir_soporte(resumen, familias))
 
 
 def validar_protocolo(parser: argparse.ArgumentParser, args: argparse.Namespace, config: dict) -> None:
@@ -161,6 +200,16 @@ def main(argv: list[str] | None = None) -> Path:
 
     config = cargar_config(args.config)
     validar_protocolo(parser, args, config)
+    try:
+        variantes_de_soporte(config.get("soporte"))
+    except ValueError as error:
+        parser.error(str(error))
+    if args.split == "test" and config.get("soporte"):
+        for tipo in SOPORTES:
+            if len(config["soporte"].get(tipo, [])) > 1:
+                parser.error(
+                    "En test el soporte lleva un solo valor por tipo: el elegido en validación (soporte_validacion.csv).",
+                )
     if args.historial:
         config["historial"] = args.historial
     if args.semillas:

@@ -320,7 +320,8 @@ normalizacion:
 - `entrenamiento.gamma_entre_semanas` y `gamma_dentro_semana` (null = el γ del historial) pisan el γ del último
   paso de cada semana y el de los demás (#43).
 - Configs `configs/prod_*.yaml` (14 features, 100.000 pasos, 50.000 las de γ = 0; `dispositivo: cuda`) y lanzador
-  `scripts/tanda.sh`; el paso a paso está en `docs/tanda-gpu.md`.
+  `scripts/tanda.sh`; el paso a paso está en `docs/tanda-gpu.md`. `tanda.sh` también lanza las configs
+  `clasificador_*` (en CPU, paso 11 del runbook).
 
 ### Qué casas elige cada política
 
@@ -370,6 +371,33 @@ Usá `--historial data/processed/historial/e020` para cambiar de variante, o
 se evalúa también `_sin_revisita`, que no vuelve a casas inspeccionadas sin
 hallazgo en las últimas 26 semanas. En e005, la logística acierta 1,2 % sola y
 27,2 % con esa regla (criterio 18,7, IQL muestreada 30,1).
+
+**Soporte del criterio (#63).** IQL se queda en lo que el historial cubre y el clasificador ordena las 2000 casas.
+Con un bloque `soporte` en la config, el clasificador también se queda cerca de lo que el criterio inspecciona,
+según π, la propensión del criterio del manifiesto con ε = 0 (recalculada en vivo con lo que ve la política: con el
+ε del historial π es casi binaria y las variantes b y c degeneran):
+- `top_n`: solo las N casas disponibles de mayor π (los empates en la N-ésima entran);
+- `umbral`: solo las de π ≥ umbral (si ninguna llega, la de π máxima);
+- `alfa`: puntaje · π^α (α = 0 es el clasificador solo).
+
+El bloque (`bases: [prob, valor]`, `top_n`, `umbral` con punto, p. ej. `1.0e-8`, y `alfa`) está en
+`configs/clasificador_prod_{e000,e005,e020}.yaml`; sin él nada cambia. Las políticas se llaman
+`clf_<tipo>_<base>_<top|umbral|alfa><valor>[_sin_revisita]` y, en validación, `soporte_validacion.csv` deja el valor
+elegido por familia (mayor `aciertos_pct`; en empate, el primero de la grilla).
+
+```bash
+python scripts/entrenar_clasificador.py --config configs/clasificador_prod_e005.yaml
+python scripts/analizar_resultados.py pareada runs/<prod_e005> runs/<clasificador_prod_e005> --corte --todos-los-clasificadores
+```
+
+`--corte` toma IQL en el corte elegido en validación y `--todos-los-clasificadores` incluye las variantes sin la
+regla de no revisitar; la tabla pareada agrega el resultado neto.
+
+En test, la config congelada lleva un solo valor por tipo (el elegido en validación; con más de uno, el script corta).
+Si los ganadores difieren entre modelos o bases, se arma una congelada por modelo o por base, y en test se reporta
+solo la fila de cada familia que figura en `soporte_validacion.csv`. Ojo con los empates de `top_n`: en las primeras
+semanas el criterio con ε = 0 empata en muchas casas y `top_n` deja más de N casas en ≈ 8 % de los pasos (hasta
+2000); en esos pasos la variante actúa como el clasificador solo.
 
 ## Reglas escritas a mano
 
