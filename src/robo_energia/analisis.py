@@ -193,6 +193,10 @@ def metricas_en_corte(carpeta: Path, metricas: pd.DataFrame) -> pd.DataFrame:
     tablas = [resultado]
     for _, fila in corte.iterrows():
         elegidas = cortes[(cortes["politica"] == fila["politica"]) & (cortes["paso"] == fila["paso_elegido"])]
+        if elegidas.empty:
+            raise ValueError(
+                f"{carpeta}: cortes_metricas.csv no tiene {fila['politica']} en el paso {fila['paso_elegido']}."
+            )
         tablas.append(elegidas)
     return pd.concat(tablas, ignore_index=True)
 

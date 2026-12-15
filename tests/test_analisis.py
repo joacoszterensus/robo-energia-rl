@@ -308,9 +308,9 @@ def test_pareada_sin_contra_compara_contra_criterio_e0_y_falla_sin_el(tmp_path):
         _cargar_script().main(["pareada", str(carpeta), "--salida", str(tmp_path / "s")])
 
 
-def _agregar_neto(filas, extra):
+def _agregar_neto(filas):
     for fila in filas:
-        fila["recompensa_economica_total"] = fila["aciertos_pct"] * 1e6 + extra
+        fila["recompensa_economica_total"] = fila["aciertos_pct"] * 1e6
     return filas
 
 
@@ -346,11 +346,11 @@ def test_metricas_en_corte_toma_el_paso_elegido(tmp_path):
 
 def test_pareada_con_todos_los_clasificadores_y_resultado_neto(tmp_path):
     a, b = _corridas_pareadas(tmp_path)
-    for carpeta, extra in ((a, None), (b, "clf")):
+    for carpeta, con_top3 in ((a, False), (b, True)):
         filas = pd.read_csv(carpeta / "metricas.csv").to_dict("records")
-        if extra:
+        if con_top3:
             filas += _filas_pareadas("clf_logistica_prob_top3", [14, 16, 17, 20], 0)
-        pd.DataFrame(_agregar_neto(filas, 0)).to_csv(carpeta / "metricas.csv", index=False)
+        pd.DataFrame(_agregar_neto(filas)).to_csv(carpeta / "metricas.csv", index=False)
     sin_flag = tmp_path / "s" / "sin"
     con_flag = tmp_path / "s" / "con"
     _cargar_script().main(["pareada", str(a), str(b), "--salida", str(sin_flag)])
@@ -375,3 +375,30 @@ def test_pareada_con_corte_usa_el_corte_de_iql(tmp_path):
     _cargar_script().main(["pareada", str(carpeta), str(clasificador), "--corte", "--salida", str(salida)])
     contra = pd.read_csv(tmp_path / "s" / "corte_iql_vs_clasificadores.csv")
     assert contra.loc[0, "aciertos_pct_dif"] == pytest.approx(10.0)  # 25 − 15, no 30 − 15
+
+
+def test_metricas_en_corte_sin_el_paso_elegido_falla(tmp_path):
+    carpeta = _corrida_con_cortes(tmp_path)
+    pd.DataFrame([{"politica": "iql_muestreada", "paso_elegido": 777}]).to_csv(carpeta / "corte_validacion.csv", index=False)
+    with pytest.raises(ValueError, match="paso 777"):
+        analisis.metricas_en_corte(carpeta, pd.read_csv(carpeta / "metricas.csv"))
+
+
+def test_pareada_corta_si_las_corridas_tienen_distinto_historial(tmp_path):
+    a, b = _corridas_pareadas(tmp_path)
+    yaml.safe_dump({"historial": "data/h/prod_e005", "evaluacion": {"split": "validacion"}}, (a / "config.yaml").open("w"))
+    yaml.safe_dump({"historial": "data/h/prod_e020", "evaluacion": {"split": "validacion"}}, (b / "config.yaml").open("w"))
+    with pytest.raises(SystemExit):
+        _cargar_script().main(["pareada", str(a), str(b), "--salida", str(tmp_path / "s")])
+    yaml.safe_dump({"historial": "data/h/prod_e005", "evaluacion": {"split": "test"}}, (b / "config.yaml").open("w"))
+    with pytest.raises(SystemExit):
+        _cargar_script().main(["pareada", str(a), str(b), "--salida", str(tmp_path / "s")])
+
+
+def test_pareada_avisa_solo_si_hay_cortes_sin_corte_validacion(tmp_path, capsys):
+    a, b = _corridas_pareadas(tmp_path)
+    _cargar_script().main(["pareada", str(a), str(b), "--corte", "--salida", str(tmp_path / "s1")])
+    assert "no tiene corte_validacion.csv" not in capsys.readouterr().out
+    (b / "cortes_metricas.csv").write_text("politica,paso\n", encoding="utf-8")
+    _cargar_script().main(["pareada", str(a), str(b), "--corte", "--salida", str(tmp_path / "s2")])
+    assert f"{b}: no tiene corte_validacion.csv" in capsys.readouterr().out

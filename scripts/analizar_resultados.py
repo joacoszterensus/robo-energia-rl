@@ -46,7 +46,7 @@ from robo_energia.analisis import (  # noqa: E402
     recompensas_a_markdown, sobreestimacion, tabla_contra_clasificadores, tabla_markdown, tabla_pareada,
     tabla_resultados,
 )
-from robo_energia.registro import guardar_csv  # noqa: E402
+from robo_energia.registro import cargar_config, guardar_csv  # noqa: E402
 
 DPI = 150
 GRIS = "#9a9a9a"
@@ -242,12 +242,26 @@ def analizar_figuras(args: argparse.Namespace) -> None:
 # --- Diferencias pareadas y recompensas --------------------------------------------------------------
 
 
+def revisar_mismo_historial_y_split(rutas: list[Path]) -> None:
+    """Corta si las corridas con `config.yaml` no usan el mismo historial y el mismo split de evaluación."""
+    vistos = {}
+    for ruta in rutas:
+        if not (ruta / "config.yaml").exists():
+            continue
+        config = cargar_config(ruta / "config.yaml")
+        vistos[str(ruta)] = (Path(config["historial"]).name, config.get("evaluacion", {}).get("split"))
+    if len(set(vistos.values())) > 1:
+        raise SystemExit(f"Las corridas no comparten historial y split de evaluación: {vistos}.")
+
+
 def analizar_pareada(args: argparse.Namespace) -> Path:
     rutas = []
     for carpeta in args.corridas:
         rutas.append(Path(carpeta))
-        if args.corte and not (Path(carpeta) / "corte_validacion.csv").exists():
-            print(f"{carpeta}: no tiene corte_validacion.csv, se usan sus métricas finales.")
+    revisar_mismo_historial_y_split(rutas)
+    for ruta in rutas:
+        if args.corte and (ruta / "cortes_metricas.csv").exists() and not (ruta / "corte_validacion.csv").exists():
+            print(f"{ruta}: no tiene corte_validacion.csv, se usan sus métricas finales.")
     metricas = juntar_metricas(rutas, args.corte)
     tabla = tabla_pareada(metricas, args.contra)
     iql = None
