@@ -30,6 +30,9 @@ terminal, como antes.
 γ del último paso de cada semana y el de los demás (#43).
 `entrenamiento.cada_checkpoint: N` (null por defecto) guarda además un corte cada N pasos en
 `checkpoints/<nombre>_s<semilla>_p<paso>.pt`; no cambia el modelo final. En test tiene que ser null.
+`metodos.<m>.no_inspeccionar: true` (solo IQL, #60) entrena con las transiciones contrafácticas de no inspeccionar
+y la cabeza de esa acción; una misma config puede traer el IQL con y sin ella. El corte de esas configs va por
+`recompensa_total` o `recompensa_economica_total`: con saltos, los aciertos por inspección se inflan.
 Cada método puede traer su propio `pasos` (pisa `entrenamiento.pasos`): así la config congelada para test
 lleva el corte elegido en validación para cada método.
 Con `--split validacion` y `checkpoints/`, evalúa todos los cortes en los mismos pueblos de validación y
@@ -102,6 +105,7 @@ def entrenar_uno(tarea: dict) -> dict:
         tarea["historial"], "entrenamiento", tarea["recompensa"], semillas=tarea["semillas_ajuste"],
         escala_recompensa=tarea["escala_recompensa"], truncar_final=tarea["truncar_final"],
         gamma_entre_semanas=tarea["gamma_entre_semanas"], gamma_dentro_semana=tarea["gamma_dentro_semana"],
+        contrafacticas=bool(tarea["params"].get("no_inspeccionar", False)),
     )
     normalizador = Normalizador.cargar(corrida / "normalizador.json")
     fijar_determinismo(semilla)
@@ -309,6 +313,8 @@ def armar_tareas(config: dict, historial: Path, corrida: Path, dispositivo: str)
                     params[clave] = valor
             if isinstance(pasos, bool) or not isinstance(pasos, int) or pasos <= 0:
                 raise ValueError(f"Los pasos de {nombre} deben ser un entero positivo.")
+            if params.get("no_inspeccionar") and params["tipo"] != "iql":
+                raise ValueError(f"{nombre}: no_inspeccionar solo vale para IQL (#60).")
             tareas.append({
                 "nombre": nombre, "tipo": params["tipo"], "params": params, "semilla": int(semilla),
                 "historial": str(historial), "recompensa": config["recompensa"], "corrida": str(corrida),

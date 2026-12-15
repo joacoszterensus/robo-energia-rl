@@ -1,0 +1,48 @@
+# #60 (parte 2): IQL con la acción de no inspeccionar (transiciones contrafácticas, cabeza de no inspeccionar)
+# contra el mismo IQL sin ella, con la recompensa simple, sobre el historial prod_e005. Es el control del
+# mecanismo: con la simple no inspeccionar casi nunca conviene (PR A: la casa elegida tiene P ≥ 0,2 > 1/11).
+# 20.000 pasos con cortes cada 1.000: en la tanda el mejor corte de IQL cayó en el borde de la grilla (5.000) y a
+# 100.000 empeora. Corte por recompensa_total (Σ r_simple), no por aciertos: con saltos los aciertos por
+# inspección se inflan inspeccionando poco. Tolerancia 1,7 = 0,5 puntos de aciertos a 312 inspecciones
+# (0,005 · 312 · 1,1): la regla de #61 en esta unidad. Regla fijada antes de mirar la validación: si el corte
+# elegido cae en 1.000 (borde), se agrega una corrida con cortes cada 250 hasta 2.000 y se anota en la bitácora.
+nombre: prod_e005_no_inspeccionar
+historial: data/processed/historial/prod_e005
+congelada: false      # la congelada para test se escribe después de mirar validación (README, protocolo de #62)
+pueblos_validacion: 10
+recompensa: simple
+semillas: [0, 1, 2]
+dispositivo: cuda      # la tanda corre en la máquina con GPU; en la Mac se prueba con --dispositivo cpu
+hilos: 1               # 6 procesos × 1 hilo en 8 vCPU
+trabajos: 6            # iql e iql_no × 3 semillas a la vez
+entrenamiento:
+  pasos: 20000
+  tam_lote: 64
+  cada: 500
+  cada_checkpoint: 1000  # 20 cortes; se evalúan en validación y se elige con `corte`
+  corte: {metrica: recompensa_total, tolerancia: 1.7}
+  truncar_final: true    # #59: en producción no hay final
+  gamma_entre_semanas: null   # null = el del historial (0,98)
+  gamma_dentro_semana: null   # null = el del historial (1)
+normalizacion:         # las 14 features del pueblo de producción (tipos de TIPOS_PUEBLO)
+  consumo_facturado_kwh: log_z
+  consumo_facturado_promedio_transformador_kwh: log_z
+  visitada_esta_semana: identidad
+  denuncia_semana: identidad
+  antecedente_positivo: identidad
+  tasa_hallazgos_zona: z
+  balance_transformador_kwh: z
+  balance_disponible: identidad
+  inspeccion_sin_hallazgo_reciente: identidad
+  cambio_consumo_propio: log_z
+  denuncias_4_semanas: identidad
+  denuncias_12_semanas: identidad
+  anios_desde_hallazgo: identidad
+  inspecciones_previas: identidad
+metodos:
+  iql: {tipo: iql, tau: 0.7, beta: 10.0}                           # control: los mismos lotes reales
+  iql_no: {tipo: iql, tau: 0.7, beta: 10.0, no_inspeccionar: true}
+evaluacion:
+  modos: [greedy, muestreada]
+  pueblos_test: null
+  sin_revisita: true   # #62: si se usa la regla de no revisitar se elige en validación ⇒ se evalúan las dos

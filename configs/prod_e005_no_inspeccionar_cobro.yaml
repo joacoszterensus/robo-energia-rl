@@ -1,0 +1,54 @@
+# #60 (parte 2): IQL con la acción de no inspeccionar contra el mismo IQL sin ella, con la recompensa `cobro`,
+# sobre el historial prod_e005. `cobro` es tarifa·cobro_kwh − costo_visita (no incluye la pérdida del pueblo), así
+# que saltear vale 0 y el costo de la visita se ahorra. Fue la mejor en neto en E6 (−33,0 contra −37,3 M ARS con la
+# simple); `escala_recompensa: null` iguala su desvío con el de la simple, como en E6. La `economica` se descartó:
+# su pérdida imputada es ruido para Q (correlación 0,06).
+# 20.000 pasos con cortes cada 1.000 (ver prod_e005_no_inspeccionar). El corte va por el resultado neto
+# (recompensa_economica_total), el mismo objetivo con el que el PR A eligió el umbral de `valor`: los dos brazos se
+# eligen con el mismo criterio. Tolerancia 100.000 ARS ≈ 0,5 puntos de aciertos a 312 inspecciones: 1,56 hallazgos ×
+# 412 kWh por hallazgo (E6, IQL con cobro) × 150 ARS/kWh ≈ 96.000. SUPUESTOS: tarifa y costo de la visita
+# provisorios, a confirmar con la cooperativa (#46). Regla fijada antes de mirar la validación: si el corte elegido
+# cae en 1.000 (borde), se agrega una corrida con cortes cada 250 hasta 2.000 y se anota en la bitácora.
+# Los nombres de los métodos son distintos a los de la config con la simple, así `analizar_resultados.py pareada`
+# puede juntar las dos corridas sin colisión de nombres de política.
+nombre: prod_e005_no_inspeccionar_cobro
+historial: data/processed/historial/prod_e005
+congelada: false      # la congelada para test se escribe después de mirar validación (README, protocolo de #62)
+pueblos_validacion: 10
+recompensa: cobro
+escala_recompensa: null   # iguala el desvío de la simple con los pueblos de ajuste
+semillas: [0, 1, 2]
+dispositivo: cuda      # la tanda corre en la máquina con GPU; en la Mac se prueba con --dispositivo cpu
+hilos: 1               # 6 procesos × 1 hilo en 8 vCPU
+trabajos: 6            # iql_cobro e iql_cobro_no × 3 semillas a la vez
+entrenamiento:
+  pasos: 20000
+  tam_lote: 64
+  cada: 500
+  cada_checkpoint: 1000  # 20 cortes; se evalúan en validación y se elige con `corte`
+  corte: {metrica: recompensa_economica_total, tolerancia: 100000}
+  truncar_final: true    # #59: en producción no hay final
+  gamma_entre_semanas: null   # null = el del historial (0,98)
+  gamma_dentro_semana: null   # null = el del historial (1)
+normalizacion:         # las 14 features del pueblo de producción (tipos de TIPOS_PUEBLO)
+  consumo_facturado_kwh: log_z
+  consumo_facturado_promedio_transformador_kwh: log_z
+  visitada_esta_semana: identidad
+  denuncia_semana: identidad
+  antecedente_positivo: identidad
+  tasa_hallazgos_zona: z
+  balance_transformador_kwh: z
+  balance_disponible: identidad
+  inspeccion_sin_hallazgo_reciente: identidad
+  cambio_consumo_propio: log_z
+  denuncias_4_semanas: identidad
+  denuncias_12_semanas: identidad
+  anios_desde_hallazgo: identidad
+  inspecciones_previas: identidad
+metodos:
+  iql_cobro: {tipo: iql, tau: 0.7, beta: 10.0}                           # control: los mismos lotes reales
+  iql_cobro_no: {tipo: iql, tau: 0.7, beta: 10.0, no_inspeccionar: true}
+evaluacion:
+  modos: [greedy, muestreada]
+  pueblos_test: null
+  sin_revisita: true   # #62: si se usa la regla de no revisitar se elige en validación ⇒ se evalúan las dos
