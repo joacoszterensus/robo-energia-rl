@@ -341,9 +341,9 @@ Greedy contra muestreada (#44):
 python scripts/analizar_comportamiento.py --corrida runs/<prod_e005> --corte --temperaturas 0.5 2
 ```
 
-`--corte` evalúa el checkpoint de `corte_validacion.csv` de la muestreada de cada método (el mismo para la
-greedy y para todas las T). `--temperaturas` suma la muestreada con softmax(logits / T), con el mismo rng que
-T = 1, y escribe `temperaturas.csv` con la diferencia pareada contra T = 1. Siempre se escriben `soporte.csv` y
+`--corte` evalúa el checkpoint de `corte_validacion.csv` de la muestreada de cada método (el de `<m>_greedy`
+en DQN, que no tiene muestreada; el mismo para la greedy y para todas las T). `--temperaturas` suma la muestreada con softmax(logits / T), con el mismo rng que
+T = 1, y escribe `temperaturas.csv` con la diferencia pareada contra T = 1. Siempre se escriben `soporte_criterio.csv` y
 `quintiles.csv` (también publicados como `outputs/results/<tabla>_<corrida>.csv`), y `comportamiento.csv` suma
 `prop_criterio`, `prop_criterio_e0` y `n_disponibles`. La política oficial es T = 1; las otras T son
 sensibilidad y solo en validación.

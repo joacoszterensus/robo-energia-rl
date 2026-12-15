@@ -15,7 +15,7 @@ con el resultado neto acumulado por semana.
 Greedy contra muestreada (#44): `--corte` evalúa, por método y semilla, el checkpoint del corte elegido en
 validación para `<m>_muestreada` (`<m>_greedy` si no tiene muestreada), en vez de `modelos/`. `--temperaturas`
 suma la muestreada con esas T, con el mismo rng que la oficial (T = 1), y escribe `temperaturas.csv` (diferencia
-pareada contra T = 1). Siempre escribe `soporte.csv` (propensión del criterio, memoria y antecedente de las casas
+pareada contra T = 1). Siempre escribe `soporte_criterio.csv` (propensión del criterio, memoria y antecedente de las casas
 elegidas) y `quintiles.csv` (aciertos en primeras visitas por quintil de factura relativa y de balance).
 Las dos opciones solo valen en validación.
 """
@@ -43,7 +43,7 @@ from robo_energia.analisis import (  # noqa: E402
 )
 from robo_energia.datos import Normalizador  # noqa: E402
 from robo_energia.evaluacion import (  # noqa: E402
-    SEMILLA_AZAR, SEMILLA_MUESTREO, evaluar_comportamiento, fabrica_de_pueblos, politicas_de_modelo, referencias,
+    SEMILLA_AZAR, SEMILLA_MUESTREO, evaluar_comportamiento, fabrica_de_pueblos, nombre_muestreada, politicas_de_modelo, referencias,
 )
 from robo_energia.historial import ConfigCriterio  # noqa: E402
 from robo_energia.metodos import cargar_modelo  # noqa: E402
@@ -170,7 +170,7 @@ def guardar_tablas_44(corrida: Path, corrida_torch: Path, datos: pd.DataFrame, t
     for metodo in metodos:
         comparadas.append(f"{metodo}_greedy")
         comparadas.append(f"{metodo}_muestreada")
-    tablas = {"soporte": tabla_soporte(datos)}
+    tablas = {"soporte_criterio": tabla_soporte(datos)}
     quintiles = []
     for columna in ("factura_relativa_zona", "balance"):
         if columna in datos and datos[columna].notna().any():
@@ -187,7 +187,9 @@ def guardar_tablas_44(corrida: Path, corrida_torch: Path, datos: pd.DataFrame, t
         print(tablas["temperaturas"].to_string(index=False))
 
 
-def guardar_informes(corrida: Path, corrida_torch: Path, visitas: list[dict], temperaturas: list[float]) -> None:
+def guardar_informes(
+    corrida: Path, corrida_torch: Path, visitas: list[dict], temperaturas: list[float], split: str
+) -> None:
     datos = pd.DataFrame(visitas)
     datos["semilla_modelo"] = datos["semilla_modelo"].astype("Int64")
     resumen = resumir_visitas(datos)
@@ -206,7 +208,8 @@ def guardar_informes(corrida: Path, corrida_torch: Path, visitas: list[dict], te
     publicar(corrida / "comportamiento.png", RAIZ / "outputs" / "figures" / f"{nombre}.png")
     publicar(corrida / "neto_semanal.csv", resultados / f"neto_semanal_{corrida_torch.name}.csv")
     print(f"\n{NOTA}\n{tabla}", end="")
-    guardar_tablas_44(corrida, corrida_torch, datos, temperaturas)
+    if split != "test":
+        guardar_tablas_44(corrida, corrida_torch, datos, temperaturas)
 
 
 def buscar_modelos_del_clasificador(parser: argparse.ArgumentParser, carpeta: Path, nombres: tuple) -> tuple[Path, Path | None]:
@@ -241,6 +244,12 @@ def main(argv: list[str] | None = None) -> Path:
     for temperatura in args.temperaturas:
         if not math.isfinite(temperatura) or temperatura <= 0:
             parser.error("Las temperaturas tienen que ser números finitos mayores que 0.")
+    nombres_t = set()
+    for temperatura in args.temperaturas:
+        nombre_t = nombre_muestreada("x", temperatura)
+        if nombre_t in nombres_t or (nombre_t.endswith("_t1") and temperatura != 1):
+            parser.error(f"Temperatura repetida o indistinguible de 1 (nombre {nombre_t}): {temperatura}.")
+        nombres_t.add(nombre_t)
     if split == "test" and (args.temperaturas or args.corte):
         parser.error("--temperaturas y --corte son de validación: el test no se mira para elegir (#62).")
     semillas = config["splits_efectivos"][split]
@@ -302,7 +311,7 @@ def main(argv: list[str] | None = None) -> Path:
         visitas.extend(evaluar_clasificador(crear, semillas, gbm, VARIANTES_GBM, config_criterio))
     if logistica is not None:
         visitas.extend(evaluar_clasificador(crear, semillas, logistica, VARIANTES_LOGISTICA, config_criterio))
-    guardar_informes(corrida, args.corrida, visitas, args.temperaturas)
+    guardar_informes(corrida, args.corrida, visitas, args.temperaturas, split)
     return corrida
 
 

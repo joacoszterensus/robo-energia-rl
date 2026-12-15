@@ -171,8 +171,8 @@ def politicas_de_modelo(
             if temperatura == 1:
                 continue
             politicas[nombre_muestreada(nombre, temperatura)] = (
-                lambda pueblo, semilla, t=temperatura: envolver(
-                    metodo.politica_muestreada(np.random.default_rng([SEMILLA_MUESTREO, semilla_modelo, semilla]), t)
+                lambda pueblo, semilla, temp=temperatura: envolver(
+                    metodo.politica_muestreada(np.random.default_rng([SEMILLA_MUESTREO, semilla_modelo, semilla]), temp)
                 ),
                 estimador,
             )

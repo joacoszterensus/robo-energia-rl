@@ -479,13 +479,20 @@ def _fila_soporte(politica: str, subconjunto: str, visitas: pd.DataFrame) -> dic
     """Propensión relativa del criterio (π_β·n; 1 = azar), memoria y antecedente de las casas elegidas."""
     fila = {"politica": politica, "visitas": subconjunto, "n_visitas": len(visitas)}
     for columna, sufijo in (("prop_criterio_e0", "e0"), ("prop_criterio", "eps")):
-        relativa = visitas[columna] * visitas["n_disponibles"]
+        relativa = (visitas[columna] * visitas["n_disponibles"]).dropna()
         fila[f"log10_prop_relativa_{sufijo}_mediana"] = float(np.log10(relativa).median())
         fila[f"prop_bajo_azar_{sufijo}_pct"] = 100 * float((relativa < 1).mean())
-    fila["con_memoria_pct"] = 100 * float((visitas[NOMBRE_FEATURE_MEMORIA] > 0).mean())
-    fila["memoria_media"] = float(visitas[NOMBRE_FEATURE_MEMORIA].mean())
-    fila["antecedente_pct"] = 100 * float(visitas["antecedente"].astype(bool).mean())
-    fila["memoria_sin_antecedente_pct"] = 100 * float(visitas["memoria_sin_antecedente"].astype(bool).mean())
+    fila["con_memoria_pct"] = np.nan
+    fila["memoria_media"] = np.nan
+    if NOMBRE_FEATURE_MEMORIA in visitas:
+        fila["con_memoria_pct"] = 100 * float((visitas[NOMBRE_FEATURE_MEMORIA] > 0).mean())
+        fila["memoria_media"] = float(visitas[NOMBRE_FEATURE_MEMORIA].mean())
+    fila["antecedente_pct"] = np.nan
+    if "antecedente" in visitas:
+        fila["antecedente_pct"] = 100 * float(visitas["antecedente"].astype(bool).mean())
+    fila["memoria_sin_antecedente_pct"] = np.nan
+    if "memoria_sin_antecedente" in visitas:
+        fila["memoria_sin_antecedente_pct"] = 100 * float(visitas["memoria_sin_antecedente"].astype(bool).mean())
     fila["aciertos_pct"] = 100 * float(visitas["hallazgo"].astype(bool).mean())
     return fila
 
@@ -504,9 +511,10 @@ def tabla_quintiles(visitas: pd.DataFrame, politicas: list[str], columna: str, n
 
     Las visitas sin dato (balance no disponible) quedan afuera.
     """
+    todas = set(visitas["politica"])
     presentes = []
     for politica in politicas:
-        if politica in set(visitas["politica"]):
+        if politica in todas:
             presentes.append(politica)
     elegidas = visitas[visitas["politica"].isin(presentes)]
     primeras = elegidas[~elegidas["revisita"].astype(bool) & np.isfinite(elegidas[columna])]

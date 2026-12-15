@@ -92,6 +92,17 @@ def test_tabla_soporte_a_mano():
     assert primeras["aciertos_pct"] == pytest.approx(200 / 3)
 
 
+def test_tabla_soporte_sin_memoria_ni_antecedente_da_nan():
+    visitas = pd.DataFrame({
+        "politica": "p", "prop_criterio_e0": [0.5, 0.01], "prop_criterio": [0.5, 0.02], "n_disponibles": 10,
+        "revisita": [False, False], "hallazgo": [True, False],
+    })
+    fila = analisis.tabla_soporte(visitas).iloc[0]
+    for columna in ("con_memoria_pct", "memoria_media", "antecedente_pct", "memoria_sin_antecedente_pct"):
+        assert np.isnan(fila[columna])
+    assert fila["aciertos_pct"] == 50
+
+
 def test_tabla_quintiles_bordes_comunes():
     filas = []
     for politica, desde in (("a", 1), ("b", 11)):
@@ -171,7 +182,7 @@ def test_script_corte_y_temperaturas_de_punta_a_punta(tmp_path, escribir_histori
         oficial = del_metodo[del_metodo["temperatura"] == 1].iloc[0]
         assert oficial["aciertos_pct_media"] == pytest.approx(cortes.loc[f"{metodo}_muestreada", "valor_elegido"])
 
-    soporte = pd.read_csv(nueva / "soporte.csv")
+    soporte = pd.read_csv(nueva / "soporte_criterio.csv")
     for politica in ("iql_greedy", "iql_muestreada"):
         for visitas in ("todas", "primeras"):
             assert len(soporte[(soporte["politica"] == politica) & (soporte["visitas"] == visitas)]) == 1
@@ -179,23 +190,40 @@ def test_script_corte_y_temperaturas_de_punta_a_punta(tmp_path, escribir_histori
     assert set(quintiles["variable"]) == {"factura_relativa_zona", "balance"}
     comportamiento = pd.read_csv(corrida / "comportamiento.csv")
     assert {"prop_criterio", "prop_criterio_e0", "n_disponibles"} <= set(comportamiento.columns)
-    for nombre in ("temperaturas", "soporte", "quintiles"):
+    for nombre in ("temperaturas", "soporte_criterio", "quintiles"):
         assert (tmp_path / "outputs" / "results" / f"{nombre}_{corrida.name}.csv").exists()
 
 
-def test_script_rechaza_opciones_invalidas(tmp_path, escribir_historial, script):
+def _rechaza(script, capsys, argumentos, mensaje):
+    with pytest.raises(SystemExit):
+        script.main(argumentos)
+    assert mensaje in capsys.readouterr().err
+
+
+def test_script_rechaza_opciones_invalidas(tmp_path, escribir_historial, script, capsys):
     corrida = _entrenar_chica(tmp_path, escribir_historial)
-    with pytest.raises(SystemExit):
-        script.main(["--corrida", str(corrida), "--temperaturas", "0"])
-    with pytest.raises(SystemExit):
-        script.main(["--corrida", str(corrida), "--temperaturas", "nan"])
+    base = ["--corrida", str(corrida)]
+    _rechaza(script, capsys, base + ["--temperaturas", "0"], "finitos mayores que 0")
+    _rechaza(script, capsys, base + ["--temperaturas", "nan"], "finitos mayores que 0")
+    _rechaza(script, capsys, base + ["--temperaturas", "0.5", "0.5"], "repetida")
+    _rechaza(script, capsys, base + ["--temperaturas", "1.0000001"], "indistinguible de 1")
 
     (corrida / "corte_validacion.csv").unlink()
-    with pytest.raises(SystemExit):
-        script.main(["--corrida", str(corrida), "--corte"])
+    _rechaza(script, capsys, base + ["--corte"], "corte_validacion.csv")
 
     config = yaml.safe_load((corrida / "config.yaml").read_text(encoding="utf-8"))
     config["evaluacion"]["split"] = "test"
     (corrida / "config.yaml").write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
-    with pytest.raises(SystemExit):
-        script.main(["--corrida", str(corrida), "--temperaturas", "0.5"])
+    _rechaza(script, capsys, base + ["--temperaturas", "0.5"], "#62")
+    _rechaza(script, capsys, base + ["--corte"], "#62")
+
+
+def test_script_en_test_no_escribe_las_tablas_de_44(tmp_path, escribir_historial, script):
+    corrida = _entrenar_chica(tmp_path, escribir_historial)
+    config = yaml.safe_load((corrida / "config.yaml").read_text(encoding="utf-8"))
+    config["evaluacion"]["split"] = "test"
+    (corrida / "config.yaml").write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+    nueva = script.main(["--corrida", str(corrida)])
+    assert (nueva / "resumen.csv").exists()
+    for nombre in ("soporte_criterio", "quintiles", "temperaturas"):
+        assert not (nueva / f"{nombre}.csv").exists()

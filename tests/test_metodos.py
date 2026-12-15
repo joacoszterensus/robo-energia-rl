@@ -373,10 +373,15 @@ def test_muestreada_con_temperatura_uno_es_la_de_siempre():
     red = RedPolitica(3)
     observaciones = _observaciones_al_azar(20, 40, 3, 2)
     for semilla in range(3):
-        sin_t = PoliticaMuestreada(red, np.random.default_rng(semilla))
-        con_t = PoliticaMuestreada(red, np.random.default_rng(semilla), temperatura=1.0)
+        nueva = PoliticaMuestreada(red, np.random.default_rng(semilla), temperatura=1.0)
+        rng_viejo = np.random.default_rng(semilla)
         for obs in observaciones:
-            assert sin_t.elegir(obs) == con_t.elegir(obs)
+            casas, visitas, mascara = a_tensores(obs)
+            with torch.no_grad():
+                p = red.logits(casas, visitas, mascara)[0].double().softmax(dim=-1).numpy()
+            p = p / p.sum()
+            esperado = int(rng_viejo.choice(p.size, p=p))  # la cuenta de antes de #44
+            assert nueva.elegir(obs) == esperado
 
 
 def test_muestreada_rechaza_temperatura_invalida():
@@ -390,13 +395,14 @@ def test_muestreada_con_temperatura_alta_reparte_mas():
     torch.manual_seed(0)
     red = RedPolitica(3)
     g = np.random.default_rng(3)
-    casas = g.normal(size=(6, 3)).astype(np.float32)
+    casas = (200 * g.normal(size=(6, 3))).astype(np.float32)  # escala grande: con T = 1 ya hay una favorita
     obs = Observacion(casas, np.ones(6, dtype=bool), 5)
     elegidas = {}
-    for temperatura in (100.0, 0.01):
+    for temperatura in (100.0, 1.0, 0.01):
         politica = PoliticaMuestreada(red, np.random.default_rng(0), temperatura=temperatura)
         elegidas[temperatura] = set()
         for _ in range(300):
             elegidas[temperatura].add(politica.elegir(obs))
     assert len(elegidas[100.0]) >= 5
+    assert len(elegidas[100.0]) > len(elegidas[1.0])
     assert len(elegidas[0.01]) <= 2
