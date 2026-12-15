@@ -1,8 +1,12 @@
 """Tests de #44: temperatura, soporte y quintiles de greedy contra muestreada."""
 
+import importlib.util
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 from scipy.stats import t
 
 from robo_energia import analisis
@@ -112,3 +116,86 @@ def test_tabla_quintiles_bordes_comunes():
     assert a["aciertos_pct"].iloc[0] == 50  # x = 1, 2, 3, 4 con hallazgo en k par: 1 y 3
     assert np.isnan(a["aciertos_pct"].iloc[3])
     assert b["aciertos_pct"].iloc[4] == 50
+
+
+RAIZ = Path(__file__).resolve().parent.parent
+
+
+def _cargar(nombre):
+    espec = importlib.util.spec_from_file_location(nombre, RAIZ / "scripts" / f"{nombre}.py")
+    modulo = importlib.util.module_from_spec(espec)
+    espec.loader.exec_module(modulo)
+    return modulo
+
+
+def _entrenar_chica(tmp_path, escribir_historial):
+    """Corrida chica con IQL y BC que guarda checkpoints cada 2 pasos (como `_config_con_checkpoints`)."""
+    escribir_historial(tmp_path / "hist", entrenamiento=(5, 6), test=(99,))
+    config = yaml.safe_load((RAIZ / "configs" / "pueblo_e005.yaml").read_text(encoding="utf-8"))
+    metodos = {"iql": {"tipo": "iql", "tau": 0.7, "beta": 10.0}, "bc": {"tipo": "bc"}}
+    config.update(historial=str(tmp_path / "hist"), semillas=[0], hilos=1, trabajos=1, metodos=metodos)
+    config["entrenamiento"]["pasos"] = 4
+    config["entrenamiento"]["cada_checkpoint"] = 2
+    ruta = tmp_path / "config.yaml"
+    ruta.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+    entrenar = _cargar("entrenar_pueblo")
+    return entrenar.main([
+        "--config", str(ruta), "--dispositivo", "cpu", "--raiz-runs", str(tmp_path / "runs"), "--sin-copia",
+    ])
+
+
+@pytest.fixture
+def script(tmp_path, monkeypatch):
+    modulo = _cargar("analizar_comportamiento")
+    monkeypatch.setattr(modulo, "RAIZ", tmp_path)
+    return modulo
+
+
+def test_script_corte_y_temperaturas_de_punta_a_punta(tmp_path, escribir_historial, script):
+    corrida = _entrenar_chica(tmp_path, escribir_historial)
+    cortes = pd.read_csv(corrida / "corte_validacion.csv").set_index("politica")
+    nueva = script.main(["--corrida", str(corrida), "--corte", "--temperaturas", "0.5", "2"])
+
+    usados = yaml.safe_load((nueva / "config.yaml").read_text(encoding="utf-8"))["checkpoints_torch"]
+    assert len(usados) == 2
+    for ruta in usados:
+        ruta = Path(ruta)
+        metodo = ruta.stem.split("_s")[0]
+        assert ruta.parent.name == "checkpoints"
+        assert ruta.name.endswith(f"_p{cortes.loc[f'{metodo}_muestreada', 'paso_elegido']:06d}.pt")
+
+    temperaturas = pd.read_csv(nueva / "temperaturas.csv")
+    for metodo in ("iql", "bc"):
+        del_metodo = temperaturas[temperaturas["metodo"] == metodo]
+        assert list(del_metodo["temperatura"]) == [0, 0.5, 1, 2]
+        oficial = del_metodo[del_metodo["temperatura"] == 1].iloc[0]
+        assert oficial["aciertos_pct_media"] == pytest.approx(cortes.loc[f"{metodo}_muestreada", "valor_elegido"])
+
+    soporte = pd.read_csv(nueva / "soporte.csv")
+    for politica in ("iql_greedy", "iql_muestreada"):
+        for visitas in ("todas", "primeras"):
+            assert len(soporte[(soporte["politica"] == politica) & (soporte["visitas"] == visitas)]) == 1
+    quintiles = pd.read_csv(nueva / "quintiles.csv")
+    assert set(quintiles["variable"]) == {"factura_relativa_zona", "balance"}
+    comportamiento = pd.read_csv(corrida / "comportamiento.csv")
+    assert {"prop_criterio", "prop_criterio_e0", "n_disponibles"} <= set(comportamiento.columns)
+    for nombre in ("temperaturas", "soporte", "quintiles"):
+        assert (tmp_path / "outputs" / "results" / f"{nombre}_{corrida.name}.csv").exists()
+
+
+def test_script_rechaza_opciones_invalidas(tmp_path, escribir_historial, script):
+    corrida = _entrenar_chica(tmp_path, escribir_historial)
+    with pytest.raises(SystemExit):
+        script.main(["--corrida", str(corrida), "--temperaturas", "0"])
+    with pytest.raises(SystemExit):
+        script.main(["--corrida", str(corrida), "--temperaturas", "nan"])
+
+    (corrida / "corte_validacion.csv").unlink()
+    with pytest.raises(SystemExit):
+        script.main(["--corrida", str(corrida), "--corte"])
+
+    config = yaml.safe_load((corrida / "config.yaml").read_text(encoding="utf-8"))
+    config["evaluacion"]["split"] = "test"
+    (corrida / "config.yaml").write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        script.main(["--corrida", str(corrida), "--temperaturas", "0.5"])
