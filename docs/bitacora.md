@@ -1577,7 +1577,7 @@ validación (`--temperaturas` y `--corte` rechazan el split de test).
 **Verificación.** Tests nuevos: temperatura (chica = greedy, T = 1 igual que antes, inválidas), nombres y
 políticas extra sin cambiar las actuales, propensión del criterio sin cambiar las columnas viejas, métricas desde
 las visitas iguales a `correr_episodio`, tablas a mano y el script de punta a punta con una corrida chica (la fila
-T = 1 coincide con `valor_elegido` del corte). `pytest -q --ignore=tests/test_ecd_uy.py`: 407 pasan y 5 errores
+T = 1 coincide con `valor_elegido` del corte). `pytest -q --ignore=tests/test_ecd_uy.py`: 409 pasan y 5 errores
 previos de `pyarrow`; `ruff check src scripts tests` limpio.
 
 **Resultado.** Pendiente: se completa con 3 o 4 líneas al correr sobre la tanda (qué hipótesis queda y cuál se
