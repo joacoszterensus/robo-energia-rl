@@ -1550,3 +1550,68 @@ cortes, curva, γ, tramos, configs de producción (coherentes con `TIPOS_PUEBLO`
 **Pendiente.** Regenerar los historiales de producción, la tanda, elegir en validación, congelar, test, E2 con el
 crítico convergido, figuras de `v_medio` y de la curva de validación, y agregar `pct_tramos_terminados_solos` a
 `analisis.METRICAS_PAREADAS`. Vecinos en los tramos.
+
+### 2026-12-15 — Clasificador que se queda en el soporte del criterio (#63)
+
+**Síntoma.** IQL se queda en el soporte del historial (99,8 % de sus visitas a casas denunciadas en el simulador
+viejo) y el clasificador ordena las 2000 casas; con ε = 0 el clasificador con la regla cae a 10,5–11,3 %. En
+producción "tener denuncia" ya no define el soporte (≈ 1 denuncia por semana en el pueblo).
+
+**Hipótesis.** Si un clasificador restringido al soporte del criterio se acerca a IQL, lo que aporta IQL es quedarse
+en el soporte y no el horizonte.
+
+**Decisión.**
+- π = propensión del criterio del manifiesto **con ε = 0**, recalculada en vivo con `CriterioActual.probabilidades(obs)`
+  (solo features observables). Con el ε del historial π es casi binaria (ver evidencia) y las variantes `umbral` y
+  `alfa` degeneran; con ε = 0 es continua y es la fórmula que tiene la cooperativa (`criterio_e0`).
+- Tres variantes en `PoliticaTopK` (campos `criterio`, `soporte`, `parametro_soporte`; sin soporte todo igual): `top_n`
+  (las N de mayor π, los empates en la N-ésima entran), `umbral` (π ≥ umbral; si ninguna llega, la de π máxima) y
+  `alfa` (puntaje · π^α). Se aplican en `elegir`, así `medir_empates` no cambia; con la regla de no revisitar, sobre
+  las casas permitidas.
+- Grillas fijadas mirando solo π, nunca resultados: N ∈ {3, 10, 30, 100, 300}, umbral ∈ {1e-4, 1e-8, 1e-12, 1e-16},
+  α ∈ {0,01; 0,03; 0,1; 0,3}; bases `prob` y `valor`, con y sin la regla: 52 políticas nuevas por modelo y semilla.
+- Elección en validación por familia (modelo, base, tipo y regla): mayor `aciertos_pct` medio; empate, el primero de la
+  grilla. Queda en `soporte_validacion.csv`. Nunca se mira test.
+- Configs `clasificador_prod_{e000,e005,e020}.yaml` (14 features, `hilos: 2`); `tanda.sh` las lanza con
+  `entrenar_clasificador.py` (CPU). La comparación pareada contra IQL (`analizar_resultados.py pareada --corte
+  --todos-los-clasificadores`) suma el resultado neto y toma IQL en el corte elegido en validación.
+
+**Evidencia (prototipo descartable, pueblos de ajuste 1000–1009, semanas 2–103).** Casas con π ≥ umbral (criterio ε = 0,
+p10 / mediana / p90):
+
+| umbral | `prod_e000` | `prod_e005` | `prod_e020` |
+|---|---|---|---|
+| 1e-4 | 1 / 2 / 334 | 1 / 2 / 198 | 1 / 2 / 194 |
+| 1e-8 | 1 / 3 / 1748 | 1 / 3 / 1519 | 1 / 3 / 1423 |
+| 1e-12 | 2 / 8 / 1971 | 2 / 9 / 1971 | 2 / 10 / 1966 |
+| 1e-16 | 9 / 798 / 1985 | 9 / 790 / 1984 | 9 / 806 / 1980 |
+| 1e-20 | 930 / 1968 / 1994 | 931 / 1967 / 1994 | 911 / 1963 / 1992 |
+
+Con el ε del historial, π_β de la casa de mayor puntaje (mediana de las semanas 20, 40, 60, 80, 100): 0,949 en `prod_e005` y
+0,795 en `prod_e020`, y la segunda casa vale 6·10⁻⁴ y 5·10⁻³; con esos valores un umbral solo deja la primera casa o todas.
+El recálculo de π_β con el ε del manifiesto reproduce `prob_accion` bit a bit (test `test_criterio_sin_azar_reproduce_la_propension_del_historial`).
+Tiempos del plan (Mac M2, 1 hilo, por episodio): GBM `prob` 2,35 s, GBM `valor` 3,8 s, logística `prob` 0,06 s,
+logística `valor` 1,5 s; el soporte suma ≈ 0,04 s.
+
+**Verificación.** Tests viejos sin cambios. Control bit a bit: la misma corrida chica (historial sintético de los tests,
+config `clasificador_e005.yaml`, 1 semilla) en `main` y en la rama da iguales `metricas.csv`, `resumen.csv`,
+`clasificacion.csv` y `empates.csv` sin la columna `segundos` (el historial `e005` de la Mac no tiene `cobro_kwh`, así
+que no sirvió para el control). `pytest -q --ignore=tests/test_ecd_uy.py`: 418 pasan, 5 errores previos de
+`pyarrow` y 1 fallo previo de `test_configs_de_produccion_son_coherentes` por los archivos " 2" de iCloud que
+duplican `configs/prod_*.yaml` (con el árbol limpio no ocurre); `ruff check src scripts tests` limpio.
+
+**Riesgos.**
+- ε = 0 en vez del π_β exacto: es una decisión. Para el exacto basta no hacer `replace(..., epsilon=0.0)` en
+  `criterio_sin_azar` y sacar la validación de ε de `_validar_soporte`.
+- El umbral es inestable entre semanas (con 1e-8 el soporte va de 1 casa a ≈ 1500 según la semana); `top_n` es el
+  soporte estable.
+- PyYAML lee `1e-8` como texto: las configs usan `1.0e-8` y `variantes_de_soporte` rechaza valores que no son números.
+- Se elige entre 13 valores en 10 pueblos de validación, y el corte de IQL también se eligió ahí: la comparación de
+  validación es optimista para los dos; la definitiva es en test, con configs congeladas.
+- Con la regla de no revisitar, π se renormaliza sobre las casas permitidas: el soporte puede incluir alguna casa más.
+- `hilos: 2`: la logística (BLAS) puede diferir en el último bit si cambia la cantidad de hilos.
+- No hacer `git pull` en la VM mientras corre `tanda.sh`.
+
+**Pendiente.** Correr las tres configs en la VM (paso 11 del runbook), la comparación pareada y la tabla con la frase del
+"terminado cuando" (si un clasificador con soporte alcanza a IQL, con qué ε); congelar y correr test una sola vez;
+historiales viejos (`e000`, `e005`, `e020`) con una config propia.
