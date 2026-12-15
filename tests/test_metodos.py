@@ -8,7 +8,7 @@ from robo_energia.historial import DatasetHistorial
 from robo_energia.juguete import generar_historial, PuebloJuguete
 from robo_energia.metodos import (
     cargar_modelo, crear_metodo, guardar_modelo, perdida_expectil, resolver_dispositivo, BC,
-    ConfigDQN, DQNOffline, IQL,
+    ConfigDQN, ConfigIQL, DQNOffline, IQL,
 )
 from robo_energia.metodos.comun import (
     a_tensores, elegir_maximo, entrenar, rng_desempate, PoliticaGreedy, PoliticaMuestreada,
@@ -406,3 +406,139 @@ def test_muestreada_con_temperatura_alta_reparte_mas():
     assert len(elegidas[100.0]) >= 5
     assert len(elegidas[100.0]) > len(elegidas[1.0])
     assert len(elegidas[0.01]) <= 2
+
+
+_N_CASAS_NO = 5
+
+
+def _lote_con_no(n_features=3, filas=4):
+    """Lote a mano con la gemela contrafáctica de no inspeccionar (#60)."""
+    casas = torch.randn(filas, _N_CASAS_NO, n_features)
+    return Lote(
+        casas=casas, disponibles=torch.ones(filas, _N_CASAS_NO, dtype=torch.bool), visitas=torch.full((filas,), 3.0),
+        accion=torch.arange(filas) % _N_CASAS_NO, recompensa=torch.randn(filas), gamma=torch.full((filas,), 0.98),
+        sig_casas=torch.randn(filas, _N_CASAS_NO, n_features), sig_disponibles=torch.ones(filas, _N_CASAS_NO, dtype=torch.bool),
+        sig_visitas=torch.full((filas,), 2.0), done=torch.tensor([0.0, 1.0, 0.0, 0.0][:filas]),
+        sig_casas_no=torch.randn(filas, _N_CASAS_NO, n_features), sig_visitas_no=torch.full((filas,), 2.0),
+        recompensa_no=torch.randn(filas),
+    )
+
+
+def _iql_con_no(n_features=3):
+    torch.manual_seed(0)
+    return IQL(n_features, ConfigIQL(tau=0.7, beta=10.0, no_inspeccionar=True))
+
+
+def test_objetivo_q_no_inspeccionar_a_mano():
+    iql, lote = _iql_con_no(), _lote_con_no()
+    with torch.no_grad():
+        v_sig = iql.v(lote.sig_casas_no, lote.sig_visitas_no)
+    esperado = lote.recompensa_no + lote.gamma * (1 - lote.done) * v_sig
+    torch.testing.assert_close(iql.objetivo_q_no(lote), esperado)
+    assert iql.objetivo_q_no(lote)[1].item() == lote.recompensa_no[1].item()  # done = 1: sin bootstrap
+
+
+def test_v_de_iql_con_no_inspeccionar_usa_el_maximo():
+    iql, lote = _iql_con_no(), _lote_con_no()
+    with torch.no_grad():
+        for parametro in iql.v.parameters():
+            parametro.zero_()
+    q, q_no = torch.tensor([1.0, -2.0, 0.5, 3.0]), torch.tensor([0.0, 1.0, 0.5, -1.0])
+    iql._q_objetivo = lambda lote: (q, q_no)
+    perdida = iql.actualizar(lote)["perdida_v"]
+    assert perdida == pytest.approx(perdida_expectil(torch.maximum(q, q_no), 0.7).item(), rel=1e-6)
+
+
+def test_iql_con_no_inspeccionar_entrena_las_cabezas():
+    iql, lote = _iql_con_no(), _lote_con_no()
+    antes_q = iql.q1.cabeza_no[2].weight.detach().clone()
+    antes_pi = iql.pi.red_puntajes.cabeza_no[2].weight.detach().clone()
+    metricas = iql.actualizar(lote)
+    assert not torch.equal(iql.q1.cabeza_no[2].weight, antes_q)
+    assert not torch.equal(iql.pi.red_puntajes.cabeza_no[2].weight, antes_pi)
+    assert list(metricas)[-3:] == ["q_no_medio", "frac_no_mejor", "peso_no_medio"]
+    for valor in metricas.values():
+        assert np.isfinite(valor)
+
+
+def test_iql_con_no_inspeccionar_sin_contrafacticas_falla():
+    iql, lote = _iql_con_no(), _lote_con_no()
+    lote.sig_casas_no = lote.sig_visitas_no = lote.recompensa_no = None
+    with pytest.raises(ValueError, match="contrafacticas"):
+        iql.actualizar(lote)
+
+
+def test_no_inspeccionar_debe_ser_booleano():
+    with pytest.raises(ValueError, match="no_inspeccionar"):
+        ConfigIQL(no_inspeccionar=1)
+
+
+def test_iql_por_defecto_no_tiene_cabeza_no():
+    torch.manual_seed(0)
+    iql = IQL(3)
+    for red in iql.modulos().values():
+        for clave in red.state_dict():
+            assert "cabeza_no" not in clave
+    lote = _lote_con_no()
+    lote.sig_casas_no = lote.sig_visitas_no = lote.recompensa_no = None
+    assert list(iql.actualizar(lote)) == [
+        "perdida_v", "perdida_q", "perdida_pi", "q_medio", "v_medio", "ventaja_media", "peso_medio",
+        "frac_peso_recortado",
+    ]
+
+
+def _fijar_puntaje_no(red, valor):
+    """Deja el puntaje de no inspeccionar de `red` constante en `valor`."""
+    with torch.no_grad():
+        red.cabeza_no[2].weight.zero_()
+        red.cabeza_no[2].bias.fill_(valor)
+
+
+def _obs_para_no():
+    features = torch.randn(_N_CASAS_NO, 3).numpy()
+    features[:, 0] = 0  # sin memoria
+    return Observacion(features, np.ones(_N_CASAS_NO, dtype=bool), 2)
+
+
+def test_politica_q_saltea_si_la_cabeza_no_domina():
+    from robo_energia.metodos.comun import PoliticaSinRevisita
+
+    obs = _obs_para_no()
+    for valor, saltea in ((1e3, True), (-1e3, False)):
+        iql = _iql_con_no()
+        _fijar_puntaje_no(iql.q1, valor)
+        _fijar_puntaje_no(iql.pi.red_puntajes, valor)
+        for politica in (iql.politica_q(), PoliticaSinRevisita(iql.politica_q(), 0), iql.politica()):
+            eleccion = politica.elegir(obs)
+            assert (eleccion == _N_CASAS_NO) == saltea
+            assert 0 <= eleccion <= _N_CASAS_NO
+
+
+def test_muestreada_puede_no_inspeccionar():
+    iql = _iql_con_no()
+    _fijar_puntaje_no(iql.pi.red_puntajes, 1e3)
+    politica = iql.politica_muestreada(np.random.default_rng(0))
+    for _ in range(5):
+        assert politica.elegir(_obs_para_no()) == _N_CASAS_NO
+
+
+def test_checkpoint_con_no_inspeccionar_se_recarga(tmp_path, escribir_historial):
+    manifiesto = escribir_historial(tmp_path / "hist")
+    nombres = tuple(manifiesto["features"])
+    ds = DatasetHistorial(tmp_path / "hist", "entrenamiento")
+    norm = Normalizador.ajustar(ds.matriz_features(), nombres, tipos_de(nombres))
+    obs = ds.transicion(10).obs
+    casas, visitas, _ = a_tensores(obs)
+    for params, con_cabeza in (({"tipo": "iql", "no_inspeccionar": True}, True), ({"tipo": "iql"}, False)):
+        torch.manual_seed(0)
+        metodo = crear_metodo("iql", params, len(nombres))
+        ruta = tmp_path / f"modelo_{con_cabeza}.pt"
+        guardar_modelo(
+            ruta, nombre="iql", tipo="iql", params=params, metodo=metodo, normalizador=norm,
+            nombres_features=nombres, semilla=0, pasos=0,
+        )
+        cargado, _, _ = cargar_modelo(ruta)
+        assert (cargado.q1.cabeza_no is not None) == con_cabeza
+        assert cargado.config.no_inspeccionar == con_cabeza
+        assert torch.equal(cargado.q1(casas, visitas), metodo.q1(casas, visitas))
+        assert cargado.q1(casas, visitas).shape[-1] == casas.shape[1] + int(con_cabeza)
