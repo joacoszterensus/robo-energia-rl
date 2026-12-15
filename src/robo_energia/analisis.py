@@ -23,6 +23,7 @@ METRICAS_PAREADAS = {
     "pct_tramos_encontrados": ("Tramos de robo encontrados (%)", "puntos"),
     "semanas_hasta_encontrar_censurada": ("Demora censurada (semanas)", "semanas"),
 }
+METRICAS_CONTRA_CLASIFICADORES = ("aciertos_pct", "infractores_distintos", "recompensa_economica_total")
 METRICAS_RECOMPENSA = {
     "aciertos_pct": "Aciertos cada 100 visitas",
     "cobro_kwh_total": "Cobro (kWh)",
@@ -177,14 +178,43 @@ def tabla_markdown(tabla: pd.DataFrame) -> str:
 # --- Diferencias pareadas por pueblo contra una política de referencia (E1) --------------------------
 
 
-def juntar_metricas(carpetas: list[Path]) -> pd.DataFrame:
-    """Concatena los metricas.csv; una fila repetida (referencias) se queda una sola vez."""
+def metricas_en_corte(carpeta: Path, metricas: pd.DataFrame) -> pd.DataFrame:
+    """Cambia las filas del modelo final por las del corte elegido en validación (#63).
+
+    Para cada política de `corte_validacion.csv` toma, de `cortes_metricas.csv`, las filas de su
+    `paso_elegido`. Sin esos archivos devuelve `metricas` igual.
+    """
+    ruta_corte = Path(carpeta) / "corte_validacion.csv"
+    if not ruta_corte.exists():
+        return metricas
+    corte = pd.read_csv(ruta_corte)
+    cortes = pd.read_csv(Path(carpeta) / "cortes_metricas.csv")
+    resultado = metricas[~metricas["politica"].isin(corte["politica"])]
+    tablas = [resultado]
+    for _, fila in corte.iterrows():
+        elegidas = cortes[(cortes["politica"] == fila["politica"]) & (cortes["paso"] == fila["paso_elegido"])]
+        if elegidas.empty:
+            raise ValueError(
+                f"{carpeta}: cortes_metricas.csv no tiene {fila['politica']} en el paso {fila['paso_elegido']}."
+            )
+        tablas.append(elegidas)
+    return pd.concat(tablas, ignore_index=True)
+
+
+def juntar_metricas(carpetas: list[Path], en_corte: bool = False) -> pd.DataFrame:
+    """Concatena los metricas.csv; una fila repetida (referencias) se queda una sola vez.
+
+    Con `en_corte`, las políticas con corte elegido en validación usan las métricas de ese corte.
+    """
     tablas = []
     for carpeta in carpetas:
         ruta = Path(carpeta) / "metricas.csv"
         if not ruta.exists():
             raise FileNotFoundError(f"No existe {ruta}.")
-        tablas.append(pd.read_csv(ruta))
+        tabla = pd.read_csv(ruta)
+        if en_corte:
+            tabla = metricas_en_corte(carpeta, tabla)
+        tablas.append(tabla)
     metricas = pd.concat(tablas, ignore_index=True)
     if "semilla_modelo" not in metricas:
         metricas["semilla_modelo"] = np.nan
@@ -219,14 +249,18 @@ def tabla_pareada(metricas: pd.DataFrame, contra: str = COMPARADOR_PRINCIPAL) ->
     return pd.DataFrame(filas)
 
 
-def tabla_contra_clasificadores(metricas: pd.DataFrame, politica: str) -> pd.DataFrame:
-    """`politica` menos cada clasificador sin revisita, por pueblo."""
+def tabla_contra_clasificadores(metricas: pd.DataFrame, politica: str, todos: bool = False) -> pd.DataFrame:
+    """`politica` menos cada clasificador (con `todos`, también los sin la regla; si no, solo `_sin_revisita`), por pueblo."""
     filas = []
     for clasificador in dict.fromkeys(metricas["politica"]):
-        if not (clasificador.startswith("clf_") and clasificador.endswith("_sin_revisita")):
+        if not clasificador.startswith("clf_"):
+            continue
+        if not todos and not clasificador.endswith("_sin_revisita"):
             continue
         fila: dict = {"contra": clasificador}
-        for m in ("aciertos_pct", "infractores_distintos"):
+        for m in METRICAS_CONTRA_CLASIFICADORES:
+            if not (_con_datos(metricas, politica, m) and _con_datos(metricas, clasificador, m)):
+                continue
             d = diferencia_pareada(metricas, politica, clasificador, m)
             fila.update({f"{m}_dif": d["media"], f"{m}_ic95": d["ic95"]})
             fila["n_pueblos"] = d["n_pueblos"]
@@ -270,15 +304,20 @@ def pareada_a_markdown(tabla: pd.DataFrame, contra: str, iql: pd.DataFrame | Non
     if "semanas_hasta_encontrar_censurada" not in metricas:
         lineas += ["", "La demora con censura no se muestra: las corridas no tienen la columna `semanas_hasta_encontrar_censurada`."]
     if iql is not None and len(iql):
+        neto = "recompensa_economica_total_dif" in iql
+        encabezado = "| Contra | Aciertos (puntos) | Infractores distintos |" + (" Resultado neto (M ARS) |" if neto else "")
         lineas += [
-            "", f"`{politica_iql}` menos cada clasificador con la regla de no revisitar (diferencia ± IC95 pareado):", "",
-            "| Contra | Aciertos (puntos) | Infractores distintos |", "|---|---:|---:|",
+            "", f"`{politica_iql}` menos cada clasificador comparado (diferencia ± IC95 pareado):", "",
+            encabezado, "|---|---:|---:|" + ("---:|" if neto else ""),
         ]
         for _, f in iql.iterrows():
-            lineas.append(
+            linea = (
                 f"| `{f['contra']}` | {_num(f['aciertos_pct_dif'], True)} ± {_num(f['aciertos_pct_ic95'])} "
                 f"| {_num(f['infractores_distintos_dif'], True)} ± {_num(f['infractores_distintos_ic95'])} |"
             )
+            if neto:
+                linea += f" {_num(f['recompensa_economica_total_dif'] / 1e6, True)} ± {_num(f['recompensa_economica_total_ic95'] / 1e6)} |"
+            lineas.append(linea)
     return "\n".join(lineas) + "\n"
 
 

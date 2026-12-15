@@ -4,9 +4,11 @@
 #   bash scripts/tanda.sh                          # las configs de CONFIGS, de a una
 #   bash scripts/tanda.sh configs/prod_e005.yaml   # solo las que se pasan
 #   TRABAJOS=4 bash scripts/tanda.sh               # procesos en paralelo por config (default 3)
+#   bash scripts/tanda.sh configs/clasificador_prod_e005.yaml   # clasificador con soporte (#63), en CPU
 # Cada config deja su log en runs/tanda/<config>.log y, al terminar bien, runs/tanda/<config>.hecho con la
 # carpeta de la corrida. Si se corta, se vuelve a correr el mismo comando: saltea las hechas y la que quedó a
-# medias empieza de nuevo en otra carpeta (la vieja no tiene corte_validacion.csv; borrarla).
+# medias empieza de nuevo en otra carpeta (la vieja no tiene corte_validacion.csv; borrarla). Una corrida de
+# clasificador cortada es la que no tiene resumen.csv.
 # Si una config falla, la tanda se corta: se arregla y se vuelve a lanzar el mismo comando.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -37,8 +39,12 @@ for config in "${CONFIGS[@]}"; do
     continue
   fi
   echo "$(date '+%F %T') $nombre: empieza"
-  python scripts/entrenar_pueblo.py --config "$config" --trabajos "${TRABAJOS:-3}" --sin-copia \
-    > "runs/tanda/$nombre.log" 2>&1
+  if [[ "$nombre" == clasificador_* ]]; then
+    comando=(python scripts/entrenar_clasificador.py --config "$config" --sin-copia)  # CPU, sin --trabajos
+  else
+    comando=(python scripts/entrenar_pueblo.py --config "$config" --trabajos "${TRABAJOS:-3}" --sin-copia)
+  fi
+  "${comando[@]}" > "runs/tanda/$nombre.log" 2>&1
   corrida="$(grep -m1 '^Corrida: ' "runs/tanda/$nombre.log" | cut -d' ' -f2 || true)"
   if [ -z "$corrida" ]; then
     echo "$nombre: no se encontró la carpeta de la corrida en runs/tanda/$nombre.log" >&2

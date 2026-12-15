@@ -24,6 +24,7 @@ Sale de ≈ 40 ms por paso para IQL y ≈ 20 ms por paso para BC y DQN, en una G
 | `prod_e005_gamma0_semana` | ≈ 1,9 |
 | **Total** | **≈ 23 (rango 16 a 34)** |
 | `prod_e005_tasa_objetivo` (opcional) | ≈ 7 |
+| Clasificador con soporte, las tres en paralelo (#63), después de la tanda | ≈ 2 (CPU) |
 
 ## 0. Requisitos
 
@@ -189,9 +190,15 @@ rsync -av $ESCRITORIO:$REPO/runs/ runs/
 for hecho in runs/tanda/*.hecho; do
   nombre=$(basename "$hecho" .hecho)
   corrida=runs/$(basename "$(cat "$hecho")")
-  cp "$corrida/resumen.csv" "outputs/results/${nombre}_validacion.csv"
-  cp "$corrida/curva_validacion.csv" "outputs/results/${nombre}_curva_validacion.csv"
-  cp "$corrida/corte_validacion.csv" "outputs/results/${nombre}_corte_validacion.csv"
+  case "$nombre" in
+    clasificador_*)
+      cp "$corrida/resumen.csv" "outputs/results/${nombre}_validacion.csv"
+      cp "$corrida/soporte_validacion.csv" "outputs/results/${nombre}_soporte_validacion.csv" ;;
+    *)
+      cp "$corrida/resumen.csv" "outputs/results/${nombre}_validacion.csv"
+      cp "$corrida/curva_validacion.csv" "outputs/results/${nombre}_curva_validacion.csv"
+      cp "$corrida/corte_validacion.csv" "outputs/results/${nombre}_corte_validacion.csv" ;;
+  esac
 done
 ```
 
@@ -218,6 +225,47 @@ la corrida y el commit de la tanda en la bitácora (entrada "Qué se eligió en 
   ```
 
   (El paso del checkpoint lleva 6 dígitos: `p035000` es el paso 35.000.) Tiene que imprimir `True`. Repetirlo para cada método y semilla en un bucle `for`.
+
+## 11. Clasificador con soporte (#63), después de la tanda
+
+1. Esperar a que la tanda termine ("Tanda completa." en `runs/tanda/tanda.log`, 5 archivos `.hecho`). **No hacer
+   `git pull` mientras corre `tanda.sh`**: bash lee el script a medida que lo ejecuta y cambiarlo puede romper la tanda.
+2. `cd $REPO && source .venv/bin/activate && git pull` (trae #63; `git status` limpio).
+3. En `tmux`, las tres configs en paralelo:
+
+   ```bash
+   for v in prod_e000 prod_e005 prod_e020; do
+     bash scripts/tanda.sh configs/clasificador_$v.yaml > runs/tanda/tanda_clasificador_$v.log 2>&1 &
+   done
+   wait
+   ```
+
+   Usan CPU (3 procesos × 2 hilos); la GPU no se usa. Seguimiento: `tail -f runs/tanda/clasificador_prod_e005.log`
+   ("Evaluado logistica_s0.joblib", ...). Si se corta: borrar la carpeta a medias (la que no tiene `resumen.csv`) y
+   volver a lanzar la misma línea (saltea las que tienen `.hecho`).
+4. Tiempo esperado: ≈ 2 h en total (rango 1,5 a 3 h). Si hay apuro, `soporte.bases: [prob]` en las tres configs
+   (commit aparte) lo baja a ≈ 50 min.
+5. Traer los resultados con el paso 9 (el `case` ya distingue las corridas de clasificador) y, en la Mac, la
+   comparación pareada contra IQL (solo lee CSV, segundos):
+
+   ```bash
+   for v in prod_e000 prod_e005 prod_e020; do
+     iql=runs/$(basename "$(cat runs/tanda/$v.hecho)")
+     clf=runs/$(basename "$(cat runs/tanda/clasificador_$v.hecho)")
+     for rival in iql_muestreada iql_muestreada_sin_revisita; do
+       python scripts/analizar_resultados.py pareada "$iql" "$clf" --corte --todos-los-clasificadores \
+         --iql "$rival" --salida "outputs/results/soporte_${v}_vs_${rival}"
+     done
+   done
+   ```
+
+   Cada salida deja `<salida>.csv` y `.md` (todas las políticas contra `criterio_e0`) y
+   `<salida>_iql_vs_clasificadores.csv` (IQL menos cada variante: aciertos, infractores distintos y resultado neto,
+   IC95 pareado sobre los 10 pueblos de validación). La fila que va a la bitácora es la del valor elegido en
+   `*_soporte_validacion.csv`.
+6. Para test: la congelada lleva un solo valor por tipo de soporte (el script corta si hay más). Si los ganadores
+   difieren entre modelos o bases, se arma una congelada por modelo o por base; en test se reporta solo la fila de
+   cada familia que figura en `soporte_validacion.csv`.
 
 ## Alternativa: Windows nativo (sin WSL2)
 

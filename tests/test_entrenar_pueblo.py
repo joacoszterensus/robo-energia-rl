@@ -436,6 +436,11 @@ def test_configs_de_produccion_son_coherentes():
             crear_metodo(params["tipo"], params, 14)
 
 
+def test_tanda_lanza_el_clasificador_con_su_script():
+    texto = (RAIZ / "scripts" / "tanda.sh").read_text(encoding="utf-8")
+    assert "clasificador_*" in texto and "scripts/entrenar_clasificador.py" in texto
+
+
 def test_tanda_usa_configs_que_existen():
     texto = (RAIZ / "scripts" / "tanda.sh").read_text(encoding="utf-8")
     encontradas = 0
