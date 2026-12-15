@@ -142,7 +142,8 @@ def test_sin_cabeza_no_el_state_dict_es_el_de_siempre():
     for clave in red.state_dict():
         assert "cabeza_no" not in clave
     assert sum(p.numel() for p in red.parameters()) == sum(p.numel() for p in RedQ(8).parameters())
-    assert not any("cabeza_no" in clave for clave in RedPolitica(8).state_dict())
+    for clave in RedPolitica(8).state_dict():
+        assert "cabeza_no" not in clave
 
 
 def test_cabeza_no_no_cambia_lo_demas():
@@ -154,7 +155,7 @@ def test_cabeza_no_no_cambia_lo_demas():
     estado_con = con.state_dict()
     for clave, valor in sin.state_dict().items():
         assert torch.equal(valor, estado_con[clave]), clave
-    assert any("cabeza_no" in clave for clave in estado_con)
+    assert "cabeza_no.0.weight" in estado_con
     salida_sin, salida_con = sin(casas, visitas), con(casas, visitas)
     assert salida_con.shape == (3, 21)
     assert torch.equal(salida_con[:, :20], salida_sin)
