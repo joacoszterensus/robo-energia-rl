@@ -10,7 +10,7 @@ from numpy.typing import NDArray
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 from sklearn.linear_model import LogisticRegression
 
-from ..historial import cargar_pueblo, carpeta_de_split
+from ..historial import CriterioActual, cargar_pueblo, carpeta_de_split
 from ..pueblo import Observacion
 from ..datos import Normalizador
 from ..registro import cargar_config
@@ -18,6 +18,7 @@ from .comun import PoliticaSinRevisita, elegir_maximo, rng_desempate
 
 _CLASIFICADORES = {"logistica": LogisticRegression, "gbm": HistGradientBoostingClassifier}
 VARIANTES = ("prob", "valor")
+SOPORTES = {"top_n": "top", "umbral": "umbral", "alfa": "alfa"}  # tipo de soporte (#63) → prefijo del nombre
 
 
 @dataclass(frozen=True)
@@ -91,6 +92,11 @@ class PoliticaTopK:
     con el presupuesto semanal del pueblo. `valor` puntúa en kWh esperados.
     Con `indice_memoria`, aplica `PoliticaSinRevisita`: saltea las casas inspeccionadas
     sin hallazgo hace poco (memoria > 0), salvo que no quede ninguna otra.
+
+    Con `soporte` (#63) se queda cerca de lo que el criterio inspecciona, según su propensión π (con ε = 0):
+    `top_n` deja solo las N de mayor π, `umbral` las de π ≥ umbral y `alfa` pondera el puntaje por π^α.
+    Se aplica en `elegir` y no en `puntajes` (así `medir_empates` no cambia); con la regla de no revisitar
+    se aplica sobre las casas que la regla permite (π se renormaliza sobre ellas).
     """
 
     clasificador: LogisticRegression | HistGradientBoostingClassifier
@@ -99,12 +105,33 @@ class PoliticaTopK:
     normalizador: Normalizador | None = None
     indice_memoria: int | None = None
     rng: np.random.Generator | None = None  # desempate; los .joblib viejos cargan con rng=None
+    criterio: CriterioActual | None = None  # criterio sin azar del historial (#63); solo lo usa el soporte
+    soporte: str | None = None  # None (como antes), "top_n", "umbral" o "alfa"
+    parametro_soporte: float = 0.0  # N, umbral de π o α
 
     def __post_init__(self) -> None:
         if self.variante not in VARIANTES:
             raise ValueError(f"Variante desconocida: {self.variante}; opciones: {VARIANTES}.")
         if self.variante == "valor" and self.regresor is None:
             raise ValueError("La variante valor necesita un regresor de energía.")
+        if self.soporte is not None:
+            self._validar_soporte()
+
+    def _validar_soporte(self) -> None:
+        """Falla con un mensaje claro si el soporte o su parámetro no sirven."""
+        parametro = self.parametro_soporte
+        if self.soporte not in SOPORTES:
+            raise ValueError(f"Soporte desconocido: {self.soporte}; opciones: {tuple(SOPORTES)}.")
+        if self.criterio is None:
+            raise ValueError("El soporte necesita el criterio del historial.")
+        if self.criterio.config.epsilon != 0:
+            raise ValueError("El soporte usa el criterio sin azar (epsilon = 0).")
+        if self.soporte == "top_n" and (parametro != int(parametro) or parametro < 1):
+            raise ValueError(f"top_n debe ser un entero mayor o igual que 1, no {parametro}.")
+        if self.soporte == "umbral" and not 0 < parametro <= 1:
+            raise ValueError(f"umbral debe estar en (0, 1], no {parametro}.")
+        if self.soporte == "alfa" and not (np.isfinite(parametro) and parametro >= 0):
+            raise ValueError(f"alfa debe ser finito y mayor o igual que 0, no {parametro}.")
 
     def probabilidades(self, features: NDArray[np.float32]) -> NDArray[np.float64]:
         """Probabilidad de hallazgo por casa, a partir de features crudas."""
@@ -120,6 +147,22 @@ class PoliticaTopK:
             puntajes = puntajes * energia
         return puntajes
 
+    def restringir(self, puntajes, obs: Observacion, disponibles) -> NDArray[np.float64]:
+        """Aplica el soporte del criterio (#63) a los puntajes de las casas `disponibles` de `obs`.
+
+        top_n: solo las N de mayor propensión (los empates en la N-ésima entran); umbral: solo las de π ≥ umbral
+        (o la de π máxima si ninguna llega); alfa: puntaje·π^α. Las de afuera quedan en −inf.
+        """
+        propension = self.criterio.probabilidades(obs)[disponibles]
+        if self.soporte == "alfa":
+            return puntajes * propension ** self.parametro_soporte
+        if self.soporte == "top_n":
+            n = min(int(self.parametro_soporte), propension.size)
+            corte = np.sort(propension)[::-1][n - 1]
+        else:
+            corte = min(self.parametro_soporte, propension.max())
+        return np.where(propension >= corte, puntajes, -np.inf)
+
     def elegir(self, obs: Observacion) -> int:
         """Elige la casa disponible de mayor puntaje; los empates se sortean con `rng`."""
         if self.indice_memoria is not None:
@@ -128,6 +171,8 @@ class PoliticaTopK:
         if not disponibles.size:
             raise ValueError("No hay casas disponibles.")
         puntajes = self.puntajes(obs.features[disponibles])
+        if self.soporte is not None:
+            puntajes = self.restringir(puntajes, obs, disponibles)
         return int(disponibles[elegir_maximo(puntajes, self.rng)])
 
 
@@ -138,6 +183,62 @@ def fabrica_topk(politica: PoliticaTopK, semilla_modelo: int):
         return replace(politica, rng=rng_desempate(semilla_modelo, semilla_pueblo))
 
     return crear
+
+
+def variantes_de_soporte(soporte: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """Las variantes de soporte (#63) de la config: una por base, tipo y valor, en el orden de la config.
+
+    Sin `soporte` devuelve []. Falla si hay claves o bases desconocidas o valores que no son números
+    (PyYAML lee `1e-8` como texto: en la config va `1.0e-8`).
+    """
+    if not soporte:
+        return []
+    desconocidas = set(soporte) - {"bases", *SOPORTES}
+    if desconocidas:
+        raise ValueError(f"Claves desconocidas en soporte: {sorted(desconocidas)}.")
+    variantes = []
+    for base in soporte.get("bases", ["prob"]):
+        if base not in VARIANTES:
+            raise ValueError(f"Base desconocida en soporte: {base}; opciones: {VARIANTES}.")
+        for tipo in SOPORTES:
+            for valor in soporte.get(tipo, []):
+                if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+                    raise ValueError(f"{tipo} necesita números (en YAML 1.0e-8, con punto), no {valor!r}.")
+                variantes.append({
+                    "nombre": f"{base}_{SOPORTES[tipo]}{valor:g}", "base": base, "soporte": tipo, "parametro": valor,
+                })
+    return variantes
+
+
+def elegir_soporte(
+    resumen: Sequence[Mapping[str, Any]], familias: Mapping[str, Mapping[str, Any]], metrica: str = "aciertos_pct",
+) -> list[dict[str, Any]]:
+    """Por familia, el valor del soporte con mayor `<metrica>_media` en validación (empate: el primero).
+
+    `resumen` son las filas de `evaluacion.resumir` en el orden de la grilla; las políticas que no están
+    en `familias` se saltean. Una fila por familia con el valor elegido y sus métricas.
+    """
+    elegidas = {}
+    cuantas = {}
+    for fila in resumen:
+        familia = familias.get(fila["politica"])
+        if familia is None:
+            continue
+        nombre = familia["familia"]
+        cuantas[nombre] = cuantas.get(nombre, 0) + 1
+        if nombre in elegidas and fila[f"{metrica}_media"] <= elegidas[nombre][f"{metrica}_media"]:
+            continue
+        elegidas[nombre] = {
+            "familia": nombre, "soporte": familia["soporte"], "parametro": familia["parametro"],
+            "politica": fila["politica"],
+            "aciertos_pct_media": fila["aciertos_pct_media"],
+            "infractores_distintos_media": fila.get("infractores_distintos_media", float("nan")),
+            "recompensa_economica_total_media": fila.get("recompensa_economica_total_media", float("nan")),
+        }
+    filas = []
+    for nombre, fila in elegidas.items():
+        filas.append({**fila, "n_valores": cuantas[nombre]})
+    return filas
 
 
 def contar_empates(puntajes: NDArray[np.float64], k: int) -> dict[str, int]:
