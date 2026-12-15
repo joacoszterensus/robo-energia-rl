@@ -26,7 +26,7 @@ METRICAS_PAREADAS = {
 }
 METRICAS_CONTRA_CLASIFICADORES = ("aciertos_pct", "infractores_distintos", "recompensa_economica_total")
 METRICAS_RECOMPENSA = {
-    "aciertos_pct": "Aciertos cada 100 visitas",
+    "aciertos_pct": "Aciertos cada 100 inspecciones",
     "cobro_kwh_total": "Cobro (kWh)",
     "resultado_inspecciones_ars": "Resultado de inspecciones (ARS)",
     "recompensa_economica_total": "Resultado neto (ARS)",

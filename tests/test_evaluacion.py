@@ -22,7 +22,7 @@ from robo_energia.historial import cargar_pueblo, splits_efectivos, ConfigCriter
 from robo_energia.juguete import PuebloJuguete
 from robo_energia.metodos import crear_metodo
 from robo_energia.metodos.comun import entrenar
-from robo_energia.pueblo import Observacion, PoliticaAzar, Pueblo
+from robo_energia.pueblo import Observacion, PoliticaAzar, Pueblo, no_inspeccionar
 
 RAIZ = Path(__file__).resolve().parent.parent
 
@@ -59,6 +59,7 @@ def test_episodio_termina_y_metricas_consistentes(mundo):
     metricas, pasos = correr_episodio(pueblo, semillas[0], azar)
     visitas_por_episodio = pueblo.configuracion.visitas_por_episodio
     assert metricas["visitas"] == visitas_por_episodio == len(pasos)
+    assert metricas["inspecciones"] == metricas["visitas"]
     assert metricas["aciertos_pct"] == pytest.approx(100 * metricas["hallazgos"] / metricas["visitas"])
     assert metricas["infractores_distintos"] <= metricas["hallazgos"]
     assert metricas["casas_distintas"] <= metricas["visitas"]
@@ -770,3 +771,91 @@ def test_comportamiento_con_criterio_no_cambia_las_columnas_existentes(historial
     con = pd.DataFrame(evaluar_comportamiento(crear, semillas, fabricas, config_criterio=config))
     assert set(con.columns) - set(sin.columns) == {"prop_criterio", "prop_criterio_e0", "n_disponibles"}
     pd.testing.assert_frame_equal(con[list(sin.columns)], sin)
+
+
+# --- #60: acción de no inspeccionar ---
+
+
+class _SalteaLugares:
+    """Saltea los primeros `cuantos` lugares de las semanas elegidas por `semanas`; en los demás azar."""
+
+    def __init__(self, azar, semanas, cuantos):
+        self.azar = azar
+        self.semanas = semanas
+        self.cuantos = cuantos
+        self.semana = 0
+        self.saltos = 0
+
+    def elegir(self, obs):
+        lugar = 3 - obs.visitas_restantes
+        if lugar == 0:
+            self.semana += 1
+        if self.semana in self.semanas and lugar < self.cuantos:
+            self.saltos += 1
+            return no_inspeccionar(obs)
+        return self.azar.elegir(obs)
+
+
+def _pueblo_produccion(**cambios):
+    config = yaml.safe_load((RAIZ / "configs" / "pueblo_produccion.yaml").read_text(encoding="utf-8"))
+    return Pueblo(**{**config["pueblo"], "anios": 1, **cambios})
+
+
+def test_correr_episodio_con_saltos_cuenta_inspecciones():
+    pueblo = _pueblo_produccion()
+    semanas_impares = range(1, 53, 2)
+    politicas = []
+
+    def fabrica(p, semilla):
+        politicas.append(_SalteaLugares(PoliticaAzar(np.random.default_rng(semilla)), semanas_impares, 1))
+        return politicas[-1]
+
+    metricas, pasos = correr_episodio(pueblo, 1040, fabrica)
+    saltos = politicas[0].saltos
+    assert saltos == 26
+    assert metricas["visitas"] == 156
+    assert metricas["inspecciones"] == 156 - saltos
+    assert metricas["aciertos_pct"] == pytest.approx(100 * metricas["hallazgos"] / metricas["inspecciones"])
+    costo = pueblo.configuracion.costo_visita
+    assert metricas["costo_visitas_ars"] == costo * metricas["inspecciones"]
+    assert metricas["resultado_inspecciones_ars"] == pytest.approx(
+        metricas["ingreso_cobro_ars"] - costo * metricas["inspecciones"]
+    )
+    assert metricas["casas_distintas"] <= metricas["inspecciones"]
+    salteados = 0
+    for fila in pasos:
+        if not fila["inspeccion"]:
+            salteados += 1
+    assert salteados == saltos
+    assert list(pasos[0])[-1] == "inspeccion"
+
+
+def test_saltos_no_duplican_las_denuncias():
+    parametros = dict(
+        n_transformadores=4, casas_por_transformador=25, semanas_por_anio=12, prevalencia=0.2,
+        prob_denuncia_con_robo=0.5, prob_denuncia_sin_robo=0.1,
+    )
+    resultados = []
+    for saltea in (False, True):
+        pueblo = Pueblo(**parametros)
+        semanas = range(1, 13, 2) if saltea else ()
+
+        def fabrica(p, semilla):
+            return _SalteaLugares(PoliticaAzar(np.random.default_rng(semilla)), semanas, 3)
+
+        metricas, _ = correr_episodio(pueblo, 5, fabrica)
+        resultados.append(metricas)
+    assert resultados[1]["inspecciones"] == 18
+    assert resultados[0]["denuncias_por_mil_semana"] == resultados[1]["denuncias_por_mil_semana"]
+    assert resultados[0]["pct_denuncias_con_robo"] == resultados[1]["pct_denuncias_con_robo"]
+
+
+def test_politica_que_nunca_inspecciona():
+    pueblo = _pueblo_produccion()
+    metricas, pasos = correr_episodio(pueblo, 1040, lambda p, s: SimpleNamespace(elegir=no_inspeccionar))
+    assert metricas["visitas"] == len(pasos) == 156
+    assert metricas["inspecciones"] == 0
+    assert metricas["hallazgos"] == 0
+    assert math.isnan(metricas["aciertos_pct"])
+    assert metricas["costo_visitas_ars"] == 0
+    assert metricas["casas_distintas"] == 0

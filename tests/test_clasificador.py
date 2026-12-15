@@ -16,16 +16,24 @@ from robo_energia.historial import (
 from robo_energia.metodos.clasificador import (
     DatasetSupervisado,
     PoliticaTopK,
+    UMBRAL_SIMPLE,
+    ajustar_calibracion,
+    aplicar_calibracion,
     armar_dataset,
     contar_empates,
+    curva_de_umbral,
+    elegir_umbral,
     entrenar_regresor,
     fabrica_topk,
     elegir_soporte,
     medir_empates,
+    puntajes_en_vivo,
+    tabla_de_calibracion,
     variantes_de_soporte,
+    variantes_de_umbral,
 )
 from robo_energia.metodos.comun import rng_desempate
-from robo_energia.pueblo import Observacion, Pueblo
+from robo_energia.pueblo import ConfiguracionPueblo, Observacion, Pueblo
 
 RAIZ = Path(__file__).resolve().parent.parent
 _ESPEC = importlib.util.spec_from_file_location(
@@ -505,3 +513,311 @@ def test_soporte_con_varios_valores_no_corre_en_test(tmp_path, escribir_historia
     monkeypatch.setattr(registro, "verificar_config_congelada", lambda ruta, config: "abc")  # pasa el protocolo
     with pytest.raises(SystemExit):
         modulo.main(["--config", str(ruta), "--split", "test", "--raiz-runs", str(tmp_path / "runs"), "--sin-copia"])
+
+
+# --- #60: no inspeccionar ---
+
+
+class _ProbabilidadPorFeature:
+    """Clasificador falso: la probabilidad es una feature en [0, 1] (aquí la tasa de hallazgos de la zona)."""
+
+    def __init__(self, columna):
+        self.columna = columna
+
+    def predict_proba(self, features):
+        prob = np.clip(features[:, self.columna], 0.01, 0.99)
+        return np.column_stack([1 - prob, prob])
+
+
+def _politica_chica(**campos):
+    nombres = Pueblo(**PARAMETROS_CHICO).nombres_features
+    clasificador = _ProbabilidadPorFeature(nombres.index("tasa_hallazgos_zona"))
+    campos = {"indice_memoria": nombres.index("inspeccion_sin_hallazgo_reciente"), **campos}
+    return PoliticaTopK(clasificador, **campos)
+
+
+def _acciones_del_episodio(politica, semilla=3, pasos=30):
+    pueblo = Pueblo(**PARAMETROS_CHICO)
+    obs = pueblo.reset(semilla)
+    politica = PoliticaTopK(**{**vars(politica), "rng": rng_desempate(0, semilla)})
+    acciones = []
+    for _ in range(pasos):
+        accion = politica.elegir(obs)
+        acciones.append(accion)
+        obs, _, _, _, _ = pueblo.step(accion)
+    return acciones, politica.rng.bit_generator.state
+
+
+def test_umbral_none_y_umbral_cero_eligen_igual():
+    nombres = Pueblo(**PARAMETROS_CHICO).nombres_features
+    criterio = CriterioActual(tuple(nombres), ConfigCriterio(epsilon=0.0), None)
+    soportes = ({}, {"criterio": criterio, "soporte": "top_n", "parametro_soporte": 5})
+    for soporte in soportes:
+        sin_umbral = _acciones_del_episodio(_politica_chica(**soporte))
+        con_cero = _acciones_del_episodio(_politica_chica(umbral_inspeccion=0.0, **soporte))
+        con_cero_y_platt = _acciones_del_episodio(_politica_chica(umbral_inspeccion=0.0, calibracion=(0.0, 1.0), **soporte))
+        assert sin_umbral == con_cero == con_cero_y_platt
+        assert len(set(sin_umbral[0])) > 3
+
+
+def test_umbral_alto_no_inspecciona_y_usa_el_calibrado():
+    obs = _obs_soporte()
+    politica = PoliticaTopK(_ProbabilidadPorColumna(), umbral_inspeccion=0.95)
+    assert politica.elegir(obs) == obs.disponibles.size == 4
+    # Con Platt (2, 1) la probabilidad 0,9 sube a ≈ 0,985 y la misma casa pasa el umbral.
+    subida = PoliticaTopK(_ProbabilidadPorColumna(), umbral_inspeccion=0.95, calibracion=(2.0, 1.0))
+    assert subida.elegir(obs) == 0
+    # El salto atraviesa la regla de no revisitar.
+    features = np.array([[0.9, 0.0], [0.8, 1.0], [0.1, 0.0], [0.5, 0.0]], dtype=np.float32)
+    obs2 = Observacion(features, np.ones(4, dtype=bool), 3)
+    sin_revisita = PoliticaTopK(_ProbabilidadPorColumna(), indice_memoria=1, umbral_inspeccion=0.95)
+    assert sin_revisita.elegir(obs2) == 4
+
+
+def test_umbral_invalido_falla_claro():
+    for malo in (-0.1, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError, match="umbral_inspeccion"):
+            PoliticaTopK(_ProbabilidadPorColumna(), umbral_inspeccion=malo)
+
+
+def test_calibrado_a_mano():
+    for p in (0.05, 0.3, 0.9):
+        assert aplicar_calibracion(p, (0.0, 1.0), "prob") == pytest.approx(p, abs=1e-12)
+    assert aplicar_calibracion(5.0, (10.0, 2.0), "valor") == 20.0
+    assert aplicar_calibracion(5.0, (-30.0, 2.0), "valor") == 0.0
+    assert aplicar_calibracion(0.3, None, "prob") == 0.3
+
+
+def test_ajustar_calibracion_y_rechaza_pendiente_negativa():
+    azar = np.random.default_rng(0)
+    p = azar.uniform(0.05, 0.95, 20_000)
+    mitad = azar.random(p.size) < p / 2
+    a, b = ajustar_calibracion(p, mitad, "prob")
+    assert b > 0
+    calibrada = aplicar_calibracion(0.8, (a, b), "prob")
+    assert calibrada < 0.8 and calibrada == pytest.approx(0.4, abs=0.05)
+    tabla = tabla_de_calibracion(p, mitad, (a, b), "prob")
+    casos = 0
+    for fila in tabla:
+        casos += fila["n"]
+    assert len(tabla) == 10 and casos == p.size
+    suma_calibrada = suma_real = 0.0
+    for fila in tabla:
+        suma_calibrada += fila["n"] * fila["calibrado_medio"]
+        suma_real += fila["n"] * fila["real_medio"]
+    assert suma_calibrada == pytest.approx(suma_real, rel=1e-3)  # la logística con intercepto conserva la media
+
+    kwh = 1.0 + 2.0 * p + azar.normal(0, 0.1, p.size)
+    a, b = ajustar_calibracion(p, kwh, "valor")
+    assert (a, b) == pytest.approx((1.0, 2.0), abs=0.05)
+    with pytest.raises(ValueError, match="no ordena"):
+        ajustar_calibracion(p, azar.random(p.size) < 1 - p, "prob")
+    with pytest.raises(ValueError, match="no ordena"):
+        ajustar_calibracion(p, 3.0 - p, "valor")
+
+
+def test_puntajes_en_vivo_da_una_fila_por_paso():
+    def crear():
+        return Pueblo(**PARAMETROS_CHICO)
+
+    politica = _politica_chica()
+    puntajes, rinde = puntajes_en_vivo(politica, crear, (1, 2), 0)
+    visitas = crear().configuracion.visitas_por_episodio
+    assert puntajes.shape == rinde.shape == (visitas * 2,)
+    assert set(np.unique(rinde)) <= {0.0, 1.0}
+    assert (puntajes > 0).all()
+    con_umbral = _politica_chica(umbral_inspeccion=2.0)
+    with pytest.raises(ValueError, match="no puede llevar umbral"):
+        puntajes_en_vivo(con_umbral, crear, (1,), 0)
+
+
+def test_variantes_de_umbral_arma_nombres_y_valida():
+    assert variantes_de_umbral(None) == []
+    assert len(variantes_de_umbral({"umbrales": {"prob": [0.2]}, "objetivos": None})) == 1
+    bloque = {
+        "bases": ["prob", "valor", "prob_top10"], "umbrales": {"prob": [0.25, 0.0909], "valor": [75.0]},
+        "objetivos": {"prob": "recompensa_total"}, "costos_sensibilidad": [0.0, 30000.0],
+    }
+    variantes = variantes_de_umbral(bloque)
+    nombres = []
+    for variante in variantes:
+        nombres.append(variante["nombre"])
+    assert nombres == ["prob_u0.25", "prob_u0.0909", "valor_u75", "prob_top10_u0.25", "prob_top10_u0.0909"]
+    assert variantes[0] == {"nombre": "prob_u0.25", "base": "prob", "umbral": 0.25}
+    malos = (
+        {"raro": 1, "umbrales": {"prob": [0.2]}},
+        {"umbrales": {"prob": [0.0]}},
+        {"umbrales": {"prob": [-1.0]}},
+        {"umbrales": {"prob": ["0.2"]}},
+        {"umbrales": {"prob": [True]}},
+        {"bases": ["otra"], "umbrales": {"prob": [0.2]}},
+        {"umbrales": {"prob": [0.2]}, "objetivos": {"prob": "no_existe"}},
+        {"umbrales": {"prob": [0.2]}, "objetivos": {"prob": "aciertos_pct"}},
+        {"umbrales": {"prob": [0.2]}, "costos_sensibilidad": [-1.0]},
+        {"bases": ["prob"], "umbrales": {"valor": [75.0]}},
+    )
+    for malo in malos:
+        with pytest.raises(ValueError):
+            variantes_de_umbral(malo)
+
+
+def test_elegir_umbral_y_sensibilidad_a_mano():
+    def fila(politica, neto, inspecciones, objetivo=0.0):
+        return {
+            "politica": politica, "recompensa_economica_total_media": neto, "inspecciones_media": inspecciones,
+            "recompensa_total_media": objetivo, "hallazgos_media": inspecciones / 4,
+            "resultado_inspecciones_ars_media": neto, "cobro_kwh_total_media": 0.0,
+        }
+
+    resumen = [
+        fila("a_u0", -100.0, 150.0, 5.0), fila("a_u50", -80.0, 100.0, 7.0), fila("a_u90", -80.0, 20.0, 7.0),
+        fila("b_u0", -10.0, 150.0, 1.0), fila("suelta", 999.0, 1.0),
+    ]
+    familias = {
+        "a_u0": {"familia": "a", "umbral": 0.0}, "a_u50": {"familia": "a", "umbral": 50.0},
+        "a_u90": {"familia": "a", "umbral": 90.0}, "b_u0": {"familia": "b", "umbral": 0.0},
+    }
+    elegidas = elegir_umbral(resumen, familias, "recompensa_economica_total")
+    resultado = []
+    for fila_elegida in elegidas:
+        resultado.append((fila_elegida["familia"], fila_elegida["umbral_elegido"], fila_elegida["n_umbrales"]))
+    assert resultado == [("a", 50.0, 3), ("b", 0.0, 1)]
+    assert elegir_umbral(resumen, familias, "recompensa_total")[0]["umbral_elegido"] == 50.0
+    # Con visitas gratis (costo 0 en vez de 30.000) el neto sube 30.000·inspecciones: conviene inspeccionar más.
+    gratis = elegir_umbral(resumen, familias, "recompensa_economica_total", 0.0, 30_000.0)
+    assert gratis[0]["umbral_elegido"] == 0.0 and gratis[0]["valor"] == -100.0 + 30_000.0 * 150.0
+    caro = elegir_umbral(resumen, familias, "recompensa_economica_total", 60_000.0, 30_000.0)
+    assert caro[0]["umbral_elegido"] == 90.0
+
+    curva = curva_de_umbral(resumen[:3], familias)
+    umbrales = []
+    for fila_curva in curva:
+        umbrales.append(fila_curva["umbral"])
+    assert umbrales == [0.0, 50.0, 90.0]
+
+
+def test_joblib_viejo_carga_sin_umbral():
+    politica = PoliticaTopK(_ProbabilidadPorColumna())
+    for clave in ("umbral_inspeccion", "calibracion"):
+        del vars(politica)[clave]  # como un .joblib anterior a #60
+    assert politica.umbral_inspeccion is None
+    assert politica.elegir(_obs_soporte()) == 0
+
+
+_UMBRALES_CHICOS = {
+    "bases": ["prob", "valor"], "umbrales": {"prob": [0.0909, 0.9], "valor": [1.0]},
+    "costos_sensibilidad": [0.0, 30000.0],
+}
+
+
+def _config_umbral(tmp_path, historial, bloque, **campos):
+    config = yaml.safe_load((RAIZ / "configs" / "clasificador_e005.yaml").read_text(encoding="utf-8"))
+    config.update(historial=str(historial), semillas=[2], hilos=1, **campos)
+    if bloque is not None:
+        config["no_inspeccionar"] = bloque
+    ruta = tmp_path / f"umbral_{len(list(tmp_path.glob('umbral_*.yaml')))}.yaml"
+    ruta.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+    return ruta
+
+
+def test_script_clasificador_con_umbral(tmp_path, escribir_historial):
+    historial = tmp_path / "hist"
+    escribir_historial(historial, entrenamiento=(5, 6, 7), test=(99, 100))
+    corridas = []
+    for bloque in (None, _UMBRALES_CHICOS):
+        ruta = _config_umbral(tmp_path, historial, bloque, pueblos_validacion=1)
+        raiz = tmp_path / ("runs_con" if bloque else "runs_sin")
+        corridas.append(modulo.main(["--config", str(ruta), "--raiz-runs", str(raiz), "--sin-copia"]))
+    sin, con = corridas
+
+    for nombre in ("calibracion_umbral.csv", "curva_umbral.csv", "umbral_validacion.csv"):
+        assert (con / nombre).exists() and not (sin / nombre).exists()
+    for tipo in ("logistica", "gbm"):
+        guardadas = joblib.load(con / "modelos" / f"{tipo}_s2_umbral.joblib")
+        assert set(guardadas) == {"prob_u0.0909_sin_revisita", "prob_u0.9_sin_revisita", "valor_u1_sin_revisita"}
+        assert guardadas["prob_u0.9_sin_revisita"].umbral_inspeccion == 0.9
+        assert guardadas["prob_u0.9_sin_revisita"].calibracion[1] > 0
+    metricas = {}
+    for fila in _leer(con / "metricas.csv"):
+        metricas[(fila["politica"], fila["semilla_modelo"])] = fila
+    assert ("clf_logistica_prob_u0.0909_sin_revisita", "2") in metricas
+    alto = metricas[("clf_logistica_prob_u0.9_sin_revisita", "2")]
+    assert int(alto["inspecciones"]) < int(alto["visitas"])
+    base = metricas[("clf_logistica_prob_sin_revisita", "2")]
+    assert int(base["inspecciones"]) == int(base["visitas"])
+
+    curva = _leer(con / "curva_umbral.csv")
+    cero = None
+    for fila in curva:
+        if fila["familia"] == "clf_logistica_prob_sin_revisita" and float(fila["umbral"]) == 0.0:
+            cero = fila
+    assert float(cero["inspecciones_media"]) == int(base["inspecciones"])
+    assert float(cero["hallazgos_media"]) == int(base["hallazgos"])
+    assert len(curva) == 2 * (3 + 2)  # 2 modelos × (prob: base + 2 umbrales; valor: base + 1)
+
+    elegidos = _leer(con / "umbral_validacion.csv")
+    criterios = set()
+    for fila in elegidos:
+        criterios.add(fila["criterio"])
+    assert criterios == {"objetivo", "cobro_menos_costo", "neto_costo_0", "neto_costo_30000"}
+    teoricos = set()
+    for fila in elegidos:
+        teoricos.add(round(float(fila["umbral_teorico"]), 6))
+    assert teoricos == {round(UMBRAL_SIMPLE, 6), 200.0}
+
+    for fila in elegidos:
+        if fila["criterio"].startswith("neto_costo_"):
+            assert float(fila["neto_a_costo_media"]) == pytest.approx(float(fila["valor"]))
+            assert float(fila["recompensa_economica_total_media"]) == pytest.approx(float(fila["valor"]))
+        else:
+            assert "neto_a_costo_media" in fila and fila["neto_a_costo_media"] == ""
+
+    assert (con / "clasificacion.csv").read_text(encoding="utf-8") == (sin / "clasificacion.csv").read_text(encoding="utf-8")
+    assert (con / "empates.csv").read_text(encoding="utf-8") == (sin / "empates.csv").read_text(encoding="utf-8")
+
+
+def test_umbral_con_varios_valores_no_corre_en_test(tmp_path, escribir_historial, monkeypatch):
+    historial = tmp_path / "hist"
+    escribir_historial(historial, entrenamiento=(5, 6), test=(99, 100))
+    ruta = _config_umbral(tmp_path, historial, {"umbrales": {"prob": [0.1, 0.2]}}, congelada=True)
+    monkeypatch.setattr(registro, "verificar_config_congelada", lambda ruta, config: "abc")  # pasa el protocolo
+    with pytest.raises(SystemExit):
+        modulo.main(["--config", str(ruta), "--split", "test", "--raiz-runs", str(tmp_path / "runs"), "--sin-copia"])
+    mala = _config_umbral(tmp_path, historial, {"umbrales": {"prob": [-0.1]}})
+    with pytest.raises(SystemExit):
+        modulo.main(["--config", str(mala), "--raiz-runs", str(tmp_path / "runs"), "--sin-copia"])
+    assert not (tmp_path / "runs").exists()
+
+
+def test_config_de_umbral_es_coherente():
+    produccion = yaml.safe_load((RAIZ / "configs" / "historial_produccion.yaml").read_text(encoding="utf-8"))
+    config = yaml.safe_load((RAIZ / "configs" / "clasificador_umbral_prod_e005.yaml").read_text(encoding="utf-8"))
+    base = yaml.safe_load((RAIZ / "configs" / "clasificador_prod_e005.yaml").read_text(encoding="utf-8"))
+    parametros = parametros_pueblo(produccion, RAIZ, "prod_e005")
+    nombres = Pueblo(**parametros).nombres_features
+    assert config["normalizacion"] == base["normalizacion"] == tipos_de(nombres)
+    assert config["historial"] == base["historial"] and config["congelada"] is False
+    assert "soporte" not in config and list(config["clasificadores"]) == ["logistica"]
+    variantes = variantes_de_umbral(config["no_inspeccionar"])
+    assert len(variantes) == 12 + 10
+    bloque = config["no_inspeccionar"]
+    pueblo = ConfiguracionPueblo(**parametros)
+    assert 0.0909 in bloque["umbrales"]["prob"]
+    assert pueblo.costo_visita / pueblo.tarifa_kwh in bloque["umbrales"]["valor"]
+    assert round(UMBRAL_SIMPLE, 4) == 0.0909
+
+
+def test_metricas_a_costo_ajusta_el_neto_por_inspeccion():
+    filas = [
+        {"politica": "a", "semilla_pueblo": 1, "inspecciones": 100, "recompensa_economica_total": -50.0,
+         "resultado_inspecciones_ars": 10.0},
+        {"politica": "b", "semilla_pueblo": 1, "inspecciones": 40, "recompensa_economica_total": -60.0,
+         "resultado_inspecciones_ars": 5.0},
+    ]
+    gratis = modulo.metricas_a_costo(filas, 0.0, 3.0)
+    assert gratis[0]["recompensa_economica_total"] == -50.0 + 300.0
+    assert gratis[1]["recompensa_economica_total"] == -60.0 + 120.0
+    assert gratis[1]["resultado_inspecciones_ars"] == 5.0 + 120.0
+    assert filas[0]["recompensa_economica_total"] == -50.0  # no toca el original
+    pareada = modulo.diferencia_pareada(gratis, "a", "b", "recompensa_economica_total")
+    assert pareada["media"] == 190.0
