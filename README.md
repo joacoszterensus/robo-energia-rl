@@ -380,6 +380,12 @@ python scripts/analizar_resultados.py pareada runs/<prod_e005> runs/<clasificado
 `--corte` toma IQL en el corte elegido en validación y `--todos-los-clasificadores` incluye las variantes sin la
 regla de no revisitar; la tabla pareada agrega el resultado neto.
 
+En test, la config congelada lleva un solo valor por tipo (el elegido en validación; con más de uno, el script corta).
+Si los ganadores difieren entre modelos o bases, se arma una congelada por modelo o por base, y en test se reporta
+solo la fila de cada familia que figura en `soporte_validacion.csv`. Ojo con los empates de `top_n`: en las primeras
+semanas el criterio con ε = 0 empata en muchas casas y `top_n` deja más de N casas en ≈ 8 % de los pasos (hasta
+2000); en esos pasos la variante actúa como el clasificador solo.
+
 ## Reglas escritas a mano
 
 ¿Alcanza con una regla que mire lo mismo que IQL? `scripts/evaluar_reglas.py` evalúa el criterio

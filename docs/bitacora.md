@@ -1568,7 +1568,8 @@ en el soporte y no el horizonte.
   (las N de mayor π, los empates en la N-ésima entran), `umbral` (π ≥ umbral; si ninguna llega, la de π máxima) y
   `alfa` (puntaje · π^α). Se aplican en `elegir`, así `medir_empates` no cambia; con la regla de no revisitar, sobre
   las casas permitidas.
-- Grillas fijadas mirando solo π, nunca resultados: N ∈ {3, 10, 30, 100, 300}, umbral ∈ {1e-4, 1e-8, 1e-12, 1e-16},
+- Grillas fijadas mirando solo π, nunca resultados (transparencia: el prototipo de tiempos del planificador imprimió
+  los aciertos de un GBM sin soporte en los pueblos de validación 1040–1041; no se eligió nada con eso): N ∈ {3, 10, 30, 100, 300}, umbral ∈ {1e-4, 1e-8, 1e-12, 1e-16},
   α ∈ {0,01; 0,03; 0,1; 0,3}; bases `prob` y `valor`, con y sin la regla: 52 políticas nuevas por modelo y semilla.
 - Elección en validación por familia (modelo, base, tipo y regla): mayor `aciertos_pct` medio; empate, el primero de la
   grilla. Queda en `soporte_validacion.csv`. Nunca se mira test.
@@ -1605,6 +1606,8 @@ duplican `configs/prod_*.yaml` (con el árbol limpio no ocurre); `ruff check src
   `criterio_sin_azar` y sacar la validación de ε de `_validar_soporte`.
 - El umbral es inestable entre semanas (con 1e-8 el soporte va de 1 casa a ≈ 1500 según la semana); `top_n` es el
   soporte estable.
+- Empates de `top_n`: en las primeras semanas el criterio con ε = 0 empata en muchas casas y `top_n` deja más de N
+  casas en ≈ 8 % de los pasos (máximo 2000); en esos pasos la variante actúa como el clasificador solo.
 - PyYAML lee `1e-8` como texto: las configs usan `1.0e-8` y `variantes_de_soporte` rechaza valores que no son números.
 - Se elige entre 13 valores en 10 pueblos de validación, y el corte de IQL también se eligió ahí: la comparación de
   validación es optimista para los dos; la definitiva es en test, con configs congeladas.

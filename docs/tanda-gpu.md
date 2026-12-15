@@ -263,6 +263,9 @@ la corrida y el commit de la tanda en la bitácora (entrada "Qué se eligió en 
    `<salida>_iql_vs_clasificadores.csv` (IQL menos cada variante: aciertos, infractores distintos y resultado neto,
    IC95 pareado sobre los 10 pueblos de validación). La fila que va a la bitácora es la del valor elegido en
    `*_soporte_validacion.csv`.
+6. Para test: la congelada lleva un solo valor por tipo de soporte (el script corta si hay más). Si los ganadores
+   difieren entre modelos o bases, se arma una congelada por modelo o por base; en test se reporta solo la fila de
+   cada familia que figura en `soporte_validacion.csv`.
 
 ## Alternativa: Windows nativo (sin WSL2)
 
