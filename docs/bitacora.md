@@ -1597,9 +1597,8 @@ logística `valor` 1,5 s; el soporte suma ≈ 0,04 s.
 **Verificación.** Tests viejos sin cambios. Control bit a bit: la misma corrida chica (historial sintético de los tests,
 config `clasificador_e005.yaml`, 1 semilla) en `main` y en la rama da iguales `metricas.csv`, `resumen.csv`,
 `clasificacion.csv` y `empates.csv` sin la columna `segundos` (el historial `e005` de la Mac no tiene `cobro_kwh`, así
-que no sirvió para el control). `pytest -q --ignore=tests/test_ecd_uy.py`: 418 pasan, 5 errores previos de
-`pyarrow` y 1 fallo previo de `test_configs_de_produccion_son_coherentes` por los archivos " 2" de iCloud que
-duplican `configs/prod_*.yaml` (con el árbol limpio no ocurre); `ruff check src scripts tests` limpio.
+que no sirvió para el control). `pytest -q --ignore=tests/test_ecd_uy.py` en un worktree limpio: 419 pasan y 5 errores previos de
+`pyarrow`; `ruff check src scripts tests` limpio.
 
 **Riesgos.**
 - ε = 0 en vez del π_β exacto: es una decisión. Para el exacto basta no hacer `replace(..., epsilon=0.0)` en
