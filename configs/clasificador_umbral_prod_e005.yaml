@@ -1,0 +1,37 @@
+# No inspeccionar (#60): regla de umbral sobre la logística calibrada, sin RL, en el historial de producción prod_e005.
+# Se evalúa en validación; la congelada para test se escribe después de mirar validación (README, protocolo de #62).
+# Sin `soporte`: el soporte decide qué casa y el umbral decide si se va; la base sin soporte es la operativa.
+historial: data/processed/historial/prod_e005
+congelada: false
+semillas: [0, 1, 2]
+hilos: 2
+pueblos_validacion: 10
+normalizacion:         # las 14 features del pueblo de producción (igual que configs/prod_e005.yaml)
+  consumo_facturado_kwh: log_z
+  consumo_facturado_promedio_transformador_kwh: log_z
+  visitada_esta_semana: identidad
+  denuncia_semana: identidad
+  antecedente_positivo: identidad
+  tasa_hallazgos_zona: z
+  balance_transformador_kwh: z
+  balance_disponible: identidad
+  inspeccion_sin_hallazgo_reciente: identidad
+  cambio_consumo_propio: log_z
+  denuncias_4_semanas: identidad
+  denuncias_12_semanas: identidad
+  anios_desde_hallazgo: identidad
+  inspecciones_previas: identidad
+clasificadores:        # solo la logística (el issue pide "la logística calibrada"); no se entrena GBM de clasificación
+  logistica: {C: 1.0, max_iter: 500}
+regresor: {learning_rate: 0.1, max_iter: 100, max_leaf_nodes: 15, min_samples_leaf: 20, early_stopping: false}
+no_inspeccionar:       # #60. Grillas fijadas con un prototipo en pueblos de AJUSTE (1000-1011), nunca en validación.
+  bases: [prob, valor]  # se aplica a <base>_sin_revisita
+  umbrales:
+    # P(hallazgo) calibrada (Platt); 0.0909 = 1/11, el umbral teórico de la recompensa simple (SUPUESTO: la penalidad de -0,1)
+    prob: [0.0909, 0.15, 0.20, 0.22, 0.24, 0.26, 0.28, 0.30, 0.33, 0.36, 0.40, 0.50]
+    # kWh de cobro esperados (recta); 200 = costo_visita / tarifa_kwh = 30.000 / 150 (SUPUESTOS: costo por visita y tarifa)
+    valor: [40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 125.0, 150.0, 200.0]
+  objetivos: {prob: recompensa_total, valor: recompensa_economica_total}
+  costos_sensibilidad: [0.0, 10000.0, 30000.0, 60000.0]   # ARS por visita, SUPUESTOS (si la cuadrilla se paga igual, el costo evitable es ~0)
+evaluacion:
+  pueblos_test: null

@@ -19,6 +19,13 @@ AUC y log-loss usan las visitas del historial y la precisión top-3 sale del sim
 Con un bloque `soporte` en la config (#63) agrega las variantes `clf_<tipo>_<base>_<top|umbral|alfa><valor>[_sin_revisita]`,
 que se quedan en el soporte del criterio (su propensión con ε = 0), y en validación `soporte_validacion.csv` con
 el valor elegido por familia (mayor `aciertos_pct`; en empate, el primero de la grilla). Sin `soporte` no cambia nada.
+
+Con un bloque `no_inspeccionar` en la config (#60) agrega `clf_<tipo>_<base>_u<umbral>_sin_revisita`: la misma regla
+sin revisita, que no inspecciona (acción `n_casas`) si el puntaje calibrado de la casa elegida no llega al umbral.
+La calibración (Platt para `prob`, recta para `valor`) se ajusta en vivo en los pueblos de ajuste y queda en
+`calibracion_umbral.csv`; el umbral se elige en validación (`curva_umbral.csv` y `umbral_validacion.csv`; empate:
+el menor). Las políticas con umbral se guardan en `modelos/<tipo>_s<semilla>_umbral.joblib`. Sin el bloque no
+cambia nada.
 """
 
 import argparse
@@ -37,13 +44,16 @@ sys.path.insert(0, str(RAIZ / "src"))
 
 from robo_energia.datos import Normalizador  # noqa: E402
 from robo_energia.evaluacion import (  # noqa: E402
-    evaluar_politicas, fabrica_de_pueblos, referencias, resumir, sin_estimador,
+    diferencia_pareada, evaluar_politicas, fabrica_de_pueblos, referencias, resumir, sin_estimador,
 )
 from robo_energia.historial import ConfigCriterio, CriterioActual, carpeta_de_split, splits_efectivos  # noqa: E402
 from robo_energia.metodos.clasificador import (  # noqa: E402
     PoliticaTopK, armar_dataset, elegir_soporte, entrenar_clasificador, entrenar_regresor, fabrica_topk,
     SOPORTES, medir_empates, variantes_de_soporte,
+    OBJETIVOS_UMBRAL, UMBRAL_SIMPLE, ajustar_calibracion, curva_de_umbral, elegir_umbral, puntajes_en_vivo,
+    tabla_de_calibracion, variantes_de_umbral,
 )
+from robo_energia.pueblo import ConfiguracionPueblo  # noqa: E402
 from robo_energia.registro import (  # noqa: E402
     cargar_config, crear_corrida, guardar_csv, guardar_metricas, revisar_protocolo,
 )
@@ -115,10 +125,115 @@ def familias_de_soporte(tipos, variantes) -> dict[str, dict]:
     return familias
 
 
+def familias_de_umbral(tipos, variantes) -> dict[str, dict]:
+    """Para `elegir_umbral` y `curva_de_umbral`: la familia y el umbral de cada política (la base sin umbral vale 0)."""
+    familias = {}
+    for tipo in tipos:
+        for variante in variantes:
+            familia = f"clf_{tipo}_{variante['base']}_sin_revisita"
+            familias[familia] = {"familia": familia, "umbral": 0.0, "base": variante["base"], "tipo": tipo}
+            politica = f"clf_{tipo}_{variante['nombre']}_sin_revisita"
+            familias[politica] = {"familia": familia, "umbral": variante["umbral"], "base": variante["base"], "tipo": tipo}
+    return familias
+
+
+def evaluar_umbrales(modelos: Path, tipo: str, semilla: int, politicas: dict, variantes, contexto: dict) -> tuple[list, list]:
+    """Calibra cada base en los pueblos de ajuste y evalúa las políticas con umbral (#60).
+
+    Devuelve las métricas por episodio y las filas de `calibracion_umbral.csv`. Se evalúan aparte de las demás
+    porque `precision_top3` cuenta un salto como fallo.
+    """
+    splits, split, manifiesto = contexto["splits"], contexto["split"], contexto["manifiesto"]
+    nuevas = {}
+    calibraciones = []
+    bases = []
+    for variante in variantes:
+        if variante["base"] not in bases:
+            bases.append(variante["base"])
+    for base in bases:
+        if base + "_sin_revisita" not in politicas:
+            raise ValueError(f"La base {base} de no_inspeccionar no existe; revisá `bases` y `soporte`.")
+        base_politica = politicas[base + "_sin_revisita"]
+        x, y = puntajes_en_vivo(base_politica, fabrica_de_pueblos(manifiesto, "entrenamiento"), splits["entrenamiento"], semilla)
+        calibracion = ajustar_calibracion(x, y, base_politica.variante)
+        for fila in tabla_de_calibracion(x, y, calibracion, base_politica.variante):
+            calibraciones.append({
+                "modelo": tipo, "semilla_modelo": semilla, "base": base, "a": calibracion[0], "b": calibracion[1], **fila,
+            })
+        for variante in variantes:
+            if variante["base"] == base:
+                nuevas[variante["nombre"] + "_sin_revisita"] = replace(
+                    base_politica, calibracion=calibracion, umbral_inspeccion=variante["umbral"],
+                )
+    ruta = modelos / f"{tipo}_s{semilla}_umbral.joblib"
+    joblib.dump(nuevas, ruta)
+    nuevas = joblib.load(ruta)
+    fabricas = {}
+    for nombre, politica in nuevas.items():
+        fabricas[f"clf_{tipo}_{nombre}"] = fabrica_topk(politica, semilla)
+    etiqueta = {"semilla_modelo": semilla, "metodo": tipo}
+    filas, _ = evaluar_politicas(contexto["crear"], splits[split], sin_estimador(fabricas), etiqueta)
+    return filas, calibraciones
+
+
+def fila_de_umbral(elegida: dict, criterio: str, costo, metricas, por_politica: dict, contexto: dict) -> dict:
+    """Una fila de `umbral_validacion.csv`: el umbral elegido, sus medias y las diferencias pareadas (IC95)."""
+    familia = contexto["familias"][elegida["politica"]]
+    raiz = familia["base"].split("_")[0]
+    config = contexto["config_pueblo"]
+    teorico = UMBRAL_SIMPLE if raiz == "prob" else config.costo_visita / config.tarifa_kwh  # SUPUESTOS (#46)
+    resumen = por_politica[elegida["politica"]]
+    fila = {
+        "familia": elegida["familia"], "criterio": criterio, "objetivo": elegida["objetivo"], "costo_visita": costo,
+        "umbral_elegido": elegida["umbral_elegido"], "umbral_teorico": teorico, "politica": elegida["politica"],
+        "valor": elegida["valor"], "n_umbrales": elegida["n_umbrales"],
+    }
+    for metrica in ("inspecciones", "hallazgos", "recompensa_total", "resultado_inspecciones_ars", "recompensa_economica_total"):
+        fila[f"{metrica}_media"] = resumen[f"{metrica}_media"]
+    for contra, nombre in ((elegida["familia"], "base"), ("criterio_e0", "criterio_e0")):
+        for metrica in ("hallazgos", "inspecciones", "aciertos_pct", "resultado_inspecciones_ars", "recompensa_economica_total"):
+            try:
+                pareada = diferencia_pareada(metricas, elegida["politica"], contra, metrica)
+            except ValueError:
+                pareada = {"media": float("nan"), "ic95": float("nan")}
+            fila[f"dif_{metrica}_vs_{nombre}"] = pareada["media"]
+            fila[f"ic95_{metrica}_vs_{nombre}"] = pareada["ic95"]
+    return fila
+
+
+def filas_de_umbral_validacion(metricas, resumen, familias, bloque: dict, manifiesto: dict) -> list[dict]:
+    """El umbral elegido por familia: con el objetivo de la config y, para `valor`, con cobro − costo y con el neto a cada costo."""
+    config_pueblo = ConfiguracionPueblo(**manifiesto["parametros"])
+    contexto = {"familias": familias, "config_pueblo": config_pueblo}
+    por_politica = {}
+    for fila in resumen:
+        por_politica[fila["politica"]] = fila
+    objetivos = {**OBJETIVOS_UMBRAL, **bloque.get("objetivos", {})}
+    filas = []
+    for raiz, objetivo in objetivos.items():
+        propias = {}
+        for politica, familia in familias.items():
+            if familia["base"].split("_")[0] == raiz:
+                propias[politica] = familia
+        for elegida in elegir_umbral(resumen, propias, objetivo):
+            filas.append(fila_de_umbral(elegida, "objetivo", None, metricas, por_politica, contexto))
+        if raiz != "valor":
+            continue
+        miope = elegir_umbral(resumen, propias, "resultado_inspecciones_ars")
+        for elegida in miope:
+            filas.append(fila_de_umbral(elegida, "cobro_menos_costo", None, metricas, por_politica, contexto))
+        for costo in bloque.get("costos_sensibilidad", []):  # SUPUESTOS de costo por visita (ARS)
+            sensibles = elegir_umbral(resumen, propias, "recompensa_economica_total", costo, config_pueblo.costo_visita)
+            for elegida in sensibles:
+                filas.append(fila_de_umbral(elegida, f"neto_costo_{costo:g}", costo, metricas, por_politica, contexto))
+    return filas
+
+
 def correr(corrida: Path, config: dict, historial: Path, manifiesto: dict, split: str) -> None:
     splits = config["splits_efectivos"]
     variantes = variantes_de_soporte(config.get("soporte"))
     criterio = criterio_sin_azar(manifiesto) if variantes else None
+    variantes_umbral = variantes_de_umbral(config.get("no_inspeccionar"))
     entrenamiento = armar_dataset(historial, "entrenamiento", splits["entrenamiento"])
     evaluado = armar_dataset(historial, carpeta_de_split(split), splits[split])
     normalizador = Normalizador.ajustar(
@@ -132,6 +247,7 @@ def correr(corrida: Path, config: dict, historial: Path, manifiesto: dict, split
     metricas, _ = evaluar_politicas(crear, splits[split], sin_estimador(referencias(manifiesto)))
     clasificacion = []
     empates = []
+    calibraciones = []
     for semilla in config["semillas"]:
         regresor = entrenar_regresor(entrenamiento, config["regresor"], semilla)
         for tipo, params in config["clasificadores"].items():
@@ -155,6 +271,11 @@ def correr(corrida: Path, config: dict, historial: Path, manifiesto: dict, split
             filas_empates = medir_empates(sin_regla, historial, split, splits[split], manifiesto["visitas_por_semana"])
             for fila in filas_empates:
                 empates.append({"modelo": tipo, "semilla_modelo": semilla, "split": split, **fila})
+            if variantes_umbral:
+                contexto = {"splits": splits, "split": split, "manifiesto": manifiesto, "crear": crear}
+                filas, calibradas = evaluar_umbrales(modelos, tipo, semilla, politicas, variantes_umbral, contexto)
+                metricas.extend(filas)
+                calibraciones.extend(calibradas)
             print(f"Evaluado {ruta.name}", flush=True)
 
     guardar_metricas(corrida, metricas)
@@ -165,6 +286,13 @@ def correr(corrida: Path, config: dict, historial: Path, manifiesto: dict, split
     if variantes and split == "validacion":
         familias = familias_de_soporte(config["clasificadores"], variantes)
         guardar_csv(corrida / "soporte_validacion.csv", elegir_soporte(resumen, familias))
+    if variantes_umbral:
+        guardar_csv(corrida / "calibracion_umbral.csv", calibraciones)
+    if variantes_umbral and split == "validacion":
+        familias = familias_de_umbral(config["clasificadores"], variantes_umbral)
+        guardar_csv(corrida / "curva_umbral.csv", curva_de_umbral(resumen, familias))
+        filas = filas_de_umbral_validacion(metricas, resumen, familias, config["no_inspeccionar"], manifiesto)
+        guardar_csv(corrida / "umbral_validacion.csv", filas)
 
 
 def validar_protocolo(parser: argparse.ArgumentParser, args: argparse.Namespace, config: dict) -> None:
@@ -204,6 +332,16 @@ def main(argv: list[str] | None = None) -> Path:
         variantes_de_soporte(config.get("soporte"))
     except ValueError as error:
         parser.error(str(error))
+    try:
+        variantes_de_umbral(config.get("no_inspeccionar"))
+    except ValueError as error:
+        parser.error(str(error))
+    if args.split == "test" and config.get("no_inspeccionar"):
+        for umbrales in config["no_inspeccionar"].get("umbrales", {}).values():
+            if len(umbrales) > 1:
+                parser.error(
+                    "En test cada lista de umbrales lleva un solo valor: el elegido en validación (umbral_validacion.csv).",
+                )
     if args.split == "test" and config.get("soporte"):
         for tipo in SOPORTES:
             if len(config["soporte"].get(tipo, [])) > 1:

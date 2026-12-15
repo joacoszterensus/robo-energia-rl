@@ -16,6 +16,7 @@ from robo_energia.historial import (
 from robo_energia.metodos.clasificador import (
     DatasetSupervisado,
     PoliticaTopK,
+    UMBRAL_SIMPLE,
     ajustar_calibracion,
     aplicar_calibracion,
     armar_dataset,
@@ -32,7 +33,7 @@ from robo_energia.metodos.clasificador import (
     variantes_de_umbral,
 )
 from robo_energia.metodos.comun import rng_desempate
-from robo_energia.pueblo import Observacion, Pueblo
+from robo_energia.pueblo import ConfiguracionPueblo, Observacion, Pueblo
 
 RAIZ = Path(__file__).resolve().parent.parent
 _ESPEC = importlib.util.spec_from_file_location(
@@ -702,3 +703,99 @@ def test_joblib_viejo_carga_sin_umbral():
         del vars(politica)[clave]  # como un .joblib anterior a #60
     assert politica.umbral_inspeccion is None
     assert politica.elegir(_obs_soporte()) == 0
+
+
+_UMBRALES_CHICOS = {
+    "bases": ["prob", "valor"], "umbrales": {"prob": [0.0909, 0.9], "valor": [1.0]},
+    "costos_sensibilidad": [0.0, 30000.0],
+}
+
+
+def _config_umbral(tmp_path, historial, bloque, **campos):
+    config = yaml.safe_load((RAIZ / "configs" / "clasificador_e005.yaml").read_text(encoding="utf-8"))
+    config.update(historial=str(historial), semillas=[2], hilos=1, **campos)
+    if bloque is not None:
+        config["no_inspeccionar"] = bloque
+    ruta = tmp_path / f"umbral_{len(list(tmp_path.glob('umbral_*.yaml')))}.yaml"
+    ruta.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+    return ruta
+
+
+def test_script_clasificador_con_umbral(tmp_path, escribir_historial):
+    historial = tmp_path / "hist"
+    escribir_historial(historial, entrenamiento=(5, 6, 7), test=(99, 100))
+    corridas = []
+    for bloque in (None, _UMBRALES_CHICOS):
+        ruta = _config_umbral(tmp_path, historial, bloque, pueblos_validacion=1)
+        raiz = tmp_path / ("runs_con" if bloque else "runs_sin")
+        corridas.append(modulo.main(["--config", str(ruta), "--raiz-runs", str(raiz), "--sin-copia"]))
+    sin, con = corridas
+
+    for nombre in ("calibracion_umbral.csv", "curva_umbral.csv", "umbral_validacion.csv"):
+        assert (con / nombre).exists() and not (sin / nombre).exists()
+    for tipo in ("logistica", "gbm"):
+        guardadas = joblib.load(con / "modelos" / f"{tipo}_s2_umbral.joblib")
+        assert set(guardadas) == {"prob_u0.0909_sin_revisita", "prob_u0.9_sin_revisita", "valor_u1_sin_revisita"}
+        assert guardadas["prob_u0.9_sin_revisita"].umbral_inspeccion == 0.9
+        assert guardadas["prob_u0.9_sin_revisita"].calibracion[1] > 0
+    metricas = {}
+    for fila in _leer(con / "metricas.csv"):
+        metricas[(fila["politica"], fila["semilla_modelo"])] = fila
+    assert ("clf_logistica_prob_u0.0909_sin_revisita", "2") in metricas
+    alto = metricas[("clf_logistica_prob_u0.9_sin_revisita", "2")]
+    assert int(alto["inspecciones"]) < int(alto["visitas"])
+    base = metricas[("clf_logistica_prob_sin_revisita", "2")]
+    assert int(base["inspecciones"]) == int(base["visitas"])
+
+    curva = _leer(con / "curva_umbral.csv")
+    cero = None
+    for fila in curva:
+        if fila["familia"] == "clf_logistica_prob_sin_revisita" and float(fila["umbral"]) == 0.0:
+            cero = fila
+    assert float(cero["inspecciones_media"]) == int(base["inspecciones"])
+    assert float(cero["hallazgos_media"]) == int(base["hallazgos"])
+    assert len(curva) == 2 * (3 + 2)  # 2 modelos × (prob: base + 2 umbrales; valor: base + 1)
+
+    elegidos = _leer(con / "umbral_validacion.csv")
+    criterios = set()
+    for fila in elegidos:
+        criterios.add(fila["criterio"])
+    assert criterios == {"objetivo", "cobro_menos_costo", "neto_costo_0", "neto_costo_30000"}
+    teoricos = set()
+    for fila in elegidos:
+        teoricos.add(round(float(fila["umbral_teorico"]), 6))
+    assert teoricos == {round(UMBRAL_SIMPLE, 6), 200.0}
+
+    assert (con / "clasificacion.csv").read_text(encoding="utf-8") == (sin / "clasificacion.csv").read_text(encoding="utf-8")
+    assert (con / "empates.csv").read_text(encoding="utf-8") == (sin / "empates.csv").read_text(encoding="utf-8")
+
+
+def test_umbral_con_varios_valores_no_corre_en_test(tmp_path, escribir_historial, monkeypatch):
+    historial = tmp_path / "hist"
+    escribir_historial(historial, entrenamiento=(5, 6), test=(99, 100))
+    ruta = _config_umbral(tmp_path, historial, {"umbrales": {"prob": [0.1, 0.2]}}, congelada=True)
+    monkeypatch.setattr(registro, "verificar_config_congelada", lambda ruta, config: "abc")  # pasa el protocolo
+    with pytest.raises(SystemExit):
+        modulo.main(["--config", str(ruta), "--split", "test", "--raiz-runs", str(tmp_path / "runs"), "--sin-copia"])
+    mala = _config_umbral(tmp_path, historial, {"umbrales": {"prob": [-0.1]}})
+    with pytest.raises(SystemExit):
+        modulo.main(["--config", str(mala), "--raiz-runs", str(tmp_path / "runs"), "--sin-copia"])
+    assert not (tmp_path / "runs").exists()
+
+
+def test_config_de_umbral_es_coherente():
+    produccion = yaml.safe_load((RAIZ / "configs" / "historial_produccion.yaml").read_text(encoding="utf-8"))
+    config = yaml.safe_load((RAIZ / "configs" / "clasificador_umbral_prod_e005.yaml").read_text(encoding="utf-8"))
+    base = yaml.safe_load((RAIZ / "configs" / "clasificador_prod_e005.yaml").read_text(encoding="utf-8"))
+    parametros = parametros_pueblo(produccion, RAIZ, "prod_e005")
+    nombres = Pueblo(**parametros).nombres_features
+    assert config["normalizacion"] == base["normalizacion"] == tipos_de(nombres)
+    assert config["historial"] == base["historial"] and config["congelada"] is False
+    assert "soporte" not in config and list(config["clasificadores"]) == ["logistica"]
+    variantes = variantes_de_umbral(config["no_inspeccionar"])
+    assert len(variantes) == 12 + 10
+    bloque = config["no_inspeccionar"]
+    pueblo = ConfiguracionPueblo(**parametros)
+    assert 0.0909 in bloque["umbrales"]["prob"]
+    assert pueblo.costo_visita / pueblo.tarifa_kwh in bloque["umbrales"]["valor"]
+    assert round(UMBRAL_SIMPLE, 4) == 0.0909
