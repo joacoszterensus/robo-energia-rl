@@ -39,7 +39,7 @@ METRICAS_RESUMEN = _METRICAS_ANTERIORES + (
     "prevalencia_media_pct", "prevalencia_final_pct", "robo_kwh_total",
     "pct_visitas_denunciadas", "denuncias_por_mil_semana", "pct_denuncias_con_robo",
     "pct_hallazgos_conexion_directa", "pct_tramos_terminados_solos",
-    "inspecciones", "hallazgos",
+    "inspecciones", "hallazgos", "recompensa_total",
 )
 METRICAS_CORTE = ("aciertos_pct", "infractores_distintos", "resultado_inspecciones_ars")
 METRICA_CORTE = "aciertos_pct"  # métrica y tolerancia por defecto de la regla de corte (#61)
