@@ -27,7 +27,8 @@ from numpy.typing import NDArray
 from .datos import Lote
 from .ecd_uy import cargar_consumos
 from .pueblo import (
-    NOMBRE_FEATURE_MEMORIA, NOMBRES_FEATURES, ConfiguracionPueblo, Observacion, Pueblo, Transicion,
+    HALLAZGOS_PREVIOS_PRIOR, NOMBRE_FEATURE_MEMORIA, NOMBRES_FEATURES, VISITAS_PREVIAS_PRIOR, ConfiguracionPueblo,
+    Observacion, Pueblo, Transicion,
 )
 from .registro import cargar_config
 
@@ -504,6 +505,51 @@ def _validar_gamma(valor, nombre: str) -> None:
         return
     if isinstance(valor, bool) or not isinstance(valor, (int, float)) or not 0 <= valor <= 1:
         raise ValueError(f"{nombre} debe ser null o estar en [0, 1].")
+
+
+def registro_sin_inspeccion(
+    accion: NDArray, hallazgo: NDArray, visitas_semana: int, config: ConfiguracionPueblo,
+) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]:
+    """Memoria, años desde el hallazgo y tasa de la zona que tendría la casa del paso t en la foto de la semana
+    siguiente si ese paso no hubiera inspeccionado (#60).
+
+    Repite las cuentas de `Pueblo._cerrar_semana` con el registro de inspecciones del historial (`accion` y
+    `hallazgo` de un pueblo, forma [T]), en float64 y con el mismo pasaje a float32 que el simulador, así los valores
+    son idénticos. Se usan solo en el último lugar de cada semana: dentro de la semana el registro no cambia.
+    """
+    pasos = accion.size
+    memoria = np.zeros(pasos, dtype=np.float32)
+    anios = np.zeros(pasos, dtype=np.float32)
+    tasa = np.zeros(pasos, dtype=np.float32)
+    ultima_negativa = np.full(config.n_casas, -1, dtype=np.int64)
+    ultimo_hallazgo = np.full(config.n_casas, -1, dtype=np.int64)
+    visitas_zona = np.zeros(config.n_transformadores, dtype=np.int64)
+    hallazgos_zona = np.zeros(config.n_transformadores, dtype=np.int64)
+    for semana in range(pasos // visitas_semana):
+        pasos_semana = range(semana * visitas_semana, (semana + 1) * visitas_semana)
+        for t in pasos_semana:  # la tasa de la semana siguiente ya cuenta las inspecciones de esta
+            zona = accion[t] // config.casas_por_transformador
+            visitas_zona[zona] += 1
+            hallazgos_zona[zona] += int(hallazgo[t])
+        for t in pasos_semana:
+            casa = accion[t]
+            zona = casa // config.casas_por_transformador
+            tasa[t] = (hallazgos_zona[zona] - int(hallazgo[t]) + HALLAZGOS_PREVIOS_PRIOR) / (
+                visitas_zona[zona] - 1 + VISITAS_PREVIAS_PRIOR
+            )
+            if ultima_negativa[casa] >= 0:  # semanas desde la negativa vistas en la semana siguiente
+                memoria[t] = max(0.0, 1 - (semana - ultima_negativa[casa]) / config.memoria_inspeccion_semanas)
+            anios[t] = 1.0
+            if ultimo_hallazgo[casa] >= 0:
+                anios[t] = min((semana + 1 - ultimo_hallazgo[casa]) / config.semanas_por_anio, 1.0)
+        for t in pasos_semana:  # cierre de la semana, como `_cerrar_semana`
+            casa = accion[t]
+            if hallazgo[t]:
+                ultima_negativa[casa] = -1
+                ultimo_hallazgo[casa] = semana
+            else:
+                ultima_negativa[casa] = semana
+    return memoria, anios, tasa
 
 
 class DatasetHistorial:

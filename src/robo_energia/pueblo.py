@@ -147,8 +147,9 @@ _VENTANAS_DENUNCIAS = (4, 12)  # semanas, contando la actual; en el orden de NOM
 _TOPE_INSPECCIONES = 8
 
 _MESES_POR_ANIO = 12
-_HALLAZGOS_PREVIOS_PRIOR = 1
-_VISITAS_PREVIAS_PRIOR = 20
+# También los usa `historial.registro_sin_inspeccion` (#60).
+HALLAZGOS_PREVIOS_PRIOR = 1
+VISITAS_PREVIAS_PRIOR = 20
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -426,7 +427,7 @@ class Pueblo:
         self._visitas_por_zona = np.zeros(config.n_transformadores, dtype=np.int64)
         self._hallazgos_por_zona = np.zeros_like(self._visitas_por_zona)
         self._tasas_por_casa = np.full(
-            config.n_casas, _HALLAZGOS_PREVIOS_PRIOR / _VISITAS_PREVIAS_PRIOR, dtype=np.float32
+            config.n_casas, HALLAZGOS_PREVIOS_PRIOR / VISITAS_PREVIAS_PRIOR, dtype=np.float32
         )
         self._denuncias_por_semana = np.zeros((config.semanas_por_episodio, config.n_casas), dtype=bool)
         self._semana_ultimo_hallazgo = np.full(config.n_casas, -1, dtype=np.int64)
@@ -764,8 +765,8 @@ class Pueblo:
         self._visitas_por_zona += self._visitadas.reshape(forma).sum(axis=1)
         self._hallazgos_por_zona += self._hallazgos_semana.reshape(forma).sum(axis=1)
         tasas = (
-            (self._hallazgos_por_zona + _HALLAZGOS_PREVIOS_PRIOR)
-            / (self._visitas_por_zona + _VISITAS_PREVIAS_PRIOR)
+            (self._hallazgos_por_zona + HALLAZGOS_PREVIOS_PRIOR)
+            / (self._visitas_por_zona + VISITAS_PREVIAS_PRIOR)
         )
         self._tasas_por_casa = np.repeat(tasas.astype(np.float32), config.casas_por_transformador)
         self._visitadas.fill(False)

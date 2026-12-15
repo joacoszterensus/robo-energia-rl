@@ -11,13 +11,15 @@ from robo_energia.historial import (
     calcular_escala_balance, calibrar, calibrar_entrada, carpeta_de_split, splits_efectivos,
     cargar_pueblo, config_criterio_de, crear_manifiesto, crear_pueblo, elegir_combinacion,
     elegir_tasa_entrada, generar_pueblo, guardar_manifiesto, guardar_pueblo, parametros_pueblo,
-    resumir_calibracion, resumir_entrada, semillas_split, CLAVES_PUEBLO, ConfigCriterio,
+    resumir_calibracion, resumir_entrada, semillas_split, registro_sin_inspeccion, CLAVES_PUEBLO, ConfigCriterio,
     ConfigRegla, CriterioActual, DatasetHistorial, ReglaPuntaje,
 )
 from robo_energia.datos import TIPOS_PUEBLO
 from robo_energia.metodos import BC, ConfigBC, IQL
 from robo_energia.metodos.comun import entrenar
-from robo_energia.pueblo import NOMBRES_FEATURES, NOMBRES_FEATURES_HISTORIA, Observacion, PoliticaAzar, Pueblo
+from robo_energia.pueblo import (
+    NOMBRES_FEATURES, NOMBRES_FEATURES_HISTORIA, ConfiguracionPueblo, Observacion, PoliticaAzar, Pueblo,
+)
 from robo_energia.registro import cargar_config
 
 
@@ -834,3 +836,24 @@ def test_pisar_gamma(tmp_path):
             DatasetHistorial(tmp_path, gamma_entre_semanas=malo)
         with pytest.raises(ValueError, match="gamma_dentro_semana"):
             DatasetHistorial(tmp_path, gamma_dentro_semana=malo)
+
+
+def test_registro_sin_inspeccion_a_mano():
+    config = ConfiguracionPueblo(
+        n_transformadores=2, casas_por_transformador=20, visitas_por_semana=3, semanas_por_anio=12,
+        usar_memoria_inspeccion=True, memoria_inspeccion_semanas=26,
+    )
+    accion = np.array([0, 21, 5, 21, 7, 8, 1, 2, 0, 21, 22, 23])
+    hallazgo = np.array([0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0], dtype=bool)
+    memoria, anios, tasa = registro_sin_inspeccion(accion, hallazgo, 3, config)
+    assert memoria.dtype == anios.dtype == tasa.dtype == np.float32
+
+    # Una casa nunca inspeccionada antes: memoria 0 y años 1.
+    assert memoria[0] == 0 and anios[0] == 1
+    # Casa 0: negativa en la semana 0 y otra vez en el último lugar de la semana 2.
+    assert memoria[8] == np.float32(1 - 2 / 26)
+    # Casa 21: hallazgo en la semana 1 y otra vez en la 3.
+    assert anios[9] == np.float32(min(3 / 12, 1))
+    # Zona 0 hasta la semana 2: 7 visitas y 1 hallazgo (el del paso 6).
+    assert tasa[6] == np.float32((1 - 1 + 1) / (7 - 1 + 20))
+    assert tasa[7] == np.float32((1 - 0 + 1) / (7 - 1 + 20))
