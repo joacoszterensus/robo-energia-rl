@@ -1809,22 +1809,38 @@ def test_no_inspeccionar_no_paga_la_visita_pero_carga_la_perdida():
 
 
 def test_no_inspeccionar_no_sortea_nada():
-    estados = []
-    columnas = []
+    """Dos episodios sin hallazgos, uno que inspecciona casas limpias y otro que saltea 1, 2, 3 y 0 lugares por semana."""
+    saltos_por_semana = (1, 2, 3, 0)
+    columnas = ("denuncia_semana", "denuncias_4_semanas", "balance_transformador_kwh")
+    corridas = []
     for saltea in (False, True):
         pueblo = _pueblo_produccion()
         obs = pueblo.reset(0)
-        sin_robo = np.flatnonzero(~pueblo.verdad_oraculo())[:3]
-        for casa in sin_robo:
-            accion = no_inspeccionar(obs) if saltea else int(casa)
-            obs, *_ = pueblo.step(accion)
-        estados.append([
-            pueblo._rng_denuncias.bit_generator.state, pueblo._rng_entrada_salida.bit_generator.state,
-            pueblo._rng_dinamica.bit_generator.state,
-        ])
-        columnas.append(obs.features[:, :2].copy())
-    assert estados[0] == estados[1]
-    np.testing.assert_array_equal(columnas[0][:, :2], columnas[1][:, :2])
+        indices = []
+        for nombre in columnas:
+            indices.append(pueblo.nombres_features.index(nombre))
+        semanas = []
+        for saltos in saltos_por_semana:
+            limpias = np.flatnonzero(~pueblo.verdad_oraculo())
+            for lugar in range(3):
+                if saltea and lugar < saltos:
+                    accion = no_inspeccionar(obs)
+                else:
+                    accion = int(limpias[lugar])
+                obs, *_ = pueblo.step(accion)
+            semanas.append({
+                "robando": pueblo._robando.copy(), "columnas": obs.features[:, indices].copy(),
+                "rngs": [
+                    pueblo._rng_denuncias.bit_generator.state, pueblo._rng_entrada_salida.bit_generator.state,
+                    pueblo._rng_dinamica.bit_generator.state,
+                ],
+            })
+        corridas.append(semanas)
+    for semana in range(len(saltos_por_semana)):
+        inspeccionando, salteando = corridas[0][semana], corridas[1][semana]
+        assert inspeccionando["rngs"] == salteando["rngs"]
+        np.testing.assert_array_equal(inspeccionando["robando"], salteando["robando"])
+        np.testing.assert_array_equal(inspeccionando["columnas"], salteando["columnas"])
 
 
 def test_semanas_sin_inspeccionar_no_cambian_el_registro():

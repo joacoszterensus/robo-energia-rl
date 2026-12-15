@@ -183,10 +183,6 @@ class PoliticaTopK:
             corte = min(self.parametro_soporte, propension.max())
         return np.where(propension >= corte, puntajes, -np.inf)
 
-    def calibrado(self, puntaje: float) -> float:
-        """El puntaje crudo llevado a probabilidad (`prob`) o a kWh de cobro (`valor`) con `calibracion`."""
-        return aplicar_calibracion(puntaje, self.calibracion, self.variante)
-
     def elegir(self, obs: Observacion) -> int:
         """Elige la casa disponible de mayor puntaje; los empates se sortean con `rng`.
 
@@ -202,7 +198,7 @@ class PoliticaTopK:
         if self.soporte is not None:
             elegibles = self.restringir(puntajes, obs, disponibles)
         indice = elegir_maximo(elegibles, self.rng)
-        if self.umbral_inspeccion is not None and self.calibrado(float(puntajes[indice])) < self.umbral_inspeccion:
+        if self.umbral_inspeccion is not None and aplicar_calibracion(float(puntajes[indice]), self.calibracion, self.variante) < self.umbral_inspeccion:
             return no_inspeccionar(obs)
         return int(disponibles[indice])
 
@@ -415,9 +411,11 @@ def variantes_de_umbral(bloque: Mapping[str, Any] | None) -> list[dict[str, Any]
     desconocidas = set(bloque) - {"bases", "umbrales", "objetivos", "costos_sensibilidad"}
     if desconocidas:
         raise ValueError(f"Claves desconocidas en no_inspeccionar: {sorted(desconocidas)}.")
-    for raiz, objetivo in bloque.get("objetivos", {}).items():
+    for raiz, objetivo in (bloque.get("objetivos") or {}).items():
         if raiz not in VARIANTES or objetivo not in METRICAS_RESUMEN:
             raise ValueError(f"Objetivo inválido en no_inspeccionar: {raiz}: {objetivo!r}.")
+        if objetivo == "aciertos_pct":
+            raise ValueError("aciertos_pct no sirve de objetivo: se infla inspeccionando poco.")
     for costo in bloque.get("costos_sensibilidad", []):
         if isinstance(costo, bool) or not isinstance(costo, (int, float)) or not costo >= 0:
             raise ValueError(f"costos_sensibilidad necesita números mayores o iguales que 0, no {costo!r}.")

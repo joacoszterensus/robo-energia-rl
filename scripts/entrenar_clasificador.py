@@ -176,6 +176,18 @@ def evaluar_umbrales(modelos: Path, tipo: str, semilla: int, politicas: dict, va
     return filas, calibraciones
 
 
+def metricas_a_costo(metricas, costo: float, costo_actual: float) -> list[dict]:
+    """Copia de las métricas por episodio como si la visita costara `costo`: el neto y cobro − costo son lineales en el costo."""
+    copia = []
+    for fila in metricas:
+        nueva = dict(fila)
+        ajuste = (costo_actual - costo) * fila["inspecciones"]
+        nueva["recompensa_economica_total"] = fila["recompensa_economica_total"] + ajuste
+        nueva["resultado_inspecciones_ars"] = fila["resultado_inspecciones_ars"] + ajuste
+        copia.append(nueva)
+    return copia
+
+
 def fila_de_umbral(elegida: dict, criterio: str, costo, metricas, por_politica: dict, contexto: dict) -> dict:
     """Una fila de `umbral_validacion.csv`: el umbral elegido, sus medias y las diferencias pareadas (IC95)."""
     familia = contexto["familias"][elegida["politica"]]
@@ -190,6 +202,13 @@ def fila_de_umbral(elegida: dict, criterio: str, costo, metricas, por_politica: 
     }
     for metrica in ("inspecciones", "hallazgos", "recompensa_total", "resultado_inspecciones_ars", "recompensa_economica_total"):
         fila[f"{metrica}_media"] = resumen[f"{metrica}_media"]
+    if costo is not None:
+        # Fila de sensibilidad: el neto, cobro − costo y sus pareadas están al costo `costo`, no al de la config.
+        ajuste = (config.costo_visita - costo) * resumen["inspecciones_media"]
+        fila["neto_a_costo_media"] = elegida["valor"]
+        fila["resultado_inspecciones_ars_media"] = resumen["resultado_inspecciones_ars_media"] + ajuste
+        fila["recompensa_economica_total_media"] = elegida["valor"]
+        metricas = metricas_a_costo(metricas, costo, config.costo_visita)
     for contra, nombre in ((elegida["familia"], "base"), ("criterio_e0", "criterio_e0")):
         for metrica in ("hallazgos", "inspecciones", "aciertos_pct", "resultado_inspecciones_ars", "recompensa_economica_total"):
             try:
@@ -208,7 +227,7 @@ def filas_de_umbral_validacion(metricas, resumen, familias, bloque: dict, manifi
     por_politica = {}
     for fila in resumen:
         por_politica[fila["politica"]] = fila
-    objetivos = {**OBJETIVOS_UMBRAL, **bloque.get("objetivos", {})}
+    objetivos = {**OBJETIVOS_UMBRAL, **(bloque.get("objetivos") or {})}
     filas = []
     for raiz, objetivo in objetivos.items():
         propias = {}

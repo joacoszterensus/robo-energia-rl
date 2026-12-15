@@ -282,7 +282,9 @@ def correr_episodio(
     denuncias de cada semana (volumen cada 1000 casas y P(roba | denuncia)); `pct_hallazgos_conexion_directa`
     es el % de hallazgos que eran conexiones directas (solo con `robo_por_casa`).
     `visitas` son los lugares de la semana usados (pasos) e `inspecciones`, los que inspeccionaron una casa (#60):
-    la acción `n_casas` no inspecciona. `aciertos_pct` es por inspección (NaN si no hubo ninguna).
+    la acción `n_casas` no inspecciona. `aciertos_pct` es por inspección (NaN si no hubo ninguna); ojo: la
+    `aciertos_pct_media` de `resumir` queda NaN para toda la política si en un solo episodio no hubo ninguna
+    inspección (usar el cociente de `hallazgos_media` e `inspecciones_media`).
     """
     inicio = time.perf_counter()
     obs = pueblo.reset(semilla)
@@ -386,7 +388,6 @@ def correr_episodio(
     costo_visitas = getattr(config, "costo_visita", np.nan) * inspecciones
     metricas = {
         "visitas": visitas,
-        "inspecciones": inspecciones,
         "hallazgos": hallazgos,
         "aciertos_pct": 100 * hallazgos / inspecciones if inspecciones else np.nan,
         "retorno": pasos[0]["retorno_real_desde_t"],
@@ -417,6 +418,7 @@ def correr_episodio(
             100 * hallazgos_directa / hallazgos if con_tipo and hallazgos else np.nan
         ),
         **tramos.metricas(),
+        "inspecciones": inspecciones,
         "segundos": time.perf_counter() - inicio,
     }
     return metricas, pasos

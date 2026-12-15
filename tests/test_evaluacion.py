@@ -822,7 +822,11 @@ def test_correr_episodio_con_saltos_cuenta_inspecciones():
         metricas["ingreso_cobro_ars"] - costo * metricas["inspecciones"]
     )
     assert metricas["casas_distintas"] <= metricas["inspecciones"]
-    assert sum(1 for fila in pasos if not fila["inspeccion"]) == saltos
+    salteados = 0
+    for fila in pasos:
+        if not fila["inspeccion"]:
+            salteados += 1
+    assert salteados == saltos
     assert list(pasos[0])[-1] == "inspeccion"
 
 

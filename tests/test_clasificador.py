@@ -581,14 +581,11 @@ def test_umbral_invalido_falla_claro():
 
 
 def test_calibrado_a_mano():
-    platt = PoliticaTopK(_ProbabilidadPorColumna(), calibracion=(0.0, 1.0))
     for p in (0.05, 0.3, 0.9):
-        assert platt.calibrado(p) == pytest.approx(p, abs=1e-12)
-    lineal = PoliticaTopK(_ProbabilidadPorColumna(), "valor", _EnergiaPorColumna(), calibracion=(10.0, 2.0))
-    assert lineal.calibrado(5.0) == 20.0
-    negativo = PoliticaTopK(_ProbabilidadPorColumna(), "valor", _EnergiaPorColumna(), calibracion=(-30.0, 2.0))
-    assert negativo.calibrado(5.0) == 0.0
-    assert PoliticaTopK(_ProbabilidadPorColumna()).calibrado(0.3) == 0.3
+        assert aplicar_calibracion(p, (0.0, 1.0), "prob") == pytest.approx(p, abs=1e-12)
+    assert aplicar_calibracion(5.0, (10.0, 2.0), "valor") == 20.0
+    assert aplicar_calibracion(5.0, (-30.0, 2.0), "valor") == 0.0
+    assert aplicar_calibracion(0.3, None, "prob") == 0.3
 
 
 def test_ajustar_calibracion_y_rechaza_pendiente_negativa():
@@ -636,6 +633,7 @@ def test_puntajes_en_vivo_da_una_fila_por_paso():
 
 def test_variantes_de_umbral_arma_nombres_y_valida():
     assert variantes_de_umbral(None) == []
+    assert len(variantes_de_umbral({"umbrales": {"prob": [0.2]}, "objetivos": None})) == 1
     bloque = {
         "bases": ["prob", "valor", "prob_top10"], "umbrales": {"prob": [0.25, 0.0909], "valor": [75.0]},
         "objetivos": {"prob": "recompensa_total"}, "costos_sensibilidad": [0.0, 30000.0],
@@ -654,6 +652,7 @@ def test_variantes_de_umbral_arma_nombres_y_valida():
         {"umbrales": {"prob": [True]}},
         {"bases": ["otra"], "umbrales": {"prob": [0.2]}},
         {"umbrales": {"prob": [0.2]}, "objetivos": {"prob": "no_existe"}},
+        {"umbrales": {"prob": [0.2]}, "objetivos": {"prob": "aciertos_pct"}},
         {"umbrales": {"prob": [0.2]}, "costos_sensibilidad": [-1.0]},
         {"bases": ["prob"], "umbrales": {"valor": [75.0]}},
     )
@@ -766,6 +765,13 @@ def test_script_clasificador_con_umbral(tmp_path, escribir_historial):
         teoricos.add(round(float(fila["umbral_teorico"]), 6))
     assert teoricos == {round(UMBRAL_SIMPLE, 6), 200.0}
 
+    for fila in elegidos:
+        if fila["criterio"].startswith("neto_costo_"):
+            assert float(fila["neto_a_costo_media"]) == pytest.approx(float(fila["valor"]))
+            assert float(fila["recompensa_economica_total_media"]) == pytest.approx(float(fila["valor"]))
+        else:
+            assert "neto_a_costo_media" in fila and fila["neto_a_costo_media"] == ""
+
     assert (con / "clasificacion.csv").read_text(encoding="utf-8") == (sin / "clasificacion.csv").read_text(encoding="utf-8")
     assert (con / "empates.csv").read_text(encoding="utf-8") == (sin / "empates.csv").read_text(encoding="utf-8")
 
@@ -799,3 +805,19 @@ def test_config_de_umbral_es_coherente():
     assert 0.0909 in bloque["umbrales"]["prob"]
     assert pueblo.costo_visita / pueblo.tarifa_kwh in bloque["umbrales"]["valor"]
     assert round(UMBRAL_SIMPLE, 4) == 0.0909
+
+
+def test_metricas_a_costo_ajusta_el_neto_por_inspeccion():
+    filas = [
+        {"politica": "a", "semilla_pueblo": 1, "inspecciones": 100, "recompensa_economica_total": -50.0,
+         "resultado_inspecciones_ars": 10.0},
+        {"politica": "b", "semilla_pueblo": 1, "inspecciones": 40, "recompensa_economica_total": -60.0,
+         "resultado_inspecciones_ars": 5.0},
+    ]
+    gratis = modulo.metricas_a_costo(filas, 0.0, 3.0)
+    assert gratis[0]["recompensa_economica_total"] == -50.0 + 300.0
+    assert gratis[1]["recompensa_economica_total"] == -60.0 + 120.0
+    assert gratis[1]["resultado_inspecciones_ars"] == 5.0 + 120.0
+    assert filas[0]["recompensa_economica_total"] == -50.0  # no toca el original
+    pareada = modulo.diferencia_pareada(gratis, "a", "b", "recompensa_economica_total")
+    assert pareada["media"] == 190.0
