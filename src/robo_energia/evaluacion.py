@@ -39,6 +39,7 @@ METRICAS_RESUMEN = _METRICAS_ANTERIORES + (
     "prevalencia_media_pct", "prevalencia_final_pct", "robo_kwh_total",
     "pct_visitas_denunciadas", "denuncias_por_mil_semana", "pct_denuncias_con_robo",
     "pct_hallazgos_conexion_directa", "pct_tramos_terminados_solos",
+    "inspecciones", "hallazgos",
 )
 METRICAS_CORTE = ("aciertos_pct", "infractores_distintos", "resultado_inspecciones_ars")
 METRICA_CORTE = "aciertos_pct"  # métrica y tolerancia por defecto de la regla de corte (#61)
@@ -280,6 +281,8 @@ def correr_episodio(
     a casas denunciadas esa semana; `denuncias_por_mil_semana` y `pct_denuncias_con_robo` salen de las
     denuncias de cada semana (volumen cada 1000 casas y P(roba | denuncia)); `pct_hallazgos_conexion_directa`
     es el % de hallazgos que eran conexiones directas (solo con `robo_por_casa`).
+    `visitas` son los lugares de la semana usados (pasos) e `inspecciones`, los que inspeccionaron una casa (#60):
+    la acción `n_casas` no inspecciona. `aciertos_pct` es por inspección (NaN si no hubo ninguna).
     """
     inicio = time.perf_counter()
     obs = pueblo.reset(semilla)
@@ -299,18 +302,27 @@ def correr_episodio(
     if "denuncia_semana" in nombres:
         indice_denuncia = nombres.index("denuncia_semana")
     visitas_denunciadas = denuncias = denuncias_con_robo = semanas_contadas = hallazgos_directa = 0
+    semana_contada = 0
+    inspeccionados: list[bool] = []
     con_tipo = False
     n_casas = obs.disponibles.size
     while not done:
         accion = politica.elegir(obs)
+        salta = int(accion) == obs.disponibles.size
         if indice_denuncia is not None:
             denunciadas = obs.features[:, indice_denuncia] > 0
-            visitas_denunciadas += bool(denunciadas[accion])
-            inicio_semana = bool(obs.disponibles.all())
-        trampa += es_visita_de_memoria_sin_antecedente(obs, accion, nombres)
-        estimado = estimador(obs, accion) if estimador is not None else {}
+            if not salta:
+                visitas_denunciadas += bool(denunciadas[accion])
+        if not salta:
+            trampa += es_visita_de_memoria_sin_antecedente(obs, accion, nombres)
+        estimado = {}
+        if estimador is not None and not salta:
+            estimado = estimador(obs, accion)
         obs, r, gamma, done, info = pueblo.step(accion)
-        casas.add(int(info["casa"]))
+        inspecciono = info.get("inspeccion", True)
+        inspeccionados.append(bool(inspecciono))
+        if inspecciono:
+            casas.add(int(info["casa"]))
         if info["hallazgo"]:
             hallazgos += 1
             infractores.add(int(info["casa"]))
@@ -323,7 +335,11 @@ def correr_episodio(
             for balance in info["balances_cerrados_kwh"].values():
                 perdida += float(np.sum(balance))
             perdidas.append(perdida)
-        if indice_denuncia is not None and inicio_semana and "verdad" in info:
+        if (
+            indice_denuncia is not None and "verdad" in info
+            and "semana" in info and info["semana"] != semana_contada
+        ):
+            semana_contada = info["semana"]
             denuncias += int(denunciadas.sum())
             denuncias_con_robo += int((denunciadas & info["verdad"]).sum())
             semanas_contadas += 1
@@ -345,7 +361,10 @@ def correr_episodio(
     for fila in reversed(pasos):
         futuro = fila["r_simple"] + fila["gamma"] * futuro
         fila["retorno_real_desde_t"] = futuro
+    for fila, inspecciono in zip(pasos, inspeccionados):
+        fila["inspeccion"] = inspecciono
     visitas = len(pasos)
+    inspecciones = sum(inspeccionados)
     retorno_economico = float("nan")
     if r_economicas:
         descuento, retorno_economico = 1.0, 0.0
@@ -364,16 +383,17 @@ def correr_episodio(
         resumen_robo = pueblo.resumen_robo()
     config = getattr(pueblo, "configuracion", None)
     ingreso_cobro = getattr(config, "tarifa_kwh", np.nan) * cobro_kwh
-    costo_visitas = getattr(config, "costo_visita", np.nan) * visitas
+    costo_visitas = getattr(config, "costo_visita", np.nan) * inspecciones
     metricas = {
         "visitas": visitas,
+        "inspecciones": inspecciones,
         "hallazgos": hallazgos,
-        "aciertos_pct": 100 * hallazgos / visitas,
+        "aciertos_pct": 100 * hallazgos / inspecciones if inspecciones else np.nan,
         "retorno": pasos[0]["retorno_real_desde_t"],
         "recompensa_total": float(recompensa_total),
         "infractores_distintos": len(infractores),
         "casas_distintas": len(casas),
-        "frac_visitas_memoria_sin_antecedente": trampa / visitas,
+        "frac_visitas_memoria_sin_antecedente": trampa / inspecciones if inspecciones else np.nan,
         "recompensa_economica_total": float(sum(r_economicas)) if r_economicas else float("nan"),
         "retorno_economico": retorno_economico,
         "valor_inicial_v": pasos[0]["v"],
@@ -386,7 +406,8 @@ def correr_episodio(
         "resultado_inspecciones_ars": ingreso_cobro - costo_visitas,
         **resumen_robo,
         "pct_visitas_denunciadas": (
-            100 * visitas_denunciadas / visitas if indice_denuncia is not None else np.nan
+            100 * visitas_denunciadas / inspecciones
+            if indice_denuncia is not None and inspecciones else np.nan
         ),
         "denuncias_por_mil_semana": (
             1000 * denuncias / (semanas_contadas * n_casas) if semanas_contadas else np.nan
