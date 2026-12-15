@@ -42,7 +42,7 @@ from robo_energia.evaluacion import (  # noqa: E402
 from robo_energia.historial import ConfigCriterio, CriterioActual, carpeta_de_split, splits_efectivos  # noqa: E402
 from robo_energia.metodos.clasificador import (  # noqa: E402
     PoliticaTopK, armar_dataset, elegir_soporte, entrenar_clasificador, entrenar_regresor, fabrica_topk,
-    medir_empates, variantes_de_soporte,
+    SOPORTES, medir_empates, variantes_de_soporte,
 )
 from robo_energia.registro import (  # noqa: E402
     cargar_config, crear_corrida, guardar_csv, guardar_metricas, revisar_protocolo,
@@ -204,6 +204,12 @@ def main(argv: list[str] | None = None) -> Path:
         variantes_de_soporte(config.get("soporte"))
     except ValueError as error:
         parser.error(str(error))
+    if args.split == "test" and config.get("soporte"):
+        for tipo in SOPORTES:
+            if len(config["soporte"].get(tipo, [])) > 1:
+                parser.error(
+                    "En test el soporte lleva un solo valor por tipo: el elegido en validación (soporte_validacion.csv).",
+                )
     if args.historial:
         config["historial"] = args.historial
     if args.semillas:

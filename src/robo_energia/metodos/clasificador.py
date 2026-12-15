@@ -84,6 +84,18 @@ def entrenar_regresor(
     )
 
 
+def _validar_parametro(tipo: str, valor: float) -> None:
+    """Falla con un mensaje claro si `valor` no sirve para el soporte `tipo` (#63)."""
+    if not np.isfinite(valor):
+        raise ValueError(f"{tipo} debe ser finito, no {valor}.")
+    if tipo == "top_n" and (valor != int(valor) or valor < 1):
+        raise ValueError(f"top_n debe ser un entero mayor o igual que 1, no {valor}.")
+    if tipo == "umbral" and not 0 < valor <= 1:
+        raise ValueError(f"umbral debe estar en (0, 1], no {valor}.")
+    if tipo == "alfa" and valor < 0:
+        raise ValueError(f"alfa debe ser mayor o igual que 0, no {valor}.")
+
+
 @dataclass(frozen=True)
 class PoliticaTopK:
     """Elige el mayor puntaje disponible; en empate sortea con `rng` (sin `rng`, gana el menor índice).
@@ -119,19 +131,13 @@ class PoliticaTopK:
 
     def _validar_soporte(self) -> None:
         """Falla con un mensaje claro si el soporte o su parámetro no sirven."""
-        parametro = self.parametro_soporte
         if self.soporte not in SOPORTES:
             raise ValueError(f"Soporte desconocido: {self.soporte}; opciones: {tuple(SOPORTES)}.")
         if self.criterio is None:
             raise ValueError("El soporte necesita el criterio del historial.")
         if self.criterio.config.epsilon != 0:
             raise ValueError("El soporte usa el criterio sin azar (epsilon = 0).")
-        if self.soporte == "top_n" and (parametro != int(parametro) or parametro < 1):
-            raise ValueError(f"top_n debe ser un entero mayor o igual que 1, no {parametro}.")
-        if self.soporte == "umbral" and not 0 < parametro <= 1:
-            raise ValueError(f"umbral debe estar en (0, 1], no {parametro}.")
-        if self.soporte == "alfa" and not (np.isfinite(parametro) and parametro >= 0):
-            raise ValueError(f"alfa debe ser finito y mayor o igual que 0, no {parametro}.")
+        _validar_parametro(self.soporte, self.parametro_soporte)
 
     def probabilidades(self, features: NDArray[np.float32]) -> NDArray[np.float64]:
         """Probabilidad de hallazgo por casa, a partir de features crudas."""
@@ -204,6 +210,7 @@ def variantes_de_soporte(soporte: Mapping[str, Any] | None) -> list[dict[str, An
             for valor in soporte.get(tipo, []):
                 if isinstance(valor, bool) or not isinstance(valor, (int, float)):
                     raise ValueError(f"{tipo} necesita números (en YAML 1.0e-8, con punto), no {valor!r}.")
+                _validar_parametro(tipo, valor)
                 variantes.append({
                     "nombre": f"{base}_{SOPORTES[tipo]}{valor:g}", "base": base, "soporte": tipo, "parametro": valor,
                 })

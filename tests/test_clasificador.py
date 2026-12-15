@@ -282,7 +282,10 @@ def test_variantes_de_soporte_arma_nombres_y_valida():
         "prob_top3", "prob_umbral1e-08", "prob_alfa0.1", "valor_top3", "valor_umbral1e-08", "valor_alfa0.1",
     ]
     assert variantes[1] == {"nombre": "prob_umbral1e-08", "base": "prob", "soporte": "umbral", "parametro": 1.0e-8}
-    for malo in ({"raro": [1]}, {"bases": ["x"], "top_n": [3]}, {"umbral": ["1e-8"]}):
+    malos = (
+        {"raro": [1]}, {"bases": ["x"], "top_n": [3]}, {"umbral": ["1e-8"]}, {"top_n": [0]}, {"alfa": [float("inf")]},
+    )
+    for malo in malos:
         with pytest.raises(ValueError):
             variantes_de_soporte(malo)
 
@@ -490,3 +493,15 @@ def test_configs_de_clasificador_de_produccion_son_coherentes():
         if primera is None:
             primera = config
         assert config == primera, ruta.name
+
+
+def test_soporte_con_varios_valores_no_corre_en_test(tmp_path, escribir_historial, monkeypatch):
+    historial = tmp_path / "hist"
+    escribir_historial(historial, entrenamiento=(5, 6), test=(99, 100))
+    config = yaml.safe_load((RAIZ / "configs" / "clasificador_e005.yaml").read_text(encoding="utf-8"))
+    config.update(historial=str(historial), semillas=[2], congelada=True, soporte={"top_n": [3, 10]})
+    ruta = tmp_path / "congelada_soporte.yaml"
+    ruta.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+    monkeypatch.setattr(registro, "verificar_config_congelada", lambda ruta, config: "abc")  # pasa el protocolo
+    with pytest.raises(SystemExit):
+        modulo.main(["--config", str(ruta), "--split", "test", "--raiz-runs", str(tmp_path / "runs"), "--sin-copia"])
