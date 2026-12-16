@@ -1,0 +1,13 @@
+politica,metrica,tolerancia,paso_elegido,valor_elegido,paso_maximo,valor_maximo,n_cortes
+iql_cobro_no_greedy,recompensa_economica_total,100000,1000,-39209377.29044459,1000,-39209377.29044459,20
+iql_cobro_no_muestreada,recompensa_economica_total,100000,1000,-38929286.526464835,2000,-38833301.270597294,20
+iql_cobro_no_argmax_q,recompensa_economica_total,100000,4000,-39474100.46261025,4000,-39474100.46261025,20
+iql_cobro_no_greedy_sin_revisita,recompensa_economica_total,100000,1000,-39207377.29044459,1000,-39207377.29044459,20
+iql_cobro_no_muestreada_sin_revisita,recompensa_economica_total,100000,1000,-38885696.61323826,2000,-38826856.92757766,20
+iql_cobro_no_argmax_q_sin_revisita,recompensa_economica_total,100000,4000,-38185614.31660892,4000,-38185614.31660892,20
+iql_cobro_greedy,recompensa_economica_total,100000,1000,-40209277.93360929,1000,-40209277.93360929,20
+iql_cobro_muestreada,recompensa_economica_total,100000,1000,-40881726.966713175,10000,-40871736.583350934,20
+iql_cobro_argmax_q,recompensa_economica_total,100000,2000,-43331287.53575715,2000,-43331287.53575715,20
+iql_cobro_greedy_sin_revisita,recompensa_economica_total,100000,1000,-39279315.93125174,1000,-39279315.93125174,20
+iql_cobro_muestreada_sin_revisita,recompensa_economica_total,100000,1000,-40277690.10206698,1000,-40277690.10206698,20
+iql_cobro_argmax_q_sin_revisita,recompensa_economica_total,100000,1000,-38875439.685045265,1000,-38875439.685045265,20

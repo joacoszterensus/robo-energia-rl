@@ -1,0 +1,13 @@
+modelo,semilla_modelo,split,variante,semanas,pct_semanas_empate_maximo,pct_semanas_empate_top_k,frac_puntajes_distintos
+logistica,0,validacion,prob,1040,0.0,0.0,0.9998437500000027
+logistica,0,validacion,valor,1040,0.0,0.0,0.9998846153846157
+gbm,0,validacion,prob,1040,0.28846153846153844,0.7692307692307693,0.822075
+gbm,0,validacion,valor,1040,0.38461538461538464,0.0,0.9597514423076924
+logistica,1,validacion,prob,1040,0.0,0.0,0.9998437500000027
+logistica,1,validacion,valor,1040,0.0,0.0,0.9998846153846157
+gbm,1,validacion,prob,1040,0.28846153846153844,0.7692307692307693,0.822075
+gbm,1,validacion,valor,1040,0.38461538461538464,0.0,0.9597514423076924
+logistica,2,validacion,prob,1040,0.0,0.0,0.9998437500000027
+logistica,2,validacion,valor,1040,0.0,0.0,0.9998846153846157
+gbm,2,validacion,prob,1040,0.28846153846153844,0.7692307692307693,0.822075
+gbm,2,validacion,valor,1040,0.38461538461538464,0.0,0.9597514423076924
