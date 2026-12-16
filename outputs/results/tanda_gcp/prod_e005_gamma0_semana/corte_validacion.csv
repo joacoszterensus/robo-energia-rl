@@ -1,0 +1,7 @@
+politica,metrica,tolerancia,paso_elegido,valor_elegido,paso_maximo,valor_maximo,n_cortes
+iql_greedy,aciertos_pct,0.5,5000,23.034188034188038,10000,23.19444444444445,10
+iql_muestreada,aciertos_pct,0.5,5000,22.222222222222225,10000,22.489316239316242,10
+iql_argmax_q,aciertos_pct,0.5,10000,28.98504273504273,10000,28.98504273504273,10
+iql_greedy_sin_revisita,aciertos_pct,0.5,5000,26.271367521367516,10000,26.46367521367521,10
+iql_muestreada_sin_revisita,aciertos_pct,0.5,5000,24.423076923076923,5000,24.423076923076923,10
+iql_argmax_q_sin_revisita,aciertos_pct,0.5,5000,36.0897435897436,10000,36.15384615384615,10

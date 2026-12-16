@@ -1925,3 +1925,115 @@ tensor a tensor al de la config sin `iql_no`.
 (`prod_e005_no_inspeccionar*_congelada.yaml`, con `metodos.<m>.pasos` = el corte, `cada_checkpoint: null`, `congelada: true`)
 y correr test una sola vez junto con la regla congelada del PR A; BC y DQN con la acción, estados "después de un salto" y una
 perilla de peso para las contrafácticas quedan fuera; `PoliticaConRegistro` y `analizar_comportamiento.py` no manejan saltos.
+
+### 2026-12-16 — Tanda de producción en GCP: resultados en validación (#61, #43, #60, #63, #44)
+
+**Qué se corrió.** VM `tanda-robo` en GCP (g2-standard-8 con una L4, us-central1-c, código de `main` en `bc478df` para la
+tanda y en `d40692e` para lo demás). Del 14/12 23:40 UTC al 16/12 16:43 UTC, sin errores:
+
+| config | corrida | duración |
+|---|---|---|
+| `prod_e005` | `20261214T234042Z_prod_e005` | 8 h 15 min |
+| `prod_e000` | `20261215T075612Z_prod_e000` | 5 h 38 min |
+| `prod_e020` | `20261215T133356Z_prod_e020` | 5 h 36 min |
+| `prod_e005_gamma0` | `20261215T190940Z_prod_e005_gamma0` | 3 h 06 min |
+| `prod_e005_gamma0_semana` | `20261215T221553Z_prod_e005_gamma0_semana` | 1 h 55 min |
+| `clasificador_prod_e005` / `e000` / `e020` | `20261216T001419Z`, `20261216T021642Z`, `20261216T123604Z` | ≈ 2 h c/u (CPU, 2 hilos) |
+| `clasificador_umbral_prod_e005` | `20261216T153250Z_clasificador_prod_e005` | 30 min |
+| `prod_e005_no_inspeccionar` | `20261216T123605Z_prod_e005_no_inspeccionar` | 2 h 01 min |
+| `prod_e005_no_inspeccionar_cobro` | `20261216T143654Z_prod_e005_no_inspeccionar_cobro` | 1 h 53 min |
+| `analizar_comportamiento.py --corte --temperaturas 0.5 2` | `prod_e005`, `prod_e000`, `prod_e020` | ≈ 4 min c/u |
+
+Las carpetas completas (modelos, checkpoints, `valores.csv`, `comportamiento.csv`) quedaron en la Mac, en `runs/vm/`, fuera
+de git. Al repo van `corte_validacion.csv` y `resumen.csv` de cada corrida en `outputs/results/tanda_gcp/<config>/`, los
+CSV del clasificador y del umbral, los logs de la tanda y los CSV de `analizar_comportamiento.py` y de la pareada del umbral
+en `outputs/results/`.
+
+**Incidentes.**
+- El script que seguía a la tanda (`post_tanda.sh`, en tmux) murió el 16/12 a las 06:12 UTC, a mitad del clasificador de
+  `prod_e020`: al cerrarse la última sesión SSH, systemd paró `user@1001` (`Linger=no`) y con él los paneles de tmux, que en
+  Ubuntu 24.04 viven en scopes del user manager. La VM quedó ≈ 6,5 h prendida sin hacer nada. Se arregló con
+  `sudo loginctl enable-linger <usuario>` y se relanzó lo que faltaba (CPU y GPU en paralelo). **En una VM nueva, activar
+  linger antes de dejar tmux corriendo.** La corrida cortada quedó en `runs/vm/runs/cortadas/`.
+- Al terminar no había L4 libres en la zona (STOCKOUT) y la VM no arrancaba; tampoco se puede cambiar a una máquina sin GPU.
+  Los resultados se leyeron con un snapshot del disco montado en una VM e2 temporal. Después se borraron la VM, el disco y el
+  snapshot.
+
+**IQL en validación (#61, #43).** Aciertos en el corte elegido (primer paso a 0,5 puntos del máximo), promedio de 3 semillas
+y 10 pueblos de validación. Es **optimista**: el corte se eligió en esos mismos 10 pueblos.
+
+| corrida | `iql_argmax_q_sin_revisita` | `iql_greedy_sin_revisita` | `dqn_greedy_sin_revisita` |
+|---|---|---|---|
+| `prod_e005` (γ = 0,98) | **35,9 %** (5.000) | 26,2 % (5.000) | 34,6 % (5.000) |
+| `prod_e000` | 33,8 % (5.000; máx. 34,1 % en 10.000) | 26,5 % (5.000) | — |
+| `prod_e020` | 35,0 % (5.000) | 26,8 % (5.000) | — |
+| `prod_e005_gamma0` (γ = 0) | **37,6 %** (10.000) | 26,1 % (5.000) | — |
+| `prod_e005_gamma0_semana` | 36,1 % (5.000) | 26,3 % (5.000) | — |
+
+Referencias en `prod_e005`: criterio 18,6 %, criterio_e0 18,7 %, azar 5,4 %, oráculo 99,9 %.
+
+- **#61.** El corte cae casi siempre en 5.000, el primer checkpoint: el máximo puede estar antes. A 100.000 pasos los modelos
+  están peor (`iql_argmax_q_sin_revisita` 23,8 % y DQN 26,1 % en `prod_e005`). La próxima tanda necesita cortes cada 1.000
+  pasos antes del 5.000. La Q media de DQN creció hasta ≈ 118 (sobreestimación); la de IQL quedó en ≈ 14–16.
+- **#43.** IQL miope (γ = 0) da igual o mejor que γ = 0,98: 37,6 % contra 35,9 %. Mirar varias semanas no suma por ahora; lo
+  que gana es la Q como ranking de casas. Falta confirmarlo con la pareada y en test.
+- Elegir por argmax de Q le gana a la greedy de π en las cinco corridas (≈ +9 puntos), y el orden se repite en los tres
+  historiales (`e000`, `e005`, `e020`).
+
+**No inspeccionar con IQL (#60, parte 2).** En validación, en el corte elegido por recompensa, promedio por pueblo en dos
+años (312 lugares de visita):
+
+| política | recompensa del corte | inspecciones | hallazgos | acierto | recompensa simple | neto (ARS) |
+|---|---|---|---|---|---|---|
+| `iql_argmax_q_sin_revisita` (sin la acción) | simple | 312 | **113,6** | 36,4 % | **93,8** | **−35,8 M** |
+| `iql_no_argmax_q_sin_revisita` | simple | 312 | 109,2 | 35,0 % | 88,9 | −36,3 M |
+| `iql_no_greedy_sin_revisita` | simple | 181,7 | 54,9 | 30,2 % | 42,2 | −39,0 M |
+| `iql_cobro_argmax_q_sin_revisita` (sin la acción) | cobro | 312 | 66,0 | 21,1 % | 41,4 | −38,9 M |
+| `iql_cobro_no_argmax_q_sin_revisita` | cobro | **52,5** | 23,1 | 44,0 % | 20,2 | −38,2 M |
+
+- Con la recompensa simple, IQL con la acción **no saltea nunca** y queda apenas por debajo de IQL sin la acción. Era lo
+  esperado (#60, parte 1): saltear no paga con esa recompensa. La greedy de π saltea el 42 % y pierde, como se anticipó.
+- Con la recompensa de cobro, IQL **saltea el 83 %** de los lugares: sube el acierto a 44 % pero encuentra un tercio de los
+  ladrones. Su neto (−38,2 M) es peor que el de IQL con la recompensa simple (−35,8 M).
+- **La recompensa de cobro es un mal objetivo aunque se mida plata**: encontrar al ladrón corta el robo de los meses que
+  siguen y el cobro no lo ve. Para optimizar plata hay que entrenar con la recompensa `economica`, que incluye la pérdida.
+
+**Pendiente de leer en los CSV (ya están en el repo).** La tabla del clasificador con soporte (#63:
+`tanda_gcp/clasificador_prod_*/`), la de la regla de umbral (#60, parte 1: `tanda_gcp/clasificador_umbral_prod_e005/` y
+`umbral_prod_e005_pareado.*`) y la de temperatura y soporte (#44: `temperaturas_*`, `soporte_criterio_*`, `quintiles_*`,
+`comportamiento_*`). Después: la pareada de todo contra IQL en el corte, congelar las configs ganadoras y correr test una
+sola vez (#62).
+
+### 2026-12-16 — Calibración contra datos públicos: el simulador supone demasiado robo
+
+**Fuente.** Un relevamiento propio de datos públicos de inspecciones y pérdidas no técnicas (Argentina, Uruguay, Brasil,
+Chile y otros), con el paper UTE–Udelar de 2015 (Kosut et al., ISGT LATAM) y los de EJESA (JAIIO 2026) y OLADE/BID
+("Recuperando Energía", 2026). El informe y los papers están fuera del repo. Se mandaron mails pidiendo datos de
+inspecciones (EJESA/UNJu y otros); respondieron y compartieron dos papers más, todavía sin leer.
+
+| parámetro | simulador (`pueblo_produccion.yaml`) | dato público | cómo queda |
+|---|---|---|---|
+| casas que roban | 5 % (`prevalencia: 0.05`, `tasa_entrada_ladrones: 0.0007`) | ≈ 1–1,5 % (UTE 1,2 % en un recambio de medidores no dirigido; el embudo de UTE 2015 da ≈ 1,2 %) | **unas 4 veces más alto** |
+| acierto del criterio | 18,6 % | 13–16 % con la política tradicional (EJESA 13,4 %, EPE 13 %) | algo alto |
+| acierto de IQL | ≈ 35 % (optimista) | 20–31 % con ML (EJESA 20,1 %, EPE 25 %) | por encima del techo real |
+| rendimiento del criterio sobre el azar | 18,6 / 5,4 ≈ ×3,4 | UTE: expertos ≈ 4 % sobre ≈ 1,2 % de base ≈ ×3,3 | **coincide** |
+| duración del robo | 2 años (`tasa_salida_ladrones`) | ≈ 1,4 años (Ofgem, Reino Unido) | dato de otro país |
+| kWh cobrados por caso | ≈ 260–300 | ≈ 630 facturados (EPE 2025, con comercios y recargo) | bajo, pero no comparable directo |
+| recupero | 12 meses, `fraccion_cobro: 0.5`, sin recargo | OCEBA (Buenos Aires): 12 meses con 40 % de recargo | falta el recargo |
+| precio del kWh | 150 ARS | 96–164 ARS según subsidio (OCEBA, EDENOR R1); costo de compra 46–124 ARS (CAMMESA) | en rango |
+| costo por visita, tasa de denuncias, mezcla de tipos de robo, reincidencia | SUPUESTOS | no existen públicamente | siguen siendo supuestos |
+
+**Lectura.**
+- Con 5 % de casas que roban, los aciertos absolutos de todas las políticas están inflados. Los resultados hay que leerlos
+  relativos al criterio, no como porcentajes sueltos.
+- La estructura relativa sí se valida: el criterio rinde frente al azar casi lo mismo que los expertos de UTE frente a la
+  tasa base. Es la primera validación externa del simulador.
+- Los datos públicos dicen que la prevalencia es muy desigual por zona (la EPE da de 4 % a 40 % con el mismo operativo).
+- Todos los aciertos publicados vienen de inspecciones dirigidas (sesgo de selección; Glauner et al. con 820.000
+  inspecciones en Brasil). Para evaluar offline con datos reales hay que guardar con qué probabilidad se eligió cada casa o
+  sortear una fracción de las inspecciones, como el sorteo dentro del grupo marcado de UTE–Udelar 2012 (#47).
+- UTE usa variables que el simulador no tiene: atraso en el pago, proporción de lecturas reales y si el medidor está afuera
+  de la casa (#49).
+
+**Pendiente.** Variante del pueblo con 1–1,5 % de casas que roban y focos por zona, recargo del 40 % y duración de 1,4 años,
+como prueba de robustez y sin reemplazar la config de producción.

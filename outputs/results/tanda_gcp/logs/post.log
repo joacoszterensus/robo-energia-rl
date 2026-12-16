@@ -1,0 +1,16 @@
+2026-12-16 00:14:16 post: la tanda terminó, paso a main
+d40692e IQL con la acción de no inspeccionar: transiciones contrafácticas y argmax Q sobre N+1 (parte B de #60) (#74)
+2026-12-16 00:14:16 clasificador_prod_e005: empieza
+2026-12-16 02:16:39 clasificador_prod_e005: terminó en /home/joacoszterensus/TPF_RL/runs/20261216T001419Z_clasificador_prod_e005
+2026-12-16 02:16:39 clasificador_prod_e000: empieza
+2026-12-16 04:20:24 clasificador_prod_e000: terminó en /home/joacoszterensus/TPF_RL/runs/20261216T021642Z_clasificador_prod_e000
+2026-12-16 04:20:24 clasificador_prod_e020: empieza
+2026-12-16 12:36:01 post2: empieza en d40692e IQL con la acción de no inspeccionar: transiciones contrafácticas y argmax Q sobre N+1 (parte B de #60) (#74)
+2026-12-16 16:29:34 post2: GPU terminó con código 0
+2026-12-16 16:29:34 post2: CPU terminó con código 0
+2026-12-16 16:34:23 post2: comportamiento de prod_e005, código 0
+2026-12-16 16:38:46 post2: comportamiento de prod_e000, código 0
+2026-12-16 16:43:07 post2: comportamiento de prod_e020, código 0
+2026-12-16 16:43:18 post2: pareada del umbral, código 0
+2026-12-16 16:43:18 post2: todo listo, apago la VM
+Shutdown scheduled for Wed 2026-12-16 16:45:18 UTC, use 'shutdown -c' to cancel.
