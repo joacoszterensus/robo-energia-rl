@@ -25,7 +25,8 @@ Con --calibrar-entrada corre el criterio de `calibracion_entrada.variante` con c
 objetivo ± tolerancia. Muestra la λ elegida y las referencias (azar, criterio, criterio_e0 y oráculo)
 en 10 pueblos de ajuste. Deja `runs/<fecha>_calibracion_entrada/` con `metricas.csv`,
 `calibracion_entrada.csv` y `referencias.csv`; copia las dos tablas a `outputs/results/`
-(`calibracion_entrada.csv` y `prevalencia_referencias.csv`, salvo --sin-copia).
+(`calibracion_entrada.csv` y `prevalencia_referencias.csv`, o `<calibracion_entrada.salida>.csv` y
+`<salida>_referencias.csv` si la config la trae; salvo --sin-copia).
 
 Con --barrido-denuncias (#58) corre las 4 referencias que no se entrenan (azar, criterio con el ε de
 `barrido_denuncias.variante`, criterio_e0 y oráculo) en los pueblos de validación, una vez por cada nivel
@@ -308,9 +309,13 @@ def calibrar_entrada_ladrones(args: argparse.Namespace) -> None:
     if not args.sin_copia:
         carpeta = RAIZ / "outputs" / "results"
         carpeta.mkdir(parents=True, exist_ok=True)
-        (carpeta / "calibracion_entrada.csv").write_bytes((corrida / "calibracion_entrada.csv").read_bytes())
-        (carpeta / "prevalencia_referencias.csv").write_bytes((corrida / "referencias.csv").read_bytes())
-        print("Tablas copiadas a outputs/results/")
+        salida = calibracion.get("salida")
+        nombres = ("calibracion_entrada.csv", "prevalencia_referencias.csv")
+        if salida is not None:
+            nombres = (f"{salida}.csv", f"{salida}_referencias.csv")
+        (carpeta / nombres[0]).write_bytes((corrida / "calibracion_entrada.csv").read_bytes())
+        (carpeta / nombres[1]).write_bytes((corrida / "referencias.csv").read_bytes())
+        print(f"Tablas copiadas a outputs/results/: {nombres[0]} y {nombres[1]}")
 
 
 def mostrar_barrido(resumen: list[dict]) -> None:

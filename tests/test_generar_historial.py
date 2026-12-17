@@ -55,6 +55,37 @@ def test_calibrar_entrada_deja_las_tablas_de_la_corrida(tmp_path, monkeypatch):
     assert politicas == {"azar", "criterio", "criterio_e0", "oraculo"}
 
 
+
+def test_calibrar_entrada_copia_con_la_salida_de_la_config(tmp_path, monkeypatch):
+    # #76: la variante de baja prevalencia no pisa las tablas de producción.
+    dinamica = yaml.safe_load((RAIZ / "configs" / "pueblo_dinamica.yaml").read_text(encoding="utf-8"))
+    pueblo = {
+        **dinamica["pueblo"], "n_transformadores": 5, "casas_por_transformador": 20, "semanas_por_anio": 12,
+        "reponer_ladrones": False, "tasa_salida_ladrones": 0.05, "concentracion_zonas": 2.0,
+    }
+    base = tmp_path / "pueblo.yaml"
+    base.write_text(yaml.safe_dump({"pueblo": pueblo}), encoding="utf-8")
+    config = {
+        "pueblo_base": str(base),
+        "pueblo_overrides": {"anios": 1},
+        "semillas": {"criterio": 7, "entrenamiento": {"inicio": 5, "n": 12}, "test": {"inicio": 99, "n": 1}},
+        "criterio": {"peso_denuncia": 2.0, "peso_antecedente": 1.0, "peso_zona": 0.1, "peso_memoria": 2.0,
+                     "temperatura": 0.05},
+        "variantes": {"baja": {"epsilon": 0.05}},
+        "calibracion_entrada": {"variante": "baja", "objetivo": 1.0, "tolerancia": 0.5, "tasas": [0.0, 0.01],
+                                "salida": "calibracion_entrada_baja"},
+    }
+    ruta = tmp_path / "historial.yaml"
+    ruta.write_text(yaml.safe_dump(config), encoding="utf-8")
+    monkeypatch.setattr(modulo, "RAIZ", tmp_path)
+
+    modulo.main(["--config", str(ruta), "--calibrar-entrada", "--procesos", "1", "--pueblos", "2"])
+
+    resultados = tmp_path / "outputs" / "results"
+    assert sorted(p.name for p in resultados.iterdir()) == [
+        "calibracion_entrada_baja.csv", "calibracion_entrada_baja_referencias.csv",
+    ]
+
 def _config_chica(tmp_path, **extra):
     dinamica = yaml.safe_load((RAIZ / "configs" / "pueblo_dinamica.yaml").read_text(encoding="utf-8"))
     pueblo = {
