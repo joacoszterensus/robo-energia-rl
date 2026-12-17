@@ -573,6 +573,24 @@ class Pueblo:
             raise RuntimeError("Llamá a reset para generar la verdad del pueblo.")
         return self._robando.copy()
 
+    def registros_facturacion(self) -> tuple[NDArray[np.float32], NDArray[np.float64] | None]:
+        """Devuelve copias de las facturas por casa y los balances por transformador, por mes."""
+        if self._visitas is None:
+            raise RuntimeError("Llamá a reset antes de pedir las facturas del pueblo.")
+        meses = self._meses_facturados
+        balances = self._balances[:meses].copy() if self.configuracion.usar_balance else None
+        return self._facturas[:meses].copy(), balances
+
+    def registros_denuncias(self) -> NDArray[np.bool_]:
+        """Devuelve una copia de los indicadores de denuncia por semana abierta y por casa."""
+        if self._visitas is None:
+            raise RuntimeError("Llamá a reset antes de pedir las denuncias del pueblo.")
+        abiertas = min(
+            self._visitas // self.configuracion.visitas_por_semana + 1,
+            self.configuracion.semanas_por_episodio,
+        )
+        return self._denuncias_por_semana[:abiertas].copy()
+
     def resumen_robo(self) -> dict[str, float]:
         """Prevalencia media y final (% de casas que roban en cada semana) y kWh robados en el pueblo.
 
