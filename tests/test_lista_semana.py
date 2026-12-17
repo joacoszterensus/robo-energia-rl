@@ -4,11 +4,15 @@ import csv
 import importlib.util
 from pathlib import Path
 
+import joblib
 import numpy as np
 import pytest
+from sklearn.linear_model import LogisticRegression
 
 from robo_energia.contrato import NOMBRES_FEATURES_CONTRATO
 from robo_energia.historial import ConfigCriterio
+from robo_energia.metodos.clasificador import PoliticaTopK
+from robo_energia.motivos import SIN_MOTIVO
 from robo_energia.pueblo import Observacion
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -48,7 +52,11 @@ def test_lista_ordenada_con_pesos_de_produccion(carpeta, visitas, esperadas):
     assert lector.fieldnames == ["semana", "orden", "id_suministro", "id_transformador", "puntaje", "motivo"]
     assert [fila["id_suministro"] for fila in filas] == esperadas
     assert [int(fila["orden"]) for fila in filas] == list(range(1, len(esperadas) + 1))
-    assert all(fila["semana"] == "2024-02-05" and fila["motivo"] == "" for fila in filas)
+    assert all(fila["semana"] == "2024-02-05" for fila in filas)
+    if len(filas) == 5:
+        assert all(fila["motivo"] == SIN_MOTIVO for fila in filas)
+    else:
+        assert filas[0]["motivo"].startswith("Denuncia esta semana")
     assert float(filas[0]["puntaje"]) == pytest.approx(2 + 0.1 * (2 / 22) / 0.05)
     if len(filas) >= 3:
         assert filas[0]["puntaje"] == filas[1]["puntaje"]
@@ -69,3 +77,25 @@ def test_lista_rechaza_una_semana_que_no_arranca_en_lunes(carpeta, capsys):
     with pytest.raises(SystemExit, match="2"):
         lista.main([str(carpeta), "--semana", "2024-02-06"])
     assert "debe empezar un lunes" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("diccionario", [True, False])
+def test_lista_con_topk_entrenado(carpeta, diccionario):
+    x = np.zeros((4, len(NOMBRES_FEATURES_CONTRATO)), dtype=np.float32)
+    factura = NOMBRES_FEATURES_CONTRATO.index("consumo_facturado_kwh")
+    x[:, factura] = [0, 10, 45, 50]
+    politica = PoliticaTopK(LogisticRegression().fit(x, [0, 0, 1, 1]))
+    modelo = carpeta / "logistica_s0.joblib"
+    joblib.dump({"prob": politica} if diccionario else politica, modelo)
+    ruta = carpeta / "lista_modelo.csv"
+
+    lista.main([
+        str(carpeta), "--semana", "2024-02-05", "--visitas", "1",
+        "--modelo", str(modelo), "--salida", str(ruta),
+    ])
+
+    with ruta.open(encoding="utf-8") as archivo:
+        fila, = csv.DictReader(archivo)
+    assert fila["id_suministro"] == "D"
+    assert float(fila["puntaje"]) == pytest.approx(politica.puntajes(x[-1:])[0])
+    assert "Factura: 1,00 del promedio de su transformador" in fila["motivo"]

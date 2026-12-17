@@ -1,0 +1,4 @@
+semana,orden,id_suministro,id_transformador,puntaje,motivo
+2025-01-06,1,casa_997,transformador_49,0.7155366270242647,"Factura: 0,12 del promedio de su transformador (las siguientes: 0,43 del promedio de su transformador). Su consumo cayó a 0,96 de su promedio (las siguientes: 1,07)"
+2025-01-06,2,casa_808,transformador_40,0.5766856150249129,"Factura: 0,21 del promedio de su transformador (las siguientes: 0,43 del promedio de su transformador). Su consumo cayó a 0,97 de su promedio (las siguientes: 1,07)"
+2025-01-06,3,casa_809,transformador_40,0.5766856150249129,"Factura: 0,22 del promedio de su transformador (las siguientes: 0,43 del promedio de su transformador). Su consumo cayó a 0,99 de su promedio (las siguientes: 1,07)"

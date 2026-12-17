@@ -2130,3 +2130,77 @@ historiales. Datos de `outputs/results/comportamiento_*_prod_*.csv` y `outputs/r
 - La logística es una referencia más fácil de explicar. Para el GBM, mostrar el puntaje, las señales que pesaron en el ranking y cómo intervino el criterio si se usa soporte.
 - GBM y logística se entrenaron en CPU y permiten un piloto sin GPU. Mantener IQL en la comparación hasta ver si la pareada y el test justifican su costo operativo.
 - Para planificar cuadrillas, mirar hallazgos, infractores distintos y neto junto con las visitas ahorradas. El umbral de cobro solo tiene sentido como candidato si la cooperativa valida el costo evitable y el objetivo del operativo.
+
+### 2026-12-17 — Motivo por visita (#49, parte B)
+
+**Método.** Para cada visita se parte de la foto previa a la primera inspección de la semana. Se ordenan las casas
+disponibles por puntaje, aplicando la regla sin revisita cuando corresponde. El empate se resuelve por índice de casa.
+La referencia son hasta 50 candidatas desde el puesto 4 para el cupo de 3. En cada contrafactual se reemplaza un grupo
+entero por sus medianas columna por columna y se vuelve a puntuar. Las plantillas muestran hasta dos grupos de aporte
+positivo, del mayor al menor. La factura relativa de referencia es el cociente de las dos medianas que recibe el
+modelo. La marca de visita de la semana queda fuera de los grupos.
+
+**Fidelidad.** Se vuelve a ubicar la casa neutralizando solo el grupo principal, con el resto de los puntajes y
+el orden de prioridad por revisita fijos. Se cuenta cuántas casas salen del top-3 y cuántos puestos pierden.
+La corrida chica usó `prod_e005`, 12 pueblos de ajuste (1000–1011), la semilla de modelo 0 y los pueblos de
+validación 1040 y 1041. Cada modelo hizo 624 visitas en las 104 semanas de cada pueblo. La logística puntúa en
+kWh esperados y el GBM por probabilidad. Los dos usan la regla sin revisita.
+
+| Política | Salen del top-3 | Fidelidad | Control | Hallazgos |
+|---|---:|---:|---:|---:|
+| Logística por valor | 615 / 624 | 98,56 % | 20,03 % (120 / 599) | 149 |
+| GBM por probabilidad | 617 / 624 | 98,88 % | 15,63 % (93 / 595) | 204 |
+
+El control neutraliza, en la misma visita, el grupo que menos aporta entre los que cambian (sin el principal). Si
+neutralizar cualquier grupo sacara la casa del top-3, la fidelidad no diría nada; con 98–99 % contra 16–20 %, el
+grupo citado es el que sostiene la elección.
+
+| Grupo principal | Logística por valor | GBM por probabilidad |
+|---|---:|---:|
+| Factura relativa | 243 (38,94 %) | 280 (44,87 %) |
+| Balance | 218 (34,94 %) | 59 (9,46 %) |
+| Caída de consumo | 63 (10,10 %) | 104 (16,67 %) |
+| Zona | 37 (5,93 %) | 4 (0,64 %) |
+| Historia de inspecciones | 36 (5,77 %) | 135 (21,63 %) |
+| Denuncias | 27 (4,33 %) | 42 (6,73 %) |
+| Sin motivo dominante | 0 (0,00 %) | 0 (0,00 %) |
+
+Datos en `outputs/results/motivos_logistica_s0_valor_sin_revisita.{csv,md}` y
+`outputs/results/motivos_gbm_s0_prob_sin_revisita.{csv,md}`. La lista de ejemplo usa el GBM sobre el pueblo 1040
+exportado con el criterio de producción, para el lunes 2025-01-06. Está en
+`outputs/results/lista_semana_ejemplo.csv`.
+
+**Veinte ejemplos del segundo año.** Muestra elegida para leer los seis grupos, con y sin hallazgo.
+El comentario juzga si el contraste se entiende y alcanza para justificar la prioridad en campo.
+Un saldo del transformador puede ubicar la zona a revisar. La factura o la evolución de consumo ayudan a precisar la casa.
+Un motivo puede mover muchos puestos aunque cueste justificarlo en campo.
+
+**Logística por valor**
+
+| Pueblo / semana / casa | Motivo | Hallazgo | Lectura |
+|---|---|---|---|
+| 1041 / 87 / casa_132 | Factura: 0,26 del promedio de su transformador (las siguientes: 0,56 del promedio de su transformador) | Sí | Claro. La factura relativa queda muy por debajo de las siguientes. |
+| 1040 / 91 / casa_594 | Balance del transformador: +382 kWh sin explicar (las siguientes: +264 kWh sin explicar). Su consumo cayó a 0,63 de su promedio (las siguientes: 0,77) | Sí | Claro. La señal del transformador viene acompañada de una caída propia. |
+| 1041 / 54 / casa_457 | Su consumo cayó a 0,44 de su promedio (las siguientes: 1,00). Factura: 0,60 del promedio de su transformador (las siguientes: 0,69 del promedio de su transformador) | Sí | Claro. La caída propia es marcada y las siguientes se mantienen. |
+| 1040 / 83 / casa_1488 | Denuncia esta semana (0 de las 50 siguientes con denuncia). Tasa de hallazgos en su zona: 11,11 % (las siguientes: 9,09 %) | Sí | Creíble. La denuncia distingue a esta casa de las siguientes. |
+| 1041 / 59 / casa_1684 | Denuncia esta semana (1 de las 50 siguientes con denuncia). Denuncias en 12 semanas: 2 (mediana de las siguientes: 0). Factura: 0,88 del promedio de su transformador (las siguientes: 0,58 del promedio de su transformador) | Sí | Claro. La denuncia reciente y la acumulación histórica distinguen esta visita. |
+| 1041 / 83 / casa_1812 | Con hallazgo previo (2 de las 50 siguientes con hallazgo previo). Inspecciones previas: 1 (mediana de las siguientes: 0). Tasa de hallazgos en su zona: 12,50 % (las siguientes: 7,41 %) | Sí | Creíble. El antecedente de esta casa es infrecuente entre las siguientes. |
+| 1040 / 96 / casa_200 | Tasa de hallazgos en su zona: 4,76 % (las siguientes: 11,77 %). Factura: 0,42 del promedio de su transformador (las siguientes: 0,80 del promedio de su transformador) | Sí | **Dudoso.** La menor tasa de zona queda como motivo principal y su sentido cuesta justificar. |
+| 1041 / 58 / casa_1807 | Factura: 0,97 del promedio de su transformador (las siguientes: 0,57 del promedio de su transformador). Balance del transformador: +534 kWh sin explicar (las siguientes: +348 kWh sin explicar) | Sí | **Dudoso.** La contribución de factura es principal aunque facture cerca del promedio. El texto deja sin explicar ese signo. |
+| 1040 / 103 / casa_1994 | Balance del transformador: +908 kWh sin explicar (las siguientes: +318 kWh sin explicar). Su consumo cayó a 0,91 de su promedio (las siguientes: 0,96) | No | Entendible. El saldo sirve para revisar el transformador. La caída propia que distingue esta casa es chica. |
+| 1040 / 99 / casa_1974 | Factura: 0,41 del promedio de su transformador (las siguientes: 0,67 del promedio de su transformador) | No | Claro. La factura relativa es baja frente a candidatas cercanas. |
+
+**GBM por probabilidad**
+
+| Pueblo / semana / casa | Motivo | Hallazgo | Lectura |
+|---|---|---|---|
+| 1040 / 54 / casa_1215 | Factura: 0,23 del promedio de su transformador (las siguientes: 0,58 del promedio de su transformador). Su consumo cayó a 0,64 de su promedio (las siguientes: 1,04) | Sí | Claro. La factura relativa baja y la caída propia se refuerzan. |
+| 1041 / 58 / casa_1836 | Factura: 0,21 del promedio de su transformador (las siguientes: 0,49 del promedio de su transformador). Su consumo cayó a 0,76 de su promedio (las siguientes: 1,02) | No | Creíble como señal para revisar. La caída también es visible contra el promedio propio. |
+| 1040 / 74 / casa_1750 | Balance del transformador: +573 kWh sin explicar (las siguientes: +248 kWh sin explicar). Su consumo cayó a 0,66 de su promedio (las siguientes: 0,85) | Sí | Creíble. La caída de esta casa da un motivo individual en un transformador con saldo alto. |
+| 1040 / 97 / casa_1504 | Su consumo cayó a 0,45 de su promedio (las siguientes: 0,91) | Sí | Claro. La caída propia sola alcanza para distinguir la visita. |
+| 1040 / 53 / casa_1227 | Con hallazgo previo (2 de las 50 siguientes con hallazgo previo). Último hallazgo hace 0,65 años (mediana de las siguientes: hace un año o más, o sin hallazgo). Inspecciones previas: 1 (mediana de las siguientes: 0). Su consumo cayó a 0,67 de su promedio (las siguientes: 1,05) | Sí | Creíble. El antecedente diferencia a la casa y la caída aporta contexto actual. |
+| 1041 / 79 / casa_1684 | Con hallazgo previo (6 de las 50 siguientes con hallazgo previo). Último hallazgo hace 0,52 años (mediana de las siguientes: hace un año o más, o sin hallazgo). Inspecciones previas: 1 (mediana de las siguientes: 0) | No | Entendible. El antecedente es verificable. Por sí solo da una señal débil sobre esta semana. |
+| 1040 / 72 / casa_1873 | Denuncia esta semana (1 de las 50 siguientes con denuncia). Tasa de hallazgos en su zona: 13,64 % (las siguientes: 8,51 %) | Sí | Claro. Pocas candidatas cercanas tienen una denuncia esta semana. |
+| 1041 / 57 / casa_812 | Denuncia esta semana (0 de las 50 siguientes con denuncia). Su consumo subió a 1,34 de su promedio (las siguientes: 1,04) | No | La denuncia se entiende. **Dudoso** que la suba de consumo refuerce el motivo. |
+| 1041 / 57 / casa_802 | Su consumo subió a 1,29 de su promedio (las siguientes: 1,04). Factura: 1,62 del promedio de su transformador (las siguientes: 0,46 del promedio de su transformador) | No | **Dudoso.** El texto muestra una suba y una factura alta. Falta una razón operativa para asociarlas con la visita. |
+| 1041 / 84 / casa_224 | Tasa de hallazgos en su zona: 4,55 % (las siguientes: 9,72 %). Su consumo cayó a 0,45 de su promedio (las siguientes: 0,67) | No | **Dudoso.** La caída propia se entiende. Falta contexto para que una tasa de zona menor sea la señal principal. |
