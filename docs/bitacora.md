@@ -1647,8 +1647,12 @@ las visitas iguales a `correr_episodio`, tablas a mano y el script de punta a pu
 T = 1 coincide con `valor_elegido` del corte). `pytest -q --ignore=tests/test_ecd_uy.py`: 409 pasan y 5 errores
 previos de `pyarrow`; `ruff check src scripts tests` limpio.
 
-**Resultado.** Pendiente: se completa con 3 o 4 líneas al correr sobre la tanda (qué hipótesis queda y cuál se
-descarta). Comando, en la VM `tanda-robo` y por cada `prod_e005`, `prod_e000`, `prod_e020`:
+**Resultado.** En producción la greedy empata o mejora a la muestreada. En `e020`, BC sube de 17,2 a 19,9 % e IQL de 22,8 a 23,1 % (`temperaturas_*_prod_e020.csv`).
+La brecha de las corridas viejas no se repite, y el soporte la explica al revés: ahora la que sale del soporte es la muestreada. En las primeras visitas de IQL, la propensión cae bajo el azar en 5,2 % con greedy y 37,8 % con muestreo (`soporte_criterio_*_prod_e020.csv`).
+Se descarta la factura baja como explicación de una caída. En ese historial, el quintil de menor factura da 46,8 % de acierto para IQL greedy y el mayor, 24,4 % (`quintiles_*_prod_e020.csv`).
+Ver la lectura de la tanda del 2026-12-17 (#44).
+
+Comando, en la VM `tanda-robo` y por cada `prod_e005`, `prod_e000`, `prod_e020`:
 `python scripts/analizar_comportamiento.py --corrida "$corrida" --corte --temperaturas 0.5 2`.
 
 ```bash
@@ -1998,11 +2002,7 @@ años (312 lugares de visita):
 - **La recompensa de cobro es un mal objetivo aunque se mida plata**: encontrar al ladrón corta el robo de los meses que
   siguen y el cobro no lo ve. Para optimizar plata hay que entrenar con la recompensa `economica`, que incluye la pérdida.
 
-**Pendiente de leer en los CSV (ya están en el repo).** La tabla del clasificador con soporte (#63:
-`tanda_gcp/clasificador_prod_*/`), la de la regla de umbral (#60, parte 1: `tanda_gcp/clasificador_umbral_prod_e005/` y
-`umbral_prod_e005_pareado.*`) y la de temperatura y soporte (#44: `temperaturas_*`, `soporte_criterio_*`, `quintiles_*`,
-`comportamiento_*`). Después: la pareada de todo contra IQL en el corte, congelar las configs ganadoras y correr test una
-sola vez (#62).
+**Pendiente.** Ver la lectura de los CSV del 2026-12-17. Falta la pareada contra IQL en el corte, congelar las configs ganadoras y correr test una sola vez (#62).
 
 ### 2026-12-16 — Calibración contra datos públicos: el simulador supone demasiado robo
 
@@ -2037,3 +2037,96 @@ inspecciones (EJESA/UNJu y otros); respondieron y compartieron dos papers más, 
 
 **Pendiente.** Variante del pueblo con 1–1,5 % de casas que roban y focos por zona, recargo del 40 % y duración de 1,4 años,
 como prueba de robustez y sin reemplazar la config de producción.
+
+### 2026-12-17 — Lectura de la tanda: clasificador con soporte, umbral y temperatura (#63, #60, #44)
+
+**Pregunta (#63).** ¿Un clasificador que se queda en el soporte del criterio alcanza a IQL? ¿Con qué ε del historial?
+
+**Método.** Acierto medio en validación. Para cada base se tomó la variante de soporte con más aciertos en
+`soporte_validacion.csv`. Todas las ganadoras son sin revisita. `alfa` pondera el puntaje por la propensión del
+`criterio_e0` elevada a α. `umbral` y `top_n` filtran las candidatas por esa propensión. Los sufijos de las corridas
+identifican el ε del historial de entrenamiento.
+
+| Política | `e000` (ε = 0) | `e005` (ε = 0,05) | `e020` (ε = 0,20) |
+|---|---:|---:|---:|
+| `criterio` | 18,69 % | 18,59 % | 17,24 % |
+| `criterio_e0` | 18,69 % | 18,69 % | 18,69 % |
+| Logística `prob` con soporte | 33,17 % (`umbral` 10⁻¹⁶) | 32,31 % (`umbral` 10⁻¹²) | 31,19 % (`umbral` 10⁻¹⁶) |
+| Logística `prob` sin soporte | 33,24 % | 32,02 % | 31,41 % |
+| Logística `valor` con soporte | 26,09 % (`umbral` 10⁻¹²) | 27,66 % (`alfa` 0,03) | 26,41 % (`top_n` 30) |
+| Logística `valor` sin soporte | 22,05 % | 25,26 % | 21,89 % |
+| GBM `prob` con soporte | **39,62 %** (`alfa` 0,03) | **40,09 %** (`alfa` 0,03) | **40,15 %** (`alfa` 0,03) |
+| GBM `prob` sin soporte | 35,66 % | 36,96 % | 39,21 % |
+| GBM `valor` con soporte | 36,13 % (`alfa` 0,03) | 35,67 % (`alfa` 0,03) | 35,19 % (`alfa` 0,03) |
+| GBM `valor` sin soporte | 32,90 % | 32,20 % | 33,58 % |
+| `iql_argmax_q_sin_revisita` (corte en 5.000 pasos) | 33,75 % | 35,93 % | 35,03 % |
+
+Datos de `outputs/results/tanda_gcp/clasificador_prod_{e000,e005,e020}/{resumen,soporte_validacion}.csv`
+y `outputs/results/tanda_gcp/prod_{e000,e005,e020}/corte_validacion.csv`.
+
+**Resultado.** En validación, el GBM `prob` con soporte supera el corte de IQL con los tres ε, incluido el historial
+sin exploración. El mejor filtro estricto también lo supera. Da 39,36 %, 39,87 % y 39,64 %, respectivamente, con
+umbrales de propensión de 10⁻¹², 10⁻¹² y 10⁻¹⁶. El GBM `prob` sin soporte ya supera a IQL en los tres historiales y ponderar por α suma entre
+0,94 y 3,95 puntos. La logística queda por debajo de IQL. El AUC sobre las visitas del historial va de 0,868 a 0,876
+para GBM y de 0,789 a 0,799 para logística. En `prob`, el GBM empata en el corte del ranking en 0,38–1,83 % de las
+semanas y la logística en 0 %. Datos de los CSV de la tabla y de `clasificador_prod_{e000,e005,e020}/{clasificacion,empates}.csv`
+bajo `outputs/results/tanda_gcp/`.
+
+**Riesgos.** La comparación en validación es optimista para los clasificadores con soporte y para IQL. El parámetro
+de soporte y el corte de IQL se eligieron en los mismos 10 pueblos (`resumen.csv`, `soporte_validacion.csv` y
+`corte_validacion.csv` de la tabla). Quedan pendientes la pareada contra IQL en su corte y el test con configs
+congeladas (#62).
+
+**Método (#60, parte 1).** En `e005`, la logística sin revisita calibra en vivo la probabilidad de hallazgo (`prob`,
+Platt) y el cobro esperado (`valor`, recta en kWh). La regla compara con el umbral el puntaje calibrado de la casa
+que encabeza el ranking. Datos de `outputs/results/tanda_gcp/clasificador_umbral_prod_e005/{calibracion_umbral,clasificacion,curva_umbral,umbral_validacion}.csv`.
+
+**Resultado.** La recompensa simple para `prob` y el neto para `valor` a 30.000 ARS por visita eligen umbral **0**.
+Se usan las 3 visitas semanales, con 312 inspecciones por pueblo y episodio. El objetivo cobro menos costo elige
+**200 kWh** de cobro esperado. Ahorra 304,5 inspecciones y cae el neto que incluye la pérdida del pueblo. Datos de
+`umbral_validacion.csv` y `resumen.csv` de la carpeta del umbral, `outputs/results/umbral_prod_e005_pareado.csv`
+y `outputs/results/neto_semanal_20261214T234042Z_prod_e005.csv` para la duración del episodio.
+
+| Comparación del umbral de 200 kWh contra el cupo completo | Δ inspecciones | Δ hallazgos | Δ infractores distintos | Δ neto (M ARS) | Δ cobro menos costo (M ARS) |
+|---|---:|---:|---:|---:|---:|
+| Contra logística `valor` sin umbral | −304,5 ± 2,7 | −76,0 ± 7,7 | −58,5 (sin IC) | −2,30 ± 1,30 | +5,30 ± 0,47 |
+| Contra logística `prob` sin umbral | −304,5 ± 2,7 | −97,1 ± 4,8 | −67,2 ± 3,9 | −2,79 ± 1,19 | +5,96 ± 0,42 |
+
+Diferencias por pueblo y episodio, con semiancho del IC95 pareado. Con 200 kWh quedan 7,5 inspecciones, 2,8 hallazgos,
+2,6 infractores distintos y un neto de −39,89 M ARS. El IC de infractores distintos contra `valor` sin umbral no se
+puede reconstruir con los CSV agregados. La pareada publicada usa `prob` sin umbral como referencia. Datos de
+`outputs/results/tanda_gcp/clasificador_umbral_prod_e005/umbral_validacion.csv` y `outputs/results/umbral_prod_e005_pareado.csv`.
+El costo por visita y la tarifa son supuestos a confirmar con la cooperativa (#46).
+
+**Pregunta (#44).** ¿La greedy pierde por salir del soporte del criterio o por elegir facturas bajas?
+
+**Resultado.** En esta tanda la greedy iguala o mejora a la muestreada. En los cortes elegidos para la muestreada,
+enfriar a T = 0,5 acerca los aciertos a los de la greedy y calentar a T = 2 los baja.
+
+| Historial | Modelo | Greedy (%) | T = 0,5 (%) | T = 1 (%) | T = 2 (%) | Greedy − T = 1 (puntos ± IC95) |
+|---|---|---:|---:|---:|---:|---:|
+| `e000` | BC | 19,81 | 19,70 | 18,61 | 17,66 | +1,20 ± 0,63 |
+| `e005` | BC | 19,74 | 19,34 | 18,11 | 8,85 | +1,63 ± 0,42 |
+| `e020` | BC | 19,89 | 19,27 | 17,23 | 6,94 | +2,66 ± 0,61 |
+| `e000` | IQL | 23,27 | 23,22 | 23,10 | 21,58 | +0,17 ± 0,41 |
+| `e005` | IQL | 23,15 | 23,01 | 22,38 | 19,22 | +0,77 ± 0,41 |
+| `e020` | IQL | 23,08 | 22,87 | 22,78 | 13,29 | +0,30 ± 0,47 |
+
+**Lectura.** Queda el soporte como explicación compatible con la brecha. La muestreada sale más del soporte.
+En las primeras visitas de `e020`, la propensión cae por debajo de la del azar
+en 2,0 / 32,3 / 94,0 % para BC y en 5,2 / 37,8 / 92,2 % para IQL (greedy / T = 1 / T = 2). El orden se repite con
+los otros historiales y al medir propensión con `criterio_e0`. La propensión se mide en los estados que visita cada
+política, así que el resultado es descriptivo. Datos de `outputs/results/temperaturas_*_prod_*.csv` y
+`outputs/results/soporte_criterio_*_prod_*.csv`.
+
+La factura baja se descarta como explicación de una caída en esta tanda. En `e020`, la factura relativa media de
+IQL greedy es 0,82 frente a 0,85 de la muestreada. En las primeras visitas de la greedy, el quintil de menor factura
+acierta 46,8 % y el de mayor factura 24,4 %. En BC greedy son 43,9 % y 19,8 %. El mismo orden se repite en los otros
+historiales. Datos de `outputs/results/comportamiento_*_prod_*.csv` y `outputs/results/quintiles_*_prod_*.csv`.
+
+**Lectura para el producto**
+
+- Llevar el GBM `prob` sin revisita como candidato al piloto. La versión sin soporte da una referencia simple para medir si vale la pena sumar la ponderación del criterio.
+- La logística es una referencia más fácil de explicar. Para el GBM, mostrar el puntaje, las señales que pesaron en el ranking y cómo intervino el criterio si se usa soporte.
+- GBM y logística se entrenaron en CPU y permiten un piloto sin GPU. Mantener IQL en la comparación hasta ver si la pareada y el test justifican su costo operativo.
+- Para planificar cuadrillas, mirar hallazgos, infractores distintos y neto junto con las visitas ahorradas. El umbral de cobro solo tiene sentido como candidato si la cooperativa valida el costo evitable y el objetivo del operativo.
