@@ -2204,3 +2204,54 @@ Un motivo puede mover muchos puestos aunque cueste justificarlo en campo.
 | 1041 / 57 / casa_812 | Denuncia esta semana (0 de las 50 siguientes con denuncia). Su consumo subió a 1,34 de su promedio (las siguientes: 1,04) | No | La denuncia se entiende. **Dudoso** que la suba de consumo refuerce el motivo. |
 | 1041 / 57 / casa_802 | Su consumo subió a 1,29 de su promedio (las siguientes: 1,04). Factura: 1,62 del promedio de su transformador (las siguientes: 0,46 del promedio de su transformador) | No | **Dudoso.** El texto muestra una suba y una factura alta. Falta una razón operativa para asociarlas con la visita. |
 | 1041 / 84 / casa_224 | Tasa de hallazgos en su zona: 4,55 % (las siguientes: 9,72 %). Su consumo cayó a 0,45 de su promedio (las siguientes: 0,67) | No | **Dudoso.** La caída propia se entiende. Falta contexto para que una tasa de zona menor sea la señal principal. |
+
+### 2026-12-17 — Qué datos necesita una cooperativa (#46)
+
+**Pregunta.** ¿El clasificador sigue por encima del criterio si la cooperativa no tiene registradas las denuncias por
+suministro, no mide en el transformador o tiene poco historial? Sale de acá qué pedirle para un piloto.
+
+**Método.** Historial `prod_e005` (el criterio de producción, que sí usa las denuncias, generó las visitas). Nueve
+brazos del clasificador sin soporte, 3 semillas, evaluados en los 10 pueblos de validación (#62), commit `2798b98`
+con el árbol limpio. "Sin denuncias" oculta `denuncia_semana`, `denuncias_4_semanas` y `denuncias_12_semanas` (tipo
+`oculta`: la columna queda en cero en entrenamiento y evaluación); "sin balance", `balance_transformador_kwh` y
+`balance_disponible`. La curva de tamaño entrena con los primeros 1, 3, 10 o 25 pueblos de ajuste (cada pueblo son
+312 inspecciones en dos años; la base usa 40). "Balance degradado" es otro historial: 20 transformadores de 100 casas
+y 5 % de ruido en el balance (el criterio cambia de acierto). Diferencias pareadas por pueblo con IC95 (t de 9 gl).
+Tabla completa en `outputs/results/valor_datos.csv`. El brazo de "denuncias realistas" del issue ya está en la base:
+producción usa el nivel "baja" desde #58.
+
+**Resultado.** Aciertos (= hallazgos cada 100 visitas) y diferencia contra el criterio del mismo brazo.
+
+| Brazo | Criterio | GBM prob sin revisita | Δ GBM | Logística prob sin revisita | Δ logística |
+|---|---:|---:|---:|---:|---:|
+| Base (todo, 40 pueblos) | 18,6 | 37,0 | +18,4 ± 2,5 | 32,1 | +13,5 ± 2,0 |
+| Sin denuncias | 18,6 | 31,4 | +12,9 ± 2,9 | 27,1 | +8,5 ± 2,1 |
+| Sin balance | 18,6 | 32,8 | +14,2 ± 2,5 | 32,8 | +14,2 ± 2,0 |
+| Sin las dos | 18,6 | 29,3 | +10,7 ± 2,5 | 26,1 | +7,5 ± 2,4 |
+| 1 pueblo (312 inspecciones) | 18,6 | 21,3 | +2,7 ± 2,6 | 23,4 | +4,8 ± 1,8 |
+| 3 pueblos (936) | 18,6 | 30,7 | +12,1 ± 2,6 | 24,6 | +6,0 ± 1,7 |
+| 10 pueblos (3.120) | 18,6 | 34,0 | +15,4 ± 1,6 | 29,1 | +10,5 ± 1,6 |
+| 25 pueblos (7.800) | 18,6 | 36,1 | +17,5 ± 2,5 | 31,1 | +12,5 ± 2,0 |
+| Balance degradado | 16,2 | 32,8 | +16,7 ± 1,6 | 33,3 | +17,1 ± 1,3 |
+
+- **Ningún dato es imprescindible para ganarle al criterio**, pero cada uno suma: sin denuncias ni balance el GBM
+  sigue 10,7 puntos arriba (un 57 % más de hallazgos), con todo queda 18,4 arriba.
+- **El historial es lo que más pesa.** Con 312 inspecciones (un pueblo, dos años) la mejora del GBM es chica y el IC
+  toca el cero; con ≈ 900 ya está 12 puntos arriba, y desde ≈ 3.000 se acerca a la base. La logística rinde algo
+  mejor que el GBM con muy poco historial.
+- **El balance degradado casi no le cambia nada al clasificador** (−4,2 ± 1,7 contra su base) y sí al criterio (−2,4 ± 1,1).
+- Las variantes por **valor** dependen de las denuncias: sin ellas el GBM por valor cae 17,6 puntos y queda debajo del
+  criterio (`valor_datos.csv`). Para un piloto, puntuar por probabilidad.
+
+**Qué pedirle a la cooperativa** (en orden de lo que más vale en este simulador):
+
+| Dato | Para qué | Si falta |
+|---|---|---|
+| Inspecciones con resultado, positivas **y negativas**, ≥ 900 (idealmente ≥ 3.000) | Entrenar y medir | Con ~300 la mejora es chica e incierta; sin negativas no se puede entrenar |
+| Facturación mensual por suministro, con transformador | Factura relativa y caída de consumo | Imprescindible |
+| Denuncias o reclamos por suministro y fecha | +5,5 puntos (GBM) | Sigue 12,9 puntos arriba del criterio |
+| Macromedición mensual por transformador | +4,1 puntos (GBM) | Sigue 14,2 puntos arriba |
+
+**Riesgos.** Es el simulador con 5 % de casas que roban (los aciertos absolutos están inflados, #76); el valor de
+cada dato depende de supuestos (ruido del balance, casas por transformador, tasa de denuncias). Validación, no test.
+Falta IQL en los brazos (el issue lo pedía): queda pendiente porque en validación el GBM ya le gana (#63).
