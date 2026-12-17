@@ -1876,3 +1876,92 @@ def test_no_inspeccionar_con_robo_por_casa_no_informa_tipo():
     _, _, _, _, info = pueblo.step(no_inspeccionar(obs))
     assert "conexion_directa" not in info
     assert info["casa"] == 10
+
+
+# #76: variante de baja prevalencia. Recargo en el cobro y focos de robo por zona, apagados por defecto.
+
+
+def test_recargo_multiplica_el_cobro():
+    cobros = []
+    for recargo in (0.0, 0.4):
+        pueblo = Pueblo(
+            **_CHICO, usar_balance=True, cobro_retroactivo=True, prevalencia=0.2, recargo_cobro=recargo,
+        )
+        pueblo.reset(6)
+        ladrones = np.flatnonzero(pueblo.verdad_oraculo())
+        _avanzar_hasta_semana(pueblo, 13, set(ladrones))
+        _, _, _, _, info = pueblo.step(int(ladrones[0]))
+        cobros.append(info["cobro_kwh"])
+    assert cobros[0] > 0
+    assert cobros[1] == pytest.approx(1.4 * cobros[0])
+
+
+@pytest.mark.parametrize("valor", [-0.1, float("inf"), float("nan")])
+def test_recargo_invalido(valor):
+    with pytest.raises(ValueError, match="recargo_cobro"):
+        Pueblo(recargo_cobro=valor)
+
+
+@pytest.mark.parametrize("valor", [0.0, -1.0, float("inf"), float("nan")])
+def test_concentracion_de_zonas_invalida(valor):
+    with pytest.raises(ValueError, match="concentracion_zonas"):
+        Pueblo(concentracion_zonas=valor)
+
+
+@pytest.mark.parametrize("semilla", [0, 1])
+def test_sin_focos_ni_recargo_explicitos_conservan_la_huella(semilla):
+    parametros = {**_parametros_dinamica(), "reponer_ladrones": False, "tasa_entrada_ladrones": 0.001,
+                  "tasa_salida_ladrones": 0.01, "cobro_retroactivo": True}
+    explicitos = {**parametros, "concentracion_zonas": None, "recargo_cobro": 0.0}
+    assert _huella(explicitos, semilla) == _huella(parametros, semilla)
+
+
+def test_focos_no_mueven_los_otros_sorteos():
+    base = {**_parametros_dinamica(), "reponer_ladrones": False, "tasa_entrada_ladrones": 0.001}
+    sin_focos, con_focos = Pueblo(**base), Pueblo(**base, concentracion_zonas=2.0)
+    sin_focos.reset(0)
+    con_focos.reset(0)
+    assert con_focos._robando.sum() == sin_focos._robando.sum()
+    np.testing.assert_array_equal(sin_focos._consumo_base, con_focos._consumo_base)
+    np.testing.assert_array_equal(sin_focos._ruido_estandar, con_focos._ruido_estandar)
+    assert not hasattr(sin_focos, "_riesgo_zona")
+
+
+def test_riesgo_de_zona_tiene_media_uno_y_varianza_uno_sobre_kappa():
+    pueblo = Pueblo(n_transformadores=4000, casas_por_transformador=2, concentracion_zonas=2.0)
+    pueblo.reset(5)
+    riesgo = pueblo._riesgo_zona
+    assert riesgo.shape == (4000,)
+    assert riesgo.mean() == pytest.approx(1.0, abs=0.05)
+    assert riesgo.var() == pytest.approx(0.5, rel=0.1)
+    otro = Pueblo(n_transformadores=4000, casas_por_transformador=2, concentracion_zonas=2.0)
+    otro.reset(5)
+    np.testing.assert_array_equal(otro._riesgo_zona, riesgo)
+
+
+def test_los_ladrones_iniciales_se_concentran_en_las_zonas_de_mas_riesgo():
+    pueblo = Pueblo(n_transformadores=500, casas_por_transformador=20, prevalencia=0.05, concentracion_zonas=1.0)
+    pueblo.reset(2)
+    altas = np.repeat(pueblo._riesgo_zona > np.median(pueblo._riesgo_zona), 20)
+    ladrones = pueblo.verdad_oraculo()
+    assert ladrones.sum() == 500
+    # Con Gamma(1, 1) la mitad de arriba concentra ≈ 85 % del riesgo; sin focos sería ≈ 50 %.
+    assert ladrones[altas].sum() / ladrones.sum() > 0.75
+
+
+def test_la_entrada_de_ladrones_sigue_el_riesgo_de_la_zona():
+    pueblo = Pueblo(
+        n_transformadores=200, casas_por_transformador=20, prevalencia=0.0, concentracion_zonas=1.0,
+        tasa_entrada_ladrones=0.01,
+    )
+    pueblo.reset(4)
+    riesgo = np.repeat(pueblo._riesgo_zona, 20)
+    np.testing.assert_allclose(pueblo._tasa_entrada_casa, np.minimum(1.0, 0.01 * riesgo))
+    entradas = np.zeros(pueblo.configuracion.n_casas)
+    for _ in range(200):
+        pueblo._robando[:] = False
+        pueblo._entrada_y_salida()
+        entradas += pueblo._robando
+    por_zona = entradas.reshape(200, 20).sum(axis=1)
+    esperado = 200 * 20 * 0.01 * pueblo._riesgo_zona
+    assert np.corrcoef(por_zona, esperado)[0, 1] > 0.9

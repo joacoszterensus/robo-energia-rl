@@ -201,6 +201,11 @@ class ConfiguracionPueblo:
     concentracion_intensidad: float = 10.0
     prob_denuncia_conexion_directa: float | None = None  # None ⇒ prob_denuncia_con_robo
     prob_denuncia_medidor: float | None = None  # None ⇒ prob_denuncia_con_robo
+    # #76: recargo sobre lo cobrado (OCEBA, Subanexo E: 0,4). 0 ⇒ sin recargo.
+    recargo_cobro: float = 0.0
+    # #76: focos por zona. κ de la Gamma(κ, 1/κ) del riesgo de cada transformador (media 1, varianza 1/κ),
+    # que pondera los ladrones iniciales y multiplica λ. None ⇒ riesgo igual en todas las zonas.
+    concentracion_zonas: float | None = None
 
     def __post_init__(self) -> None:
         for nombre in (
@@ -260,6 +265,11 @@ class ConfiguracionPueblo:
                 raise ValueError("Las probabilidades de denuncia por tipo requieren robo_por_casa.")
         if not np.isfinite(self.concentracion_intensidad) or self.concentracion_intensidad <= 0:
             raise ValueError("concentracion_intensidad debe ser finita y mayor que 0.")
+        if not np.isfinite(self.recargo_cobro) or self.recargo_cobro < 0:
+            raise ValueError("recargo_cobro debe ser finito y mayor o igual a 0.")
+        zonas = self.concentracion_zonas
+        if zonas is not None and (not np.isfinite(zonas) or zonas <= 0):
+            raise ValueError("concentracion_zonas debe ser None o finita y mayor que 0.")
         if self.robo_por_casa and self.recetas_robo == "tdd2022":
             raise ValueError("robo_por_casa y las recetas tdd2022 son excluyentes.")
         if self.robo_por_casa and not 0 < self.fraccion_facturada < 1:
@@ -361,9 +371,13 @@ class Pueblo:
         self._prevalencias = [float(self._robando.mean())]
         self._robo_total_kwh = 0.0
 
-        # La séptima semilla es para ECD-UY, la octava para la entrada y salida de ladrones y la
-        # novena para el tipo y la intensidad del robo; las anteriores conservan su posición.
-        semillas = np.random.SeedSequence(seed).spawn(9)
+        # La séptima semilla es para ECD-UY, la octava para la entrada y salida de ladrones, la
+        # novena para el tipo y la intensidad del robo y la décima para los focos por zona (#76);
+        # las anteriores conservan su posición.
+        semillas = np.random.SeedSequence(seed).spawn(10)
+        self._tasa_entrada_casa = config.tasa_entrada_ladrones
+        if config.concentracion_zonas is not None:
+            self._sortear_focos(np.random.default_rng(semillas[9]), n_ladrones)
         if self._consumos_hogares is None:
             consumo_tipico = rng.lognormal(mean=np.log(250), sigma=0.45, size=config.n_casas)
             meses = np.arange(config.meses_por_episodio)[:, None]
@@ -436,6 +450,21 @@ class Pueblo:
         self._refrescar_denuncias(0)
         self._visitas = 0
         return self._observacion(0)
+
+    def _sortear_focos(self, rng: np.random.Generator, n_ladrones: int) -> None:
+        """Sortea el riesgo de cada zona y vuelve a elegir los ladrones iniciales con ese peso (#76).
+
+        Usa su propio generador: el sorteo uniforme de los ladrones iniciales ya consumió el principal,
+        así los consumos, el ruido del balance y el resto de los sorteos no cambian al prender los focos.
+        """
+        config = self.configuracion
+        kappa = config.concentracion_zonas
+        self._riesgo_zona = rng.gamma(kappa, 1 / kappa, size=config.n_transformadores)
+        peso = np.repeat(self._riesgo_zona, config.casas_por_transformador)
+        self._robando[:] = False
+        self._robando[rng.choice(config.n_casas, size=n_ladrones, replace=False, p=peso / peso.sum())] = True
+        self._prevalencias = [float(self._robando.mean())]
+        self._tasa_entrada_casa = np.minimum(1.0, config.tasa_entrada_ladrones * peso)
 
     def _sortear_tipo_e_intensidad(self, rng: np.random.Generator) -> None:
         """Sortea el tipo de robo, la intensidad y la prob. de denuncia de cada casa (fijos en el episodio)."""
@@ -570,7 +599,7 @@ class Pueblo:
         robo_kwh = self._robo_kwh[desde:mes, casa].sum() + previos * self._robo_previo_kwh[casa]
         self._robo_kwh[desde:mes, casa] = 0
         self._meses_previos[casa] = 0
-        return float(config.fraccion_cobro * robo_kwh)
+        return float(config.fraccion_cobro * (1 + config.recargo_cobro) * robo_kwh)
 
     def _mes(self, semana: int) -> int:
         """Mes del calendario (desde cero) al que pertenece la semana."""
@@ -725,7 +754,7 @@ class Pueblo:
         sorteo = self._rng_entrada_salida.random(config.n_casas)
         libres = ~self._robando & (self._frenada_hasta < 0)
         salen = np.flatnonzero(self._robando & (sorteo < config.tasa_salida_ladrones))
-        entran = np.flatnonzero(libres & (sorteo < config.tasa_entrada_ladrones))
+        entran = np.flatnonzero(libres & (sorteo < self._tasa_entrada_casa))
         self._salieron = salen
         self._robando[salen] = False
         self._meses_previos[salen] = 0
