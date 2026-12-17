@@ -485,15 +485,20 @@ def test_soporte_mal_escrito_corta_antes_de_entrenar(tmp_path, escribir_historia
 
 
 def test_configs_de_clasificador_de_produccion_son_coherentes():
-    produccion = yaml.safe_load((RAIZ / "configs" / "historial_produccion.yaml").read_text(encoding="utf-8"))
+    historiales = {}
+    # La variante de baja prevalencia (#76) vive en su propia config de historial.
+    for archivo in ("historial_produccion.yaml", "historial_produccion_baja.yaml"):
+        historial = yaml.safe_load((RAIZ / "configs" / archivo).read_text(encoding="utf-8"))
+        for variante in historial["variantes"]:
+            historiales[variante] = historial
     rutas = sorted((RAIZ / "configs").glob("clasificador_prod_*.yaml"))
-    assert len(rutas) == 3
+    assert len(rutas) == 4
     primera = None
     for ruta in rutas:
         config = yaml.safe_load(ruta.read_text(encoding="utf-8"))
         variante = Path(config["historial"]).name
-        assert variante in produccion["variantes"], ruta.name
-        nombres = Pueblo(**parametros_pueblo(produccion, RAIZ, variante)).nombres_features
+        assert variante in historiales, ruta.name
+        nombres = Pueblo(**parametros_pueblo(historiales[variante], RAIZ, variante)).nombres_features
         assert len(nombres) == 14 and config["normalizacion"] == tipos_de(nombres), ruta.name
         assert config["congelada"] is False
         assert len(variantes_de_soporte(config["soporte"])) == 26

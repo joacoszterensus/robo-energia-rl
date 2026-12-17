@@ -421,11 +421,13 @@ def _configs_de_produccion():
 
 
 def test_configs_de_produccion_son_coherentes():
-    historial = yaml.safe_load((RAIZ / "configs" / "historial_produccion.yaml").read_text(encoding="utf-8"))
     nombres = {}
-    for variante in historial["variantes"]:
-        nombres[variante] = Pueblo(**parametros_pueblo(historial, RAIZ, variante)).nombres_features
-    assert len(_configs_de_produccion()) == 8
+    # La variante de baja prevalencia (#76) vive en su propia config de historial.
+    for archivo in ("historial_produccion.yaml", "historial_produccion_baja.yaml"):
+        historial = yaml.safe_load((RAIZ / "configs" / archivo).read_text(encoding="utf-8"))
+        for variante in historial["variantes"]:
+            nombres[variante] = Pueblo(**parametros_pueblo(historial, RAIZ, variante)).nombres_features
+    assert len(_configs_de_produccion()) == 9
     for ruta in _configs_de_produccion():
         config = yaml.safe_load(ruta.read_text(encoding="utf-8"))
         variante = Path(config["historial"]).name
