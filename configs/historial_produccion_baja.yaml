@@ -7,7 +7,7 @@ pueblo_base: configs/pueblo_produccion.yaml
 pueblo_overrides:
   anios: 2
   prevalencia: 0.0125            # 25 ladrones iniciales en 2000 casas; UTE midió 1,2 % (recambio no dirigido)
-  tasa_entrada_ladrones: 0.00026  # calibrado con calibracion_entrada (outputs/results/calibracion_entrada_baja.csv)
+  tasa_entrada_ladrones: 0.00026  # calibrado (#76): runs/20261217T220413Z_calibracion_entrada, media 1,27 %, final 1,27 %
   tasa_salida_ladrones: 0.0137363  # duración media del robo 1,4 años (Ofgem): μ = 1/(1,4·52) por semana
   recargo_cobro: 0.4             # OCEBA, Subanexo E: 12 meses (meses_cobro) con 40 % de recargo
   concentracion_zonas: 3.0       # SUPUESTO fijado antes de mirar resultados: Gamma(3, 1/3) por transformador.
