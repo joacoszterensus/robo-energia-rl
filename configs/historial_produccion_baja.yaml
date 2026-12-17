@@ -1,0 +1,42 @@
+# Variante de baja prevalencia del pueblo de producción (#76): prueba de robustez, NO reemplaza
+# historial_produccion.yaml. Cambia solo lo que tiene dato público (bitácora, 2026-12-16, "Calibración contra
+# datos públicos"); denuncias, costo por visita, tipos de robo y reincidencia siguen como en producción (SUPUESTOS).
+#   python scripts/generar_historial.py --config configs/historial_produccion_baja.yaml --calibrar-entrada
+#   python scripts/generar_historial.py --config configs/historial_produccion_baja.yaml
+pueblo_base: configs/pueblo_produccion.yaml
+pueblo_overrides:
+  anios: 2
+  prevalencia: 0.0125            # 25 ladrones iniciales en 2000 casas; UTE midió 1,2 % (recambio no dirigido)
+  tasa_entrada_ladrones: 0.00026  # calibrado con calibracion_entrada (outputs/results/calibracion_entrada_baja.csv)
+  tasa_salida_ladrones: 0.0137363  # duración media del robo 1,4 años (Ofgem): μ = 1/(1,4·52) por semana
+  recargo_cobro: 0.4             # OCEBA, Subanexo E: 12 meses (meses_cobro) con 40 % de recargo
+  concentracion_zonas: 3.0       # SUPUESTO fijado antes de mirar resultados: Gamma(3, 1/3) por transformador.
+                                 # Con 1,25 % de media, 54 % de las zonas quedan en 1–3 % y el cociente entre la zona
+                                 # del percentil 95 y la del 5 es ≈ 8 (EPE: 4 % a 40 % con el mismo operativo, ≈ 10)
+fuente_consumos: sintetica
+grupo_hogares: null
+semillas:
+  criterio: 7
+  entrenamiento: {inicio: 1000, n: 50}   # los mismos pueblos que producción: ajuste 1000–1039, validación 1040–1049
+  test: {inicio: 910000, n: 10}          # nunca mirado (#62)
+criterio:            # el mismo de producción, sin recalibrar: la cooperativa no cambia, cambia cuánto se roba
+  peso_denuncia: 2.0
+  peso_antecedente: 1.0
+  peso_zona: 0.1
+  peso_memoria: 2.0
+  temperatura: 0.05
+  peso_caida: 0.5
+  peso_balance: 0.5
+  escala_balance_kwh: 200.0
+variantes:
+  baja_e005: {epsilon: 0.05}
+calibracion_entrada:
+  # La regla de producción (#57) con el objetivo de los datos públicos: prevalencia media y final entre 1 y 1,5 %.
+  # Grilla fijada antes de mirar: equilibrio sin hallazgos λ = μ·p/(1 − p) ≈ 0,00017, y los hallazgos y frenos
+  # sacan ladrones, así que la λ buscada es algo mayor.
+  variante: baja_e005
+  objetivo: 1.25     # % de casas que roban
+  tolerancia: 0.25   # puntos
+  salida: calibracion_entrada_baja
+  tasas: [0.0001, 0.00012, 0.00014, 0.00016, 0.00018, 0.0002, 0.00022, 0.00024, 0.00026, 0.00028,
+          0.0003, 0.00032, 0.00034, 0.00036, 0.00038, 0.0004]
