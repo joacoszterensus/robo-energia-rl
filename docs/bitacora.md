@@ -2255,3 +2255,86 @@ producción usa el nivel "baja" desde #58.
 **Riesgos.** Es el simulador con 5 % de casas que roban (los aciertos absolutos están inflados, #76); el valor de
 cada dato depende de supuestos (ruido del balance, casas por transformador, tasa de denuncias). Validación, no test.
 Falta IQL en los brazos (el issue lo pedía): queda pendiente porque en validación el GBM ya le gana (#63).
+
+### 2026-12-17 — Cuadrillas: jornada por zona y barrido de transformador (#48)
+
+**Antecedentes.** El informe ya menciona que las cuadrillas eligen por denuncias, antecedentes y zona. La
+bitácora de #60 distingue el costo por visita del costo que se puede ahorrar si la cuadrilla no sale. La
+lista semanal de #49 ordena por puntaje y motivo. No se revisó cómo resuelven los recorridos herramientas
+existentes como Energizados del BID.
+
+**SUPUESTOS.** El pueblo sintético tiene 100 transformadores de 20 casas. Cinco transformadores contiguos por
+índice forman cada una de las 20 zonas. Una jornada semanal tiene 6 unidades, cada visita gasta 1 y cada cambio
+de zona después de la primera gasta 1. Seis visitas en una zona gastan 6 y tres en tres zonas gastan 5. El
+traslado gasta capacidad. Los pesos salen de la tarifa y el costo de visita provisorios de producción y de la
+pérdida imputada al cierre de mes. La zona por índice aproxima cercanía y el presupuesto no usa tiempos de
+viaje medidos.
+
+**Método.** Se puntúa la foto al empezar la semana, se arma el plan y se ejecuta en ese orden. El pueblo
+deja seis lugares y los sobrantes se completan con `no_inspeccionar` (#60). `libre` toma el prefijo del
+ranking que entra con traslados. `zona` usa una mochila de prefijos por zona que maximiza la suma de
+puntajes dentro del presupuesto y visita juntas las casas de cada zona. `barrido` elige el transformador
+elegible de mayor balance del último mes cerrado si supera el umbral y sigue su ranking hasta llenar la
+jornada o agotar sus candidatas. Si ningún transformador cumple, usa `zona`. La grilla es 0, 100, 200, 400
+y 800 kWh. Los modelos postergan las casas con memoria de una visita sin hallazgo mientras queden casas
+disponibles sin esa memoria.
+
+Se usaron la logística `valor_sin_revisita` (kWh esperados) y el GBM `prob_sin_revisita` (probabilidad
+de hallazgo), semillas 0–2 de `20261217T224627Z_datos46_base`, y el puntaje crudo del criterio de
+producción con ε = 0 y desempate por índice. Los modelos desempataron con una semilla por modelo y pueblo.
+La referencia de tres visitas sin restricción usó el top-3. Se evaluaron dos años por pueblo en 1040–1049,
+los diez pueblos de validación de `prod_e005` (#62). Se promediaron las semillas de modelo dentro de cada
+pueblo y se calcularon diferencias pareadas con IC95 por pueblo. El saldo suma `r_economica` y los
+infractores distintos se cuentan una vez por episodio.
+
+**Resultado.** Diferencia de `zona` contra `libre` de la misma política. Las diferencias son por pueblo
+en dos años y los márgenes corresponden a IC95.
+
+| Puntuador | Cambios de zona por jornada, libre → zona | Δ visitas | Δ hallazgos | Δ kWh cobrados | Δ infractores distintos | Δ saldo (millones de ARS) |
+|---|---:|---:|---:|---:|---:|---:|
+| Criterio | 1,83 → 0,85 | +174,1 ± 7,6 | +19,6 ± 5,0 | +7.273 ± 2.255 | +14,5 ± 2,8 | −2,54 ± 0,75 |
+| Logística | 1,64 → 0,23 | +202,3 ± 5,8 | +13,4 ± 6,2 | +5.067 ± 3.521 | +11,0 ± 4,8 | −3,40 ± 0,86 |
+| GBM | 1,98 → 1,10 | +176,5 ± 5,0 | +24,9 ± 5,0 | +6.050 ± 1.608 | +15,5 ± 3,7 | −2,53 ± 1,01 |
+
+Agrupar las visitas recuperó capacidad y subió los hallazgos y los kWh cobrados en los tres casos. Con
+el costo supuesto de ARS 30.000 por visita, el saldo cayó entre ARS 2,53 y 3,40 millones por pueblo.
+Frente a la referencia de tres visitas semanales, `zona` sumó 24,9 hallazgos con el criterio, 27,9 con
+la logística y 29,5 con GBM. El saldo cayó ARS 3,20, 3,66 y 2,74 millones, respectivamente. Esa comparación
+incluye la ampliación de capacidad semanal de tres a seis lugares.
+
+**Umbral de barrido.** Saldo de `barrido` menos `zona`, en millones de ARS por pueblo, con margen IC95.
+Entre paréntesis, la cantidad media de jornadas barridas sobre 104.
+
+| Umbral (kWh) | Criterio | Logística | GBM |
+|---|---:|---:|---:|
+| 0, 100 o 200 | −4,70 ± 0,77 (99,0) | −4,17 ± 0,99 (99,0) | −5,97 ± 1,41 (99,0) |
+| 400 | −2,53 ± 1,14 (69,9) | −1,76 ± 1,16 (55,4) | −1,56 ± 1,22 (55,2) |
+| 800 | +0,19 ± 0,39 (2,9) | −0,12 ± 0,33 (1,9) | +0,12 ± 0,44 (1,9) |
+
+Los umbrales hasta 400 kWh empeoraron el saldo frente a `zona`. A 400 kWh el GBM cobró 3.587 ± 2.378
+kWh más, con 30,7 ± 7,3 hallazgos menos. A 800 kWh hubo pocos barridos y los tres IC95 de saldo
+incluyen cero. En GBM también bajaron los infractores distintos (−0,77 ± 0,65). Con esta grilla y estos
+supuestos, no apareció un balance a partir del cual barrer mejore el saldo.
+
+**Costo por jornada en vez de por visita.** El simulador cobra `costo_visita` (ARS 30.000, SUPUESTO) por cada
+inspección, pero una cuadrilla cuesta sobre todo por día de trabajo. `libre` y `zona` usan las mismas jornadas, así
+que con un costo fijo por jornada ese costo se cancela y el saldo de `zona` contra `libre` es Δ saldo + Δ visitas ×
+30.000: **+2,68 M (criterio), +2,67 M (logística) y +2,77 M (GBM) por pueblo en dos años**, a favor de `zona`
+(cuenta sobre las medias, sin IC). El signo del saldo depende de cómo cobre la cuadrilla: es la pregunta para la
+cooperativa, no un resultado del modelo.
+
+**Reproducción.** `python scripts/cuadrillas.py` (validación, un hilo) deja `outputs/results/cuadrillas.csv` con
+58.240 jornadas, 560 episodios, 24 medias y 180 diferencias pareadas, y el Markdown del mismo nombre. La corrida
+sobre el commit del planificador con el árbol limpio dio un CSV idéntico byte a byte al de la primera corrida.
+
+### 2026-12-17 — STEG (Zindi): no se usa (#49, parte opcional)
+
+Se leyeron las reglas y la descripción de datos de la competencia "Fraud Detection in Electricity and Gas Consumption
+Challenge" (zindi.world, 17/12). (1) No nombran una licencia; los datos son "sole property of Zindi and the
+competition host", se prohíbe redistribuirlos "to any party not participating in the Competition (this includes
+uploading the data to any public site such as Kaggle or GitHub)" y no dicen nada de uso comercial ni de
+investigación fuera de la competencia (los Terms of Use generales no se leyeron). (2) `Target` está definido solo
+como "fraud: 1, not fraud: 0": no dice si 0 es "inspeccionado sin fraude" o "no marcado". (3) `Reading_remarque` son
+notas del lector en la visita ("if the counter shows something wrong, the agent gives a bad score") y puede filtrar la
+etiqueta. Con eso no sirve para un producto ni para medir acierto de inspecciones: se cierra esta parte. Para usarlo
+en investigación habría que pedir permiso a Zindi y a STEG.
