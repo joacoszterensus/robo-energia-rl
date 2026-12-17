@@ -132,6 +132,10 @@ class CriterioActual:
             puntaje += config.peso_balance * features[:, self._balance_disponible] * balance
         return puntaje
 
+    def puntajes(self, features: NDArray) -> NDArray[np.float64]:
+        """Puntaje crudo por casa, antes del softmax y del azar del criterio."""
+        return self._puntaje(features.astype(np.float64))
+
     def _softmax(self, obs: Observacion) -> NDArray[np.float64]:
         """Distribución de la parte softmax, con 0 en las casas no disponibles."""
         disponibles = obs.disponibles
