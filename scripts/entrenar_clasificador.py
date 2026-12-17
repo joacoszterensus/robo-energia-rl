@@ -8,7 +8,8 @@ Uso:
     python scripts/entrenar_clasificador.py --config configs/<congelada>.yaml --split test   # test, una sola vez
 
 Ajusta con los pueblos de ajuste del manifiesto (todos menos los últimos `pueblos_validacion` del split
-`entrenamiento`) y evalúa en el split pedido: validación por defecto. `--split test` exige una config con
+`entrenamiento`), o con los primeros `pueblos_ajuste` si la config lo pide. Evalúa en validación por defecto.
+`--split test` exige todos los pueblos de ajuste y una config con
 `congelada: true`, commiteada y sin cambios (su hash queda en `hash_config`); una config congelada no se
 pisa desde la línea de comandos.
 
@@ -94,13 +95,20 @@ def criterio_sin_azar(manifiesto: dict) -> CriterioActual:
     return CriterioActual(tuple(manifiesto["features"]), config, None)  # sin rng: solo se usan probabilidades
 
 
-def guardar_politicas(ruta: Path, clasificador, regresor, normalizador, memoria: int, criterio=None, variantes=()) -> dict:
+def guardar_politicas(
+    ruta: Path, clasificador, regresor, normalizador, memoria: int, criterio=None, variantes=(),
+    *, indices_ocultos: tuple[int, ...] = (),
+) -> dict:
     """Guarda las variantes de top-k (con soporte si hay `variantes`) y las vuelve a cargar: se evalúa desde el archivo."""
     politicas = {
-        "prob": PoliticaTopK(clasificador, normalizador=normalizador),
-        "valor": PoliticaTopK(clasificador, "valor", regresor, normalizador),
-        "prob_sin_revisita": PoliticaTopK(clasificador, normalizador=normalizador, indice_memoria=memoria),
-        "valor_sin_revisita": PoliticaTopK(clasificador, "valor", regresor, normalizador, memoria),
+        "prob": PoliticaTopK(clasificador, normalizador=normalizador, indices_ocultos=indices_ocultos),
+        "valor": PoliticaTopK(clasificador, "valor", regresor, normalizador, indices_ocultos=indices_ocultos),
+        "prob_sin_revisita": PoliticaTopK(
+            clasificador, normalizador=normalizador, indice_memoria=memoria, indices_ocultos=indices_ocultos,
+        ),
+        "valor_sin_revisita": PoliticaTopK(
+            clasificador, "valor", regresor, normalizador, memoria, indices_ocultos=indices_ocultos,
+        ),
     }
     for variante in variantes:
         for sufijo in ("", "_sin_revisita"):
@@ -268,14 +276,17 @@ def correr(corrida: Path, config: dict, historial: Path, manifiesto: dict, split
     empates = []
     calibraciones = []
     for semilla in config["semillas"]:
-        regresor = entrenar_regresor(entrenamiento, config["regresor"], semilla)
+        regresor = entrenar_regresor(entrenamiento, config["regresor"], semilla, normalizador)
         for tipo, params in config["clasificadores"].items():
             clasificador = entrenar_clasificador(tipo, entrenamiento, params, semilla, normalizador)
             # Solo la logística ve las features normalizadas; el GBM recibe las crudas.
             norm = normalizador if tipo == "logistica" else None
             ruta = modelos / f"{tipo}_s{semilla}.joblib"
             memoria = indice_de_memoria(entrenamiento.nombres_features)
-            politicas = guardar_politicas(ruta, clasificador, regresor, norm, memoria, criterio, variantes)
+            politicas = guardar_politicas(
+                ruta, clasificador, regresor, norm, memoria, criterio, variantes,
+                indices_ocultos=normalizador.indices_ocultos,
+            )
             fabricas = {}
             for variante, politica in politicas.items():
                 fabricas[f"clf_{tipo}_{variante}"] = fabrica_topk(politica, semilla)
@@ -382,22 +393,23 @@ def main(argv: list[str] | None = None) -> Path:
     historial = RAIZ / config["historial"]
     manifiesto = cargar_config(historial / "manifiesto.yaml")
     try:
-        splits = splits_efectivos(manifiesto, config["pueblos_validacion"])
+        splits = splits_efectivos(
+            manifiesto, config["pueblos_validacion"], pueblos_ajuste=config.get("pueblos_ajuste"),
+        )
     except ValueError as error:
         parser.error(str(error))
     if n_test is not None:
         splits[args.split] = splits[args.split][:n_test]
     config["splits_efectivos"] = splits
     config["evaluacion"]["split"] = args.split
-    corrida = crear_corrida(
-        f"clasificador_{historial.name}", config, semilla=config["semillas"][0], raiz=args.raiz_runs,
-    )
+    nombre_corrida = config.get("nombre", f"clasificador_{historial.name}")
+    corrida = crear_corrida(nombre_corrida, config, semilla=config["semillas"][0], raiz=args.raiz_runs)
     print(f"Corrida: {corrida}", flush=True)
     with threadpool_limits(limits=config["hilos"]):
         correr(corrida, config, historial, manifiesto, args.split)
     if not args.sin_copia:
         sufijo = "_validacion" if args.split == "validacion" else ""
-        destino = RAIZ / "outputs" / "results" / f"clasificador_{historial.name}{sufijo}.csv"
+        destino = RAIZ / "outputs" / "results" / f"{nombre_corrida}{sufijo}.csv"
         destino.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(corrida / "resumen.csv", destino)
         print(f"Resumen copiado a {destino.relative_to(RAIZ)}")

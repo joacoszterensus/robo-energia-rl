@@ -238,12 +238,14 @@ PUEBLOS_VALIDACION = 10
 
 
 def splits_efectivos(
-    manifiesto: Mapping[str, Any], pueblos_validacion: int = PUEBLOS_VALIDACION
+    manifiesto: Mapping[str, Any], pueblos_validacion: int = PUEBLOS_VALIDACION,
+    *, pueblos_ajuste: int | None = None,
 ) -> dict[str, list[int]]:
     """Semillas de ajuste, validación y test que usan las corridas.
 
     La validación son los últimos `pueblos_validacion` del split `entrenamiento` del
-    manifiesto; el ajuste son los demás. Así no hace falta regenerar el historial.
+    manifiesto; el ajuste son los demás, en el orden del manifiesto. Si se pide
+    `pueblos_ajuste`, elige los primeros N de ese grupo.
     Lanza `ValueError` si no quedan pueblos para alguno de los tres grupos.
     """
     entrenamiento = []
@@ -255,8 +257,13 @@ def splits_efectivos(
     n_val = min(int(pueblos_validacion), len(entrenamiento) - 1)
     if n_val < 1 or not test:
         raise ValueError("Hacen falta pueblos separados para entrenamiento, validación y test.")
+    ajuste = entrenamiento[:-n_val]
+    if pueblos_ajuste is not None:
+        if type(pueblos_ajuste) is not int or not 1 <= pueblos_ajuste <= len(ajuste):
+            raise ValueError(f"pueblos_ajuste debe ser un entero entre 1 y {len(ajuste)}.")
+        ajuste = ajuste[:pueblos_ajuste]
     return {
-        "entrenamiento": entrenamiento[:-n_val],
+        "entrenamiento": ajuste,
         "validacion": entrenamiento[-n_val:],
         "test": test,
     }

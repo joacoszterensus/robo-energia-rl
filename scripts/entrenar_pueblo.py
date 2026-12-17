@@ -11,12 +11,13 @@ Uso:
 
 Por cada (método, semilla) entrena sobre los pueblos de ajuste (los primeros 40 del split `entrenamiento`
 del manifiesto; los últimos 10 son la validación) con las features normalizadas (estadísticas solo de
-esos pueblos), guarda el checkpoint en `modelos/` y después evalúa SIEMPRE desde el checkpoint, en vivo:
+esos pueblos). Con `pueblos_ajuste: N` usa solo los primeros N del ajuste. Guarda el checkpoint en
+`modelos/` y después evalúa SIEMPRE desde el checkpoint, en vivo:
 las referencias (azar, criterio, criterio sin azar, oráculo) y las políticas aprendidas (greedy y
 muestreada de π; DQN solo greedy). Por defecto evalúa en los pueblos de validación (`--split validacion`).
 
-El test se mira una sola vez: `--split test` exige una config con `congelada: true`, commiteada y sin
-cambios (su hash queda en `hash_config`), y una config congelada no se pisa desde la línea de comandos
+El test se mira una sola vez: `--split test` exige todos los pueblos de ajuste y una config con
+`congelada: true`, commiteada y sin cambios (su hash queda en `hash_config`). Una config congelada no se pisa
 (`--historial`, `--pasos`, `--semillas`, `--pueblos-test`, `--sin-revisita`).
 
 Deja `runs/<fecha>_pueblo_<variante>/` con config, normalizador.json, modelos/*.pt, entrenamiento.csv
@@ -390,7 +391,9 @@ def main(argv: list[str] | None = None) -> Path:
         return corrida
 
     try:
-        splits = splits_efectivos(manifiesto, config.get("pueblos_validacion", PUEBLOS_VALIDACION))
+        splits = splits_efectivos(
+            manifiesto, config.get("pueblos_validacion", PUEBLOS_VALIDACION), pueblos_ajuste=config.get("pueblos_ajuste"),
+        )
     except ValueError as error:
         parser.error(str(error))
     config["splits_efectivos"] = splits

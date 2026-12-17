@@ -3,7 +3,8 @@
 Sin normalizar, las redes no aprenden en el pueblo grande: los kWh están en
 cientos o miles y las demás features en [0, 1]. La transformación es afín por
 feature, `y = (g(x) − centro) / escala`, con `g = log1p` para `log_z` y la
-identidad para `z`; para `identidad` el centro es 0 y la escala 1. Las
+identidad para `z`; para `identidad` y `oculta` el centro es 0 y la escala 1.
+Una feature `oculta` se reemplaza por cero y conserva su columna. Las
 estadísticas se calculan solo con las fotos del split de entrenamiento.
 """
 
@@ -20,7 +21,7 @@ from torch import Tensor
 
 from .pueblo import Observacion, Politica, Transicion
 
-TIPOS = ("identidad", "z", "log_z")
+TIPOS = ("identidad", "z", "log_z", "oculta")
 # Tipo de cada feature posible del pueblo; una config usa el subconjunto de su historial.
 TIPOS_PUEBLO: dict[str, str] = {
     "consumo_facturado_kwh": "log_z",
@@ -144,12 +145,18 @@ class Normalizador:
     centro: tuple[float, ...]
     escala: tuple[float, ...]
 
+    @property
+    def indices_ocultos(self) -> tuple[int, ...]:
+        """Columnas que se reemplazan por cero, en el orden de las features."""
+        return tuple(j for j, tipo in enumerate(self.tipos) if tipo == "oculta")
+
     @classmethod
     def ajustar(
         cls, matriz: NDArray, nombres: Sequence[str], tipos: Mapping[str, str]
     ) -> "Normalizador":
-        """Media y desvío (float64) de g(x) por columna; identidad ⇒ (0, 1); desvío < 1e-8 ⇒ escala 1.
+        """Media y desvío (float64) de g(x) por columna; identidad y oculta ⇒ (0, 1).
 
+        Con desvío < 1e-8 usa escala 1.
         Error si falta el tipo de alguna feature, si sobra alguno o si es desconocido,
         y si hay valores < −1 en una columna `log_z` (log1p indefinido).
         """
@@ -174,7 +181,7 @@ class Normalizador:
         for j, nombre in enumerate(nombres):
             tipo = tipos[nombre]
             lista_tipos.append(tipo)
-            if tipo == "identidad":
+            if tipo in ("identidad", "oculta"):
                 centro.append(0.0)
                 escala.append(1.0)
                 continue
@@ -196,17 +203,23 @@ class Normalizador:
         for j, tipo in enumerate(self.tipos):
             if tipo == "log_z":
                 log.append(j)
+        ocultas = self.indices_ocultos
         if isinstance(x, Tensor):
             centro = torch.tensor(self.centro, dtype=torch.float64, device=x.device)
             escala = torch.tensor(self.escala, dtype=torch.float64, device=x.device)
             y = x.to(torch.float64)
-            if log:
+            if log or ocultas:
                 y = y.clone()
+            if log:
                 y[..., log] = torch.log1p(y[..., log])
+            if ocultas:
+                y[..., ocultas] = 0.0
             return ((y - centro) / escala).to(torch.float32)
         y = np.array(x, dtype=np.float64)
         if log:
             y[..., log] = np.log1p(y[..., log])
+        if ocultas:
+            y[..., ocultas] = 0.0
         return ((y - np.array(self.centro)) / np.array(self.escala)).astype(np.float32)
 
     def a_dict(self) -> dict[str, list]:

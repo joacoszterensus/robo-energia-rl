@@ -185,11 +185,12 @@ def politicas_de_modelo(
             lambda pueblo, semilla: envolver(metodo.politica_q(rng_desempate(semilla_modelo, semilla))), estimador,
         )
     if indice_memoria is not None:
-        # La regla mira la feature cruda: el envoltorio va por fuera de PoliticaNormalizada.
         for clave, (fabrica, est) in list(politicas.items()):
-            politicas[f"{clave}_sin_revisita"] = (
-                lambda pueblo, semilla, f=fabrica: PoliticaSinRevisita(f(pueblo, semilla), indice_memoria), est,
-            )
+            con_regla = fabrica
+            if indice_memoria not in normalizador.indices_ocultos:
+                # La regla mira la memoria cruda: va por fuera de PoliticaNormalizada.
+                con_regla = lambda pueblo, semilla, f=fabrica: PoliticaSinRevisita(f(pueblo, semilla), indice_memoria)
+            politicas[f"{clave}_sin_revisita"] = (con_regla, est)
     return politicas
 
 
@@ -583,15 +584,17 @@ def media_por_pueblo(
 
 
 def diferencia_pareada(
-    metricas: pd.DataFrame | Sequence[Mapping[str, Any]], politica_a: str, politica_b: str, metrica: str
+    metricas: pd.DataFrame | Sequence[Mapping[str, Any]], politica_a: str, politica_b: str, metrica: str,
+    *, metricas_b: pd.DataFrame | Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, float]:
     """Diferencia `a − b` de `metrica` sobre los pueblos comunes, con su IC95.
 
+    Con `metricas_b`, toma la política de referencia de esa otra corrida.
     Devuelve `media`, `ic95` (margen ±: t(0,975; n−1)·desvío/√n), `desvio` (muestral, ddof=1)
     y `n_pueblos`. Con un solo pueblo común, `desvio` e `ic95` son NaN.
     """
     a = media_por_pueblo(metricas, politica_a, metrica)
-    b = media_por_pueblo(metricas, politica_b, metrica)
+    b = media_por_pueblo(metricas if metricas_b is None else metricas_b, politica_b, metrica)
     comunes = sorted(set(a) & set(b))
     if not comunes:
         raise ValueError(f"No hay pueblos comunes entre '{politica_a}' y '{politica_b}' para '{metrica}'.")

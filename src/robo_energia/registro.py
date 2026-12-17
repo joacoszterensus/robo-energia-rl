@@ -188,7 +188,7 @@ def revisar_protocolo(
     """Reglas del protocolo: una config congelada no se pisa y el test solo se mira con una congelada.
 
     `pisadas` son las opciones de la línea de comandos que cambian la config. En test exige que se
-    evalúen todos los pueblos y verifica la config con `verificar_config_congelada` (y deja
+    usen todos los pueblos de ajuste y de test y verifica la config con `verificar_config_congelada` (y deja
     `hash_config` y `ruta_config` en `config`). Con `ruta_config=None` (reevaluar una corrida) pide
     en cambio que la config de la corrida ya sea congelada y tenga `hash_config`.
     Lanza `ValueError` si algo no se cumple.
@@ -197,6 +197,8 @@ def revisar_protocolo(
         raise ValueError(f"Una config congelada no se pisa desde la línea de comandos: {', '.join(pisadas)}.")
     if split != "test":
         return
+    if config.get("pueblos_ajuste") is not None:
+        raise ValueError("En test se usan todos los pueblos de ajuste: pueblos_ajuste tiene que estar vacío.")
     if config.get("evaluacion", {}).get("pueblos_test") is not None:
         raise ValueError("En test se evalúan todos los pueblos: evaluacion.pueblos_test tiene que ser null.")
     if config.get("entrenamiento", {}).get("cada_checkpoint") is not None:

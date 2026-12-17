@@ -64,6 +64,15 @@ def armar_dataset(
     )
 
 
+def _ocultar_columnas(features: NDArray[np.float32], ocultas: tuple[int, ...]) -> NDArray[np.float32]:
+    """Enmascara las columnas crudas sin modificar la entrada."""
+    if not ocultas:
+        return features
+    features = features.copy()
+    features[..., ocultas] = 0.0
+    return features
+
+
 def entrenar_clasificador(
     tipo: str, dataset: DatasetSupervisado, params: Mapping[str, Any], semilla: int,
     normalizador: Normalizador,
@@ -71,22 +80,25 @@ def entrenar_clasificador(
     """Ajusta p(hallazgo) sobre visitas, con normalización para la logística."""
     if not dataset.hallazgo.any() or dataset.hallazgo.all():
         raise ValueError("El entrenamiento necesita visitas con y sin hallazgo.")
-    features = dataset.features
     if tipo == "logistica":
-        features = normalizador.aplicar(features)
+        features = normalizador.aplicar(dataset.features)
+    else:
+        features = _ocultar_columnas(dataset.features, normalizador.indices_ocultos)
     return _CLASIFICADORES[tipo](random_state=semilla, **params).fit(features, dataset.hallazgo)
 
 
 def entrenar_regresor(
     dataset: DatasetSupervisado, params: Mapping[str, Any], semilla: int,
+    normalizador: Normalizador | None = None,
 ) -> HistGradientBoostingRegressor:
     """Ajusta E[cobro en kWh | hallazgo, features] con los cobros conocidos."""
     conocidas = dataset.hallazgo & np.isfinite(dataset.cobro_kwh)
     if not conocidas.any():
         raise ValueError("Faltan cobros conocidos con hallazgo; generá un historial con cobro_kwh.")
-    return HistGradientBoostingRegressor(random_state=semilla, **params).fit(
-        dataset.features[conocidas], dataset.cobro_kwh[conocidas],
-    )
+    features = dataset.features[conocidas]
+    if normalizador is not None:
+        features = _ocultar_columnas(features, normalizador.indices_ocultos)
+    return HistGradientBoostingRegressor(random_state=semilla, **params).fit(features, dataset.cobro_kwh[conocidas])
 
 
 def _validar_parametro(tipo: str, valor: float) -> None:
@@ -131,8 +143,11 @@ class PoliticaTopK:
     parametro_soporte: float = 0.0  # N, umbral de π o α
     umbral_inspeccion: float | None = None  # #60: None = siempre inspecciona (como antes)
     calibracion: tuple[float, float] | None = None  # (a, b) de Platt (prob) o lineal (valor); None = puntaje crudo
+    indices_ocultos: tuple[int, ...] = ()  # máscara de las features crudas
 
     def __post_init__(self) -> None:
+        if self.normalizador is not None and not self.indices_ocultos:
+            object.__setattr__(self, "indices_ocultos", self.normalizador.indices_ocultos)
         if self.variante not in VARIANTES:
             raise ValueError(f"Variante desconocida: {self.variante}; opciones: {VARIANTES}.")
         if self.variante == "valor" and self.regresor is None:
@@ -153,17 +168,27 @@ class PoliticaTopK:
             raise ValueError("El soporte usa el criterio sin azar (epsilon = 0).")
         _validar_parametro(self.soporte, self.parametro_soporte)
 
+    def __getstate__(self) -> dict:
+        """Conserva los mismos bytes en joblib para políticas sin máscara."""
+        estado = vars(self).copy()
+        if not self.indices_ocultos:
+            estado.pop("indices_ocultos", None)
+        return estado
+
     def probabilidades(self, features: NDArray[np.float32]) -> NDArray[np.float64]:
         """Probabilidad de hallazgo por casa, a partir de features crudas."""
         if self.normalizador is not None:
             features = self.normalizador.aplicar(features)
+        else:
+            features = _ocultar_columnas(features, self.indices_ocultos)
         return self.clasificador.predict_proba(features)[:, 1]
 
     def puntajes(self, features: NDArray[np.float32]) -> NDArray[np.float64]:
         """Puntaje por casa: la probabilidad, o la probabilidad por los kWh esperados (variante valor)."""
         puntajes = self.probabilidades(features)
         if self.variante == "valor":
-            energia = np.maximum(self.regresor.predict(features), 0.0)
+            crudas = _ocultar_columnas(features, self.indices_ocultos)
+            energia = np.maximum(self.regresor.predict(crudas), 0.0)
             puntajes = puntajes * energia
         return puntajes
 
@@ -188,7 +213,7 @@ class PoliticaTopK:
 
         Con `umbral_inspeccion`, si el puntaje calibrado de esa casa no llega al umbral devuelve `no_inspeccionar`.
         """
-        if self.indice_memoria is not None:
+        if self.indice_memoria is not None and self.indice_memoria not in self.indices_ocultos:
             return PoliticaSinRevisita(replace(self, indice_memoria=None), self.indice_memoria).elegir(obs)
         disponibles = np.flatnonzero(obs.disponibles)
         if not disponibles.size:
