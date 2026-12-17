@@ -1,0 +1,28 @@
+# #46. El modelo no recibe el balance ni su indicador de disponibilidad.
+nombre: datos46_sin_balance
+historial: data/processed/historial/prod_e005
+congelada: false
+semillas: [0, 1, 2]
+hilos: 2
+pueblos_validacion: 10
+normalizacion:         # las 14 features del pueblo de producción (igual que configs/prod_e005.yaml)
+  consumo_facturado_kwh: log_z
+  consumo_facturado_promedio_transformador_kwh: log_z
+  visitada_esta_semana: identidad
+  denuncia_semana: identidad
+  antecedente_positivo: identidad
+  tasa_hallazgos_zona: z
+  balance_transformador_kwh: oculta
+  balance_disponible: oculta
+  inspeccion_sin_hallazgo_reciente: identidad
+  cambio_consumo_propio: log_z
+  denuncias_4_semanas: identidad
+  denuncias_12_semanas: identidad
+  anios_desde_hallazgo: identidad
+  inspecciones_previas: identidad
+clasificadores:        # los mismos hiperparámetros fijos de clasificador_e005.yaml (#9)
+  logistica: {C: 1.0, max_iter: 500}
+  gbm: {learning_rate: 0.1, max_iter: 100, max_leaf_nodes: 15, min_samples_leaf: 20, early_stopping: false}
+regresor: {learning_rate: 0.1, max_iter: 100, max_leaf_nodes: 15, min_samples_leaf: 20, early_stopping: false}
+evaluacion:
+  pueblos_test: null

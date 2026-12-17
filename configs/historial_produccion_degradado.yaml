@@ -1,0 +1,26 @@
+# #46. Balance medido para más casas y con más ruido. Se mantienen los pesos del criterio,
+# pero el balance que ve cambia su acierto. La fila criterio de valor_datos.csv muestra
+# ese cambio pareado contra base.
+pueblo_base: configs/pueblo_produccion.yaml
+pueblo_overrides:
+  anios: 2
+  n_transformadores: 20
+  casas_por_transformador: 100
+  ruido_balance_relativo: 0.05
+fuente_consumos: sintetica
+grupo_hogares: null
+semillas:
+  criterio: 7
+  entrenamiento: {inicio: 1000, n: 50}
+  test: {inicio: 910000, n: 10}
+criterio:
+  peso_denuncia: 2.0
+  peso_antecedente: 1.0
+  peso_zona: 0.1
+  peso_memoria: 2.0
+  temperatura: 0.05
+  peso_caida: 0.5
+  peso_balance: 0.5
+  escala_balance_kwh: 200.0
+variantes:
+  prod_degradado_e005: {epsilon: 0.05}

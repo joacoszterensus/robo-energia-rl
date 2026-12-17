@@ -257,6 +257,41 @@ def tabla_pareada(metricas: pd.DataFrame, contra: str = COMPARADOR_PRINCIPAL) ->
     return pd.DataFrame(filas)
 
 
+def tabla_valor_datos(corridas: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """#46: media por pueblo y diferencia contra el criterio del brazo y la misma política de base.
+
+    Cada IC95 es el margen ± de la diferencia, sobre los pueblos comunes. Si una política no
+    tiene par en base, quedan vacías la diferencia y el IC95 para esa comparación.
+    """
+    if "base" not in corridas:
+        raise ValueError("Falta la corrida del brazo base.")
+    base = corridas["base"]
+    metricas_usadas = ("aciertos_pct", "infractores_distintos")
+    for brazo, metricas in corridas.items():
+        faltan = {"politica", "semilla_pueblo", *metricas_usadas} - set(metricas)
+        if faltan:
+            raise ValueError(f"{brazo}: faltan columnas en metricas.csv: {', '.join(sorted(faltan))}.")
+        if "criterio" not in set(metricas["politica"]):
+            raise ValueError(f"{brazo}: falta la política criterio en metricas.csv.")
+    filas = []
+    for brazo, metricas in corridas.items():
+        for politica in _orden_politicas(metricas["politica"]):
+            fila = {"brazo": brazo, "politica": politica}
+            for metrica in metricas_usadas:
+                propias = media_por_pueblo(metricas, politica, metrica)
+                fila[f"{metrica}_media"] = float(np.mean(list(propias.values()))) if propias else np.nan
+                for sufijo, tabla, referencia in (("criterio", metricas, "criterio"), ("base", base, politica)):
+                    otras = media_por_pueblo(tabla, referencia, metrica)
+                    diferencia = {"media": np.nan, "ic95": np.nan, "n_pueblos": 0}
+                    if propias.keys() & otras.keys():
+                        diferencia = diferencia_pareada(metricas, politica, referencia, metrica, metricas_b=tabla)
+                    fila[f"{metrica}_dif_{sufijo}"] = diferencia["media"]
+                    fila[f"{metrica}_ic95_{sufijo}"] = diferencia["ic95"]
+                    fila[f"{metrica}_n_pueblos_{sufijo}"] = diferencia["n_pueblos"]
+            filas.append(fila)
+    return pd.DataFrame(filas)
+
+
 def tabla_contra_clasificadores(metricas: pd.DataFrame, politica: str, todos: bool = False) -> pd.DataFrame:
     """`politica` menos cada clasificador (con `todos`, también los sin la regla; si no, solo `_sin_revisita`), por pueblo."""
     filas = []
