@@ -1,0 +1,37 @@
+# Config congelada del clasificador de producción (#62), elegida en la validación de
+# runs/20261217T224735Z_clasificador_prod_e005 (commit 067bc35, en la VM). Se mira test una sola vez:
+#   python scripts/entrenar_clasificador.py --config configs/clasificador_prod_e005_congelada.yaml --split test
+# Política elegida: clf_gbm_prob_alfa0.03_sin_revisita (la mejor familia en validación, 40,1 % de aciertos). Un valor
+# por tipo de soporte: el ganador de clf_gbm_prob_<tipo>_sin_revisita en soporte_validacion.csv. Lo demás, igual que
+# la de validación.
+historial: data/processed/historial/prod_e005
+congelada: true
+semillas: [0, 1, 2]
+hilos: 2               # 3 configs en paralelo en la VM de 8 vCPU; la predicción del GBM escala 1,7× con 2 hilos
+pueblos_validacion: 10
+normalizacion:         # las 14 features del pueblo de producción (igual que configs/prod_e005.yaml)
+  consumo_facturado_kwh: log_z
+  consumo_facturado_promedio_transformador_kwh: log_z
+  visitada_esta_semana: identidad
+  denuncia_semana: identidad
+  antecedente_positivo: identidad
+  tasa_hallazgos_zona: z
+  balance_transformador_kwh: z
+  balance_disponible: identidad
+  inspeccion_sin_hallazgo_reciente: identidad
+  cambio_consumo_propio: log_z
+  denuncias_4_semanas: identidad
+  denuncias_12_semanas: identidad
+  anios_desde_hallazgo: identidad
+  inspecciones_previas: identidad
+clasificadores:        # los mismos hiperparámetros fijos de clasificador_e005.yaml (#9)
+  logistica: {C: 1.0, max_iter: 500}
+  gbm: {learning_rate: 0.1, max_iter: 100, max_leaf_nodes: 15, min_samples_leaf: 20, early_stopping: false}
+regresor: {learning_rate: 0.1, max_iter: 100, max_leaf_nodes: 15, min_samples_leaf: 20, early_stopping: false}
+soporte:               # #63; sin esta clave no hay variantes de soporte. π = criterio del manifiesto con ε = 0
+  bases: [prob]
+  top_n: [300]
+  umbral: [1.0e-12]
+  alfa: [0.03]
+evaluacion:
+  pueblos_test: null
