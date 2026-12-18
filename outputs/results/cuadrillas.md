@@ -1,6 +1,6 @@
 # Cuadrillas por zona y barrido de transformador
 
-Validación de `prod_e005`. Pueblos 1040, 1041, 1042, 1043, 1044, 1045, 1046, 1047, 1048, 1049. Semillas de los modelos 0, 1, 2. Modelos en `20261217T224627Z_datos46_base/modelos`.
+Validación de `prod_e005`. Pueblos 1040, 1041, 1042, 1043, 1044, 1045, 1046, 1047, 1048, 1049. Semillas de los modelos 0, 1, 2. Modelos en `20261217T224627Z_datos46_base/modelos` e IQL de un paso en `20261218T160439Z_prod_e005_gamma0_fino_congelada/modelos` (P̂ = (Q + 0,1) / 1,1, cupo 3).
 
 SUPUESTOS. 5 transformadores contiguos por zona, 20 casas por transformador, 6 unidades por jornada, 1 por visita y 1 por cambio de zona. Las jornadas tienen 6 lugares y la referencia sin restricciones tiene 3.
 
@@ -32,5 +32,13 @@ Medias por pueblo en el episodio completo, con las semillas de modelo promediada
 | gbm | barrido_200 | 568,3 | 69,7 | 30.376 | -44.976.838 | 60,2 | 0,05 | 99,0 | -50,3 ± 5,9 | -8.493.524 ± 1.253.881 | -5.967.189 ± 1.413.279 |
 | gbm | barrido_400 | 532,7 | 114,1 | 30.285 | -40.565.946 | 82,0 | 0,55 | 55,2 | -5,9 ± 5,3 | -4.082.632 ± 1.009.323 | -1.556.297 ± 1.216.276 |
 | gbm | barrido_800 | 509,1 | 143,6 | 26.568 | -38.886.670 | 92,2 | 1,09 | 1,9 | +23,6 ± 5,1 | -2.403.355 ± 1.037.183 | +122.980 ± 438.557 |
+| iql | referencia_3 | 312,0 | 118,5 | 23.855 | -35.494.979 | 86,6 | 1,87 | 0,0 | -2,9 ± 1,3 | +219.362 ± 142.085 | — |
+| iql | libre | 330,1 | 121,4 | 24.585 | -35.714.342 | 88,1 | 1,98 | 0,0 | — | — | — |
+| iql | zona | 540,9 | 138,1 | 30.477 | -39.377.606 | 100,7 | 0,80 | 0,0 | +16,7 ± 3,5 | -3.663.264 ± 766.274 | — |
+| iql | barrido_0 | 571,2 | 70,5 | 30.334 | -44.955.500 | 60,5 | 0,05 | 99,0 | -50,9 ± 5,0 | -9.241.158 ± 857.218 | -5.577.894 ± 846.556 |
+| iql | barrido_100 | 571,2 | 70,5 | 30.334 | -44.955.500 | 60,5 | 0,05 | 99,0 | -50,9 ± 5,0 | -9.241.158 ± 857.218 | -5.577.894 ± 846.556 |
+| iql | barrido_200 | 571,2 | 70,5 | 30.334 | -44.955.500 | 60,5 | 0,05 | 99,0 | -50,9 ± 5,0 | -9.241.158 ± 857.218 | -5.577.894 ± 846.556 |
+| iql | barrido_400 | 545,8 | 114,7 | 32.790 | -40.183.724 | 86,8 | 0,44 | 55,2 | -6,7 ± 4,6 | -4.469.382 ± 594.233 | -806.118 ± 531.558 |
+| iql | barrido_800 | 540,9 | 137,5 | 30.790 | -39.316.022 | 100,0 | 0,79 | 1,5 | +16,1 ± 2,4 | -3.601.680 ± 685.553 | +61.584 ± 334.016 |
 
 Las filas `barrido_N` barren si el balance del último mes cerrado supera N kWh. Las restantes métricas e IC95 están en el CSV, junto con las filas por jornada y por pueblo.

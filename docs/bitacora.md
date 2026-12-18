@@ -3022,3 +3022,43 @@ validación, y las referencias (criterio, `criterio_e0`, azar, oráculo) dan lo 
   aporta IQL es aprender dentro del soporte del historial y ordenar las casas por su Q; con `reponer_ladrones` una
   inspección no cambia cuántos ladrones habrá después, y el valor de largo plazo que queda (información) no alcanza
   para que el horizonte sume.
+
+### 2026-12-18 — Cuadrillas con los puntajes de IQL (#48)
+
+**Qué cambió.** El planificador acepta un puntuador que mira la foto entera (`puntajes_foto`): IQL puntúa cada casa
+con un resumen de todo el pueblo, así que no se puede puntuar solo las candidatas. Se usó **IQL de un paso**
+(γ = 0, el congelado de #43, `runs/20261218T160439Z_prod_e005_gamma0_fino_congelada`, semillas 0–2), no el de γ = 0,98.
+La mochila de `zona` suma puntajes y necesita un valor por visita. La Q de γ = 0,98 es valor futuro con una base
+común a todas las casas: en una prueba con un pueblo, la mochila llenó siempre los seis lugares en una sola zona
+(0,00 cambios por jornada). Además, correr los puntajes en una constante cambió `zona` (624 → 540 visitas) y dejó
+iguales `libre` y la referencia. Con γ = 0 la Q se ajusta a la recompensa inmediata, así que P̂ = (Q + 0,1) / 1,1 es
+una probabilidad de hallazgo en la misma escala que el GBM. La red se entrenó con tres lugares por semana: se puntúa con
+el cupo recortado a 3 (SUPUESTO). La referencia de tres visitas de IQL es el top-3 de la foto de apertura, sin
+traslados y sin revisitar, no la política secuencial. Sin IQL, el script reproduce byte a byte el CSV y el Markdown
+anteriores, y con IQL las filas de los otros puntuadores no cambian.
+
+**Resultado** (validación, 10 pueblos, 3 semillas; `outputs/results/cuadrillas.{csv,md}`). `zona` contra `libre`, por
+pueblo en dos años:
+
+| Puntuador | Cambios de zona por jornada, libre → zona | Δ visitas | Δ hallazgos | Δ kWh cobrados | Δ infractores distintos | Δ saldo (M ARS) |
+|---|---:|---:|---:|---:|---:|---:|
+| Criterio | 1,83 → 0,85 | +174,1 ± 7,6 | +19,6 ± 5,0 | +7.273 ± 2.255 | +14,5 ± 2,8 | −2,54 ± 0,75 |
+| Logística | 1,64 → 0,23 | +202,3 ± 5,8 | +13,4 ± 6,2 | +5.067 ± 3.521 | +11,0 ± 4,8 | −3,40 ± 0,86 |
+| GBM | 1,98 → 1,10 | +176,5 ± 5,0 | +24,9 ± 5,0 | +6.050 ± 1.608 | +15,5 ± 3,6 | −2,53 ± 1,01 |
+| IQL de un paso | 1,98 → 0,80 | +210,7 ± 1,9 | +16,7 ± 3,5 | +5.892 ± 1.095 | +12,6 ± 2,4 | −3,66 ± 0,77 |
+
+Saldo de `barrido` menos `zona` con IQL (millones de ARS por pueblo; jornadas barridas sobre 104): umbral 0, 100 o 200
+kWh, −5,58 ± 0,85 (99,0); 400 kWh, −0,81 ± 0,53 (55,2); 800 kWh, +0,06 ± 0,33 (1,5).
+
+- **IQL se comporta como los demás:** agrupar por zona recupera capacidad (+16,7 hallazgos, +12,6 infractores
+  distintos) y, con el costo por visita de ARS 30.000, el saldo cae 3,66 M. Con un costo fijo por jornada, el saldo
+  de `zona` contra `libre` es +2,66 M por pueblo en dos años (−3,66 M + 210,7 × 30.000; cuenta sobre las medias).
+- **El barrido tampoco paga con IQL:** hasta 400 kWh empeora el saldo y a 800 kWh casi no barre. Lo mismo que con los
+  otros tres puntuadores: con esta grilla y estos supuestos no aparece un balance desde el cual barrer convenga.
+- **Cuánto cuesta hacer la lista ejecutable:** con la misma capacidad semanal no se pierde. `libre` respeta los
+  traslados y ya da +2,9 ± 1,3 hallazgos sobre el top-3 de la foto, porque usa los lugares que sobran. Lo que cambia el
+  saldo es cómo se cobra la cuadrilla (por visita o por jornada), una pregunta para la cooperativa.
+
+**Reproducción.** `python scripts/cuadrillas.py` usa por defecto los modelos de `../elec-datos/runs/20261217T224627Z_datos46_base`
+(logística y GBM) y `runs/vm/20261218T160439Z_prod_e005_gamma0_fino_congelada` (IQL). Las dos carpetas están fuera de git
+y solo en la Mac donde se corrió; sin ellas hay que pasar `--modelos` y `--modelos-iql` (o `--sin-iql`).

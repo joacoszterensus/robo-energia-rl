@@ -23,7 +23,7 @@ from robo_energia.registro import cargar_config, guardar_csv  # noqa: E402
 
 MODELOS = RAIZ.parent / "elec-datos/runs/20261217T224627Z_datos46_base/modelos"
 # IQL de un paso (γ = 0, #43), congelado: su Q se ajusta a la recompensa inmediata y da una probabilidad.
-MODELOS_IQL = RAIZ / "runs/vm/PENDIENTE_prod_e005_gamma0_fino_congelada/modelos"
+MODELOS_IQL = RAIZ / "runs/vm/20261218T160439Z_prod_e005_gamma0_fino_congelada/modelos"
 # r_simple de pueblo.py: +1 con hallazgo y −0,1 sin hallazgo.
 R_HALLAZGO, R_SIN_HALLAZGO = 1.0, -0.1
 HISTORIAL = RAIZ / "data/processed/historial/prod_e005"
