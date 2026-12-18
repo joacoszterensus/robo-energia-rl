@@ -2549,3 +2549,43 @@ python scripts/motivos.py runs/vm/20261217T223649Z_prod_baja_e005/checkpoints/iq
 python scripts/motivos.py runs/20261217T221213Z_clasificador_baja_e005/modelos/gbm_s0.joblib "$historial" \
   --variante prob_sin_revisita --nombre-salida motivos_baja_gbm_s0_prob_sin_revisita
 ```
+
+### 2026-12-17 — Baja prevalencia en test: los dos motores le ganan al criterio; IQL contra GBM, sin diferencia clara (#76)
+
+**Qué se corrió**, una sola vez, con las configs congeladas en `bf143ff` (commit de las corridas `c84a0a0`, árbol
+limpio, en la Mac): `runs/20261218T005725Z_prod_baja_e005_congelada` (IQL 3.000 pasos y BC 1.000, 28 min;
+`hash_config` 2f409d2) y `runs/20261218T005731Z_clasificador_baja_e005` (20 min; `hash_config` 84b4c80). 10 pueblos de
+test, 3 semillas. Resúmenes en `outputs/results/prod_baja_e005_congelada.csv` y `clasificador_baja_e005.csv` (el de
+validación pasó a `clasificador_baja_e005_validacion.csv`, como lo nombra el script); pareada en
+`pareada_baja_e005_test*`.
+
+| Política | Aciertos | Δ contra `criterio_e0` | Infractores distintos | Hallazgos por infractor |
+|---|---:|---:|---:|---:|
+| `criterio_e0` | 9,0 % | — | 22,5 | 1,25 |
+| `bc_greedy_sin_revisita` | 11,8 % | +2,7 ± 0,9 | 26,0 | — |
+| `iql_greedy_sin_revisita` | 14,1 % | +5,1 ± 1,0 | 30,4 | — |
+| **`iql_argmax_q_sin_revisita`** (elegida) | 14,7 % | +5,6 ± 1,1 | 35,9 | 1,28 |
+| `clf_gbm_prob_sin_revisita` | 14,5 % | +5,5 ± 1,6 | 30,7 | 1,47 |
+| **`clf_gbm_prob_umbral1e-12_sin_revisita`** (elegida) | 16,0 % | +7,0 ± 1,8 | 33,5 | 1,50 |
+| `oraculo` | 39,2 % | +30,1 ± 2,6 | 74,7 | — |
+
+Comparaciones pre-registradas (diferencia ± IC95 pareado por pueblo; resultado neto en ARS por pueblo en 2 años):
+
+| Comparación | Δ aciertos | Δ infractores distintos | Δ resultado neto |
+|---|---:|---:|---:|
+| IQL − `criterio_e0` | +5,6 ± 1,1 | +13,4 ± 2,7 | +1,55 M ± 0,63 M |
+| GBM − `criterio_e0` | +7,0 ± 1,8 | +11,0 ± 2,6 | +1,59 M ± 0,65 M |
+| IQL − GBM | −1,4 ± 1,3 | +2,4 ± 2,6 | −0,04 M ± 0,40 M |
+
+**Lectura.**
+- **Confirmado en test: con ≈ 25 ladrones en 2.000 casas, IQL le gana al criterio** (9,0 → 14,7 %, ×1,6; 13 infractores
+  distintos más y 1,55 M más por pueblo en dos años). Las cifras quedaron a 0,2 puntos de las de validación.
+- **IQL contra el GBM con soporte: no hay diferencia clara.** La ventaja de IQL en infractores distintos, que en
+  validación era +3,7 ± 2,6, quedó en +2,4 ± 2,6 y **no se confirma** según la regla pre-registrada. El GBM con soporte
+  acierta 1,4 ± 1,3 puntos más, en el borde de lo significativo, y el resultado neto empata.
+- El patrón de fondo se repite: el GBM vuelve a encontrar a los mismos infractores (1,47–1,50 hallazgos por infractor) e
+  IQL reparte (1,28). Contra el GBM **sin** soporte, IQL empata en aciertos (+0,2 ± 1,3) y encuentra 5,1 ± 2,8 infractores
+  distintos más, pero esa comparación no era la pre-registrada.
+- Para el producto: con la evidencia de hoy los dos motores sirven y rinden parecido. El GBM con soporte es el más simple
+  de entrenar y de operar (CPU, minutos). IQL encuentra más infractores distintos y explica sus elecciones con el mismo
+  método. La comparación definitiva en producción (`prod_e005`, 5 %) sale de la tanda "fino" (#61, #62).
