@@ -3119,3 +3119,28 @@ arrancar con la logística o el GBM.
   corte por brazo mirando validación cambiaría el protocolo.
 - IQL corrió en la VM y el clasificador en la Mac. Las referencias coinciden pueblo por pueblo, pero los modelos no
   son comparables bit a bit entre máquinas (#64).
+
+### 2026-12-18 — No inspeccionar: la regla de borde con cortes cada 250 no cambia nada (#60)
+
+**Qué se corrió.** `configs/prod_e005_no_inspeccionar_250.yaml` (`runs/20261218T183412Z_prod_e005_no_inspeccionar_250`,
+VM `tpf-gpu-2`, commit `35be810` con el árbol limpio, 29 min). Es la regla de borde fijada en
+`prod_e005_no_inspeccionar.yaml` antes de mirar validación: el corte de `iql_no_argmax_q_sin_revisita` había caído en
+1.000, el primer checkpoint. Esta corrida es la misma configuración con cortes cada 250 hasta 2.000. En el paso 1.000,
+las métricas por pueblo de las dos políticas `argmax_q_sin_revisita` son idénticas a las de la corrida original (commit
+`1fecc3e`, misma VM). La grilla fina refina la original, no la reemplaza.
+
+**Corte.** Con la misma regla (recompensa total, tolerancia 1,7), el corte de `iql_no_argmax_q_sin_revisita` pasa de
+1.000 a **1.500**: recompensa 89,7, con el máximo en 1.750 (91,0). La curva está plana desde 1.000 (35,0 a 35,6 % de
+aciertos). En ningún checkpoint saltea una visita: hace las 312 inspecciones.
+
+**Resultado con el corte nuevo** (filas agregadas a `outputs/results/e60_no_inspeccionar_pareada.csv`; 10 pueblos de
+validación, 3 semillas, `diferencia_pareada` entre corridas):
+
+| Comparación | Δ inspecciones | Δ hallazgos | Δ aciertos | Δ infractores distintos | Δ neto (M ARS) |
+|---|---:|---:|---:|---:|---:|
+| IQL con la acción (simple, 1.500) − logística `prob` umbral 0 | 0 | +10,0 ± 5,1 | +3,2 ± 1,6 | +16,1 ± 4,3 | +0,77 ± 1,00 |
+| IQL con la acción (simple, 1.500) − IQL sin la acción (4.000) | 0 | −2,5 ± 2,4 | −0,8 ± 0,8 | −0,4 ± 1,8 | −0,32 ± 0,32 |
+
+**Lectura.** Con la grilla fina, la tabla del 18/12 sigue valiendo. Con la recompensa simple, IQL con la acción no
+saltea nunca y queda apenas debajo de IQL sin la acción (−0,8 ± 0,8 puntos). La acción solo se usa con la recompensa
+de cobro (ahorra 210,7 de 312 inspecciones, tabla del 18/12). Nada de esto cambia la lectura ni los supuestos de costo.
