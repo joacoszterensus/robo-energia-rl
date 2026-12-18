@@ -2863,7 +2863,7 @@ commit `1fecc3e`, 2 h 37 min), `prod_e005_no_inspeccionar_cobro` (`runs/20261218
 `1fecc3e`, 2 h 37 min) y la regla de umbral `clasificador_umbral_prod_e005` (`runs/20261218T021706Z_clasificador_prod_e005`,
 `067bc35`, CPU). Son repeticiones de las corridas del 16/12, cuyas métricas por pueblo no quedaron (la VM del equipo se
 borró). Tabla completa en `outputs/results/e60_no_inspeccionar_pareada.csv` (diferencias por pueblo entre corridas con
-`diferencia_pareada`, IA en su corte de `corte_validacion.csv`; 10 pueblos de validación, 3 semillas).
+`diferencia_pareada`, IQL en su corte de `corte_validacion.csv`; 10 pueblos de validación, 3 semillas).
 
 **Reproducción.**
 - La regla de umbral dio byte a byte las mismas tablas que la del 16/12 (`outputs/results/tanda_gcp/clasificador_umbral_prod_e005/`).
