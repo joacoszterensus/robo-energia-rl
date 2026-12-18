@@ -2912,3 +2912,51 @@ borró). Tabla completa en `outputs/results/e60_no_inspeccionar_pareada.csv` (di
   una única regla para comparar, porque el umbral elegido depende del objetivo. **Supuestos a confirmar con la
   cooperativa:** costo de la visita (30.000 ARS), cuánto de ese costo se ahorra si la cuadrilla no sale y la tarifa
   (150 ARS/kWh).
+
+### 2026-12-18 — Producción en test: los dos motores le ganan al criterio; el GBM acierta más e IQL encuentra más infractores distintos (#62, #63)
+
+**Qué se corrió**, una sola vez, con las configs congeladas en `3a4cfc0` (árbol limpio, en la VM con GPU):
+`runs/20261218T154323Z_prod_e005_fino_congelada` (IQL 4.000 pasos, BC 1.000 y DQN 2.000; 20 min; `hash_config`
+fd66a09) y `runs/20261218T153922Z_clasificador_prod_e005` (CPU, 25 min; `hash_config` 58bff04). 10 pueblos de test
+(semillas 910000+ del historial `prod_e005`), 3 semillas. Resúmenes en `outputs/results/prod_e005_fino_congelada.csv` y
+`outputs/results/clasificador_prod_e005.csv`; pareada en `outputs/results/pareada_prod_e005_test*`.
+
+| Política | Aciertos | Δ contra `criterio_e0` | Infractores distintos | Hallazgos por infractor | Tramos encontrados |
+|---|---:|---:|---:|---:|---:|
+| `criterio_e0` | 18,5 % | — | 42,1 | 1,37 | 22,1 % |
+| `bc_greedy_sin_revisita` | 22,9 % | +4,4 ± 1,2 | 47,4 | — | — |
+| `iql_greedy_sin_revisita` | 25,6 % | +7,1 ± 0,9 | 52,9 | — | — |
+| `dqn_greedy_sin_revisita` | 35,3 % | +16,8 ± 2,0 | 85,0 | 1,29 | 38,8 % |
+| **`iql_argmax_q_sin_revisita`** (elegida) | 36,5 % | +18,0 ± 2,4 | 88,6 | 1,28 | 39,8 % |
+| `clf_logistica_prob_sin_revisita` | 32,1 % | +13,7 ± 2,6 | 72,0 | — | — |
+| `clf_gbm_prob_sin_revisita` | 38,9 % | +20,5 ± 2,1 | 79,5 | 1,53 | 41,9 % |
+| **`clf_gbm_prob_alfa0.03_sin_revisita`** (elegida) | 40,6 % | +22,1 ± 2,1 | 82,0 | 1,54 | 43,3 % |
+| `oraculo` | 99,6 % | +81,2 ± 1,1 | 195,8 | — | — |
+
+Comparaciones pre-registradas (diferencia ± IC95 pareado por pueblo; resultado neto en ARS por pueblo en 2 años):
+
+| Comparación | Δ aciertos | Δ infractores distintos | Δ resultado neto |
+|---|---:|---:|---:|
+| IQL − `criterio_e0` | +18,0 ± 2,4 | +46,5 ± 5,4 | +5,42 M ± 1,16 M |
+| GBM − `criterio_e0` | +22,1 ± 2,1 | +39,9 ± 4,0 | +5,99 M ± 0,82 M |
+| IQL − GBM | −4,1 ± 1,3 | +6,6 ± 3,6 | −0,57 M ± 0,87 M |
+
+**Lectura.**
+- **Confirmado en test: los dos motores le ganan al criterio** en aciertos, infractores distintos y resultado neto. IQL
+  pasa de 18,5 a 36,5 % de aciertos (×2,0) y el GBM a 40,6 % (×2,2). Las cifras quedaron a 0,5 puntos de las de
+  validación.
+- **Las dos hipótesis pre-registradas se confirman:** el GBM con soporte acierta más que IQL (−4,1 ± 1,3 puntos para IQL)
+  e IQL encuentra más infractores distintos (+6,6 ± 3,6). El resultado neto empata (−0,57 ± 0,87 M).
+- El patrón de #76 se repite con 5 % de prevalencia: el GBM vuelve a los mismos infractores (1,54 hallazgos por
+  infractor) e IQL reparte (1,28). El GBM encuentra una fracción algo mayor de los tramos de robo (43,3 contra 39,8 %).
+- No pre-registrado, como referencia: contra el GBM sin soporte, IQL acierta −2,5 ± 1,5 y encuentra +9,1 ± 4,0
+  infractores distintos; contra el umbral 1e-12, −1,9 ± 1,9 y +11,1 ± 4,8; contra el top 300, −2,1 ± 1,7 y +10,1 ± 4,6.
+  DQN en su corte queda cerca de IQL (35,3 %).
+- **Respuesta a #63:** sí, un clasificador que se queda en el soporte del criterio alcanza y supera a IQL en aciertos.
+  En validación lo hace con los tres ε del historial (0, 5 y 20 %, 2026-12-17) y en baja prevalencia empata (#76). En
+  test, con el simulador de producción y ε = 5 %, acierta 4,1 puntos más. Lo que IQL conserva es encontrar más
+  infractores distintos. La comparación se hizo contra `iql_argmax_q_sin_revisita` y no contra la muestreada del issue,
+  porque la muestreada quedó 11 puntos abajo en validación.
+- **Para el producto:** el GBM con soporte es la opción por defecto (más aciertos, CPU, minutos de entrenamiento).
+  IQL es la alternativa cuando importa cortar más conexiones distintas y no volver a las mismas casas. El ensamble de
+  los dos (#78) apunta justo a esa diferencia.
