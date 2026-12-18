@@ -2855,3 +2855,60 @@ propio corte.
   4.000 pasos), pareada por pueblo en los 10 pueblos de test: aciertos, infractores distintos y % de tramos
   encontrados. Se toma como confirmada solo si el IC95 no cruza el cero.
 - Nada de esto se usa para elegir el IQL de la comparación contra el GBM (#62), que ya está pre-registrada.
+
+### 2026-12-18 — No inspeccionar: IQL con la acción contra la regla de umbral, pareado (#60)
+
+**Qué se corrió** (VM `tpf-gpu-2`, árbol limpio): `prod_e005_no_inspeccionar` (`runs/20261218T102908Z_prod_e005_no_inspeccionar`,
+commit `1fecc3e`, 2 h 37 min), `prod_e005_no_inspeccionar_cobro` (`runs/20261218T130628Z_prod_e005_no_inspeccionar_cobro`,
+`1fecc3e`, 2 h 37 min) y la regla de umbral `clasificador_umbral_prod_e005` (`runs/20261218T021706Z_clasificador_prod_e005`,
+`067bc35`, CPU). Son repeticiones de las corridas del 16/12, cuyas métricas por pueblo no quedaron (la VM del equipo se
+borró). Tabla completa en `outputs/results/e60_no_inspeccionar_pareada.csv` (diferencias por pueblo entre corridas con
+`diferencia_pareada`, IA en su corte de `corte_validacion.csv`; 10 pueblos de validación, 3 semillas).
+
+**Reproducción.**
+- La regla de umbral dio byte a byte las mismas tablas que la del 16/12 (`outputs/results/tanda_gcp/clasificador_umbral_prod_e005/`).
+- IQL **no se reprodujo exacto** en otra VM con la misma GPU: con la recompensa simple, los cortes de
+  `iql_no_argmax_q_sin_revisita` (1.000) y de `iql_argmax_q_sin_revisita` (4.000) quedaron iguales, con valores a menos de
+  1,3 de recompensa. Con la de cobro, el corte de `iql_cobro_no_argmax_q_sin_revisita` **pasó de 4.000 a 15.000**: la
+  curva del neto es casi plana y la tolerancia es de 100.000 ARS. A 4.000 pasos la repetición da 47,9 inspecciones y
+  −38,3 M de neto (la del 16/12, `20261216T143654Z_prod_e005_no_inspeccionar_cobro`, 52,5 y −38,2 M); a 15.000, 101,3
+  inspecciones y −37,8 M. La tabla del 16/12 queda como estaba y la de abajo usa la repetición.
+- Con la recompensa simple el corte de `iql_no_argmax_q_sin_revisita` cayó en 1.000, el primer checkpoint: por la regla
+  fijada en la config se agrega `configs/prod_e005_no_inspeccionar_250.yaml` (cortes cada 250 hasta 2.000), en cola.
+
+**Resultado** (promedio por pueblo en dos años; 312 lugares de visita):
+
+| Política | Inspecciones | Hallazgos | Aciertos | Infractores distintos | Neto (M ARS) | Cobro menos costo (M ARS) |
+|---|---:|---:|---:|---:|---:|---:|
+| `criterio_e0` | 312 | 58,3 | 18,7 % | 42,7 | −41,48 | −6,68 |
+| IQL sin la acción, simple (corte 4.000) | 312 | 112,4 | 36,0 % | 86,3 | −36,00 | −5,76 |
+| IQL con la acción, simple (corte 1.000) | 312 | 109,3 | 35,0 % | 86,1 | −36,32 | −5,74 |
+| IQL con la acción, cobro (corte 15.000) | 101,3 | 37,4 | 37,4 % | 35,9 | −37,82 | −1,10 |
+| Logística `prob`, umbral elegido 0 | 312 | 99,9 | 32,0 % | 69,8 | −37,10 | −5,91 |
+| Logística `valor`, umbral elegido 0 (neto a 30.000 ARS por visita) | 312 | 78,8 | 25,3 % | 61,1 | −37,59 | −5,25 |
+| Logística `valor`, umbral 200 kWh (cobro menos costo) | 7,5 | 2,8 | 35,8 % | 2,6 | −39,89 | +0,05 |
+
+| Comparación | Δ inspecciones | Δ hallazgos | Δ infractores distintos | Δ neto (M ARS) | Δ cobro menos costo (M ARS) |
+|---|---:|---:|---:|---:|---:|
+| IQL con la acción (simple) − logística `prob` umbral 0 | 0 | +9,4 ± 6,0 | +16,3 ± 5,1 | +0,78 ± 0,89 | +0,17 ± 0,43 |
+| IQL con la acción (simple) − IQL sin la acción | 0 | −3,1 ± 2,5 | −0,2 ± 2,2 | −0,32 ± 0,28 | +0,02 ± 0,15 |
+| IQL con la acción (cobro) − umbral 200 kWh | +93,8 ± 9,4 | +34,6 ± 4,2 | +33,3 ± 3,9 | +2,07 ± 0,89 | −1,16 ± 0,25 |
+| IQL con la acción (cobro) − logística `valor` umbral 0 | −210,7 ± 8,1 | −41,4 ± 5,9 | −25,2 ± 3,7 | −0,23 ± 1,10 | +4,15 ± 0,43 |
+| IQL con la acción (cobro) − IQL sin la acción (simple) | −210,7 ± 8,1 | −75,0 ± 5,3 | −50,4 ± 4,9 | −1,81 ± 0,82 | +4,66 ± 0,26 |
+
+**Cuánto ahorra y cuánto cuesta** (lo que pide el issue):
+- **Regla de umbral:** con la recompensa simple o con el neto a 30.000 ARS por visita elige umbral 0 y no ahorra
+  inspecciones. Con cobro menos costo elige 200 kWh: ahorra 304,5 de 312 inspecciones y cuesta 97 hallazgos contra la
+  logística `prob` sin umbral (0,32 hallazgos por inspección ahorrada) y 2,8 M de neto (16/12, misma tabla de umbral).
+- **IQL con la acción:** con la recompensa simple no saltea nunca y queda 1,0 ± 0,8 puntos debajo de IQL sin la acción.
+  Con la de cobro ahorra 210,7 inspecciones (el 68 %) y cuesta 75 hallazgos y 50 infractores distintos contra IQL sin la
+  acción (0,36 hallazgos por inspección ahorrada), con 1,81 ± 0,82 M menos de neto.
+- **IQL contra la regla:** con cobro, IQL se queda entre las dos elecciones de la regla. Inspecciona 94 veces más que el
+  umbral de 200 kWh y le gana en neto (+2,07 ± 0,89 M), pero pierde en el objetivo con que se eligió ese umbral (cobro
+  menos costo, −1,16 ± 0,25 M). Contra la logística `valor` sin umbral empata en neto con 211 inspecciones menos.
+- **Lectura.** Saltear visitas solo paga si el costo de la visita se ahorra de verdad (la cuadrilla no sale) y si el
+  objetivo es cobro menos costo. Con el neto que incluye la pérdida del pueblo, lo mejor sigue siendo usar todas las
+  visitas con el mejor ranking. El riesgo del issue se cumple a medias: la regla de umbral es más simple, pero no hay
+  una única regla para comparar, porque el umbral elegido depende del objetivo. **Supuestos a confirmar con la
+  cooperativa:** costo de la visita (30.000 ARS), cuánto de ese costo se ahorra si la cuadrilla no sale y la tarifa
+  (150 ARS/kWh).
