@@ -1,0 +1,21 @@
+# #47, parte 2. Ajuste en 1000–1039, evaluación de todas las rondas en 1040–1049.
+historial: data/processed/historial/prod_e005
+config_iql: configs/prod_e005_fino.yaml
+config_gbm: configs/clasificador_prod_e005.yaml
+split: validacion
+rondas: 3
+pueblos_por_ronda: 40
+inicio_semillas_nuevas: 2000
+semilla_mezcla: 20261218
+semillas: [0, 1, 2]
+epsilons: [0.0, 0.05]
+estrategias:
+  iql: argmax_q_sin_revisita
+  gbm: prob_sin_revisita
+pasos: 5000  # Fijar con el corte de validación de prod_e005_fino antes de la corrida completa.
+trabajos: 2  # Procesos de entrenamiento, generación o evaluación. Ajustar según RAM y VRAM.
+dispositivo: cuda
+hilos: 2
+cobertura:
+  umbral: 5.0e-5  # El de ope_franja.py.
+  semanas_por_pueblo: 2  # Una semana sorteada por estrato temporal, en cada pueblo acumulado.

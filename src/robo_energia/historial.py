@@ -12,7 +12,7 @@ elegidas. La verdad del pueblo (quién roba) no se guarda.
 """
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, fields, replace
 from itertools import product
@@ -28,7 +28,7 @@ from .datos import Lote
 from .ecd_uy import cargar_consumos
 from .pueblo import (
     HALLAZGOS_PREVIOS_PRIOR, NOMBRE_FEATURE_MEMORIA, NOMBRES_FEATURES, VISITAS_PREVIAS_PRIOR, ConfiguracionPueblo,
-    Observacion, Pueblo, Transicion,
+    Observacion, Politica, Pueblo, Transicion,
 )
 from .registro import cargar_config
 
@@ -333,6 +333,48 @@ def _afirmar_igual(vivo: Observacion, reconstruido: Observacion, donde: str) -> 
         raise RuntimeError(f"La foto semanal no reconstruye la observación viva ({donde}).")
 
 
+class PoliticaConExploracion:
+    """Mezcla una política con azar uniforme entre las casas disponibles.
+
+    La política puede dar una distribución por casa con `probabilidades(obs)`
+    o una acción determinista con `elegir(obs)`. El sorteo usa el rng de la mezcla.
+    """
+
+    def __init__(self, politica: Politica, epsilon: float, rng: np.random.Generator) -> None:
+        if not 0 <= epsilon <= 1:
+            raise ValueError("epsilon debe estar entre 0 y 1.")
+        self.politica = politica
+        self.epsilon = epsilon
+        self.rng = rng
+        self.ultima_prob = float("nan")
+
+    def elegir(self, obs: Observacion) -> int:
+        disponibles = np.flatnonzero(obs.disponibles)
+        if not disponibles.size:
+            raise ValueError("No hay casas disponibles.")
+        explorar = self.epsilon > 0 and self.rng.random() < self.epsilon
+        probabilidades = getattr(self.politica, "probabilidades", None)
+        if probabilidades is None:
+            base = self.politica.elegir(obs)
+            if not 0 <= base < obs.disponibles.size or not obs.disponibles[base]:
+                raise ValueError("La política eligió una casa que no está disponible.")
+            casa = int(self.rng.choice(disponibles)) if explorar else base
+            prob_base = float(casa == base)
+        else:
+            distribucion = np.asarray(probabilidades(obs), dtype=np.float64)
+            if (distribucion.shape != obs.disponibles.shape or not np.isfinite(distribucion).all()
+                or np.any(distribucion < 0) or np.any(distribucion[~obs.disponibles] != 0)
+                or not np.isclose(distribucion.sum(), 1.0)):
+                raise ValueError("probabilidades(obs) debe dar una distribución sobre las casas disponibles.")
+            distribucion = distribucion / distribucion.sum()
+            casa = int(self.rng.choice(disponibles)) if explorar else int(
+                self.rng.choice(distribucion.size, p=distribucion)
+            )
+            prob_base = distribucion[casa]
+        self.ultima_prob = float((1 - self.epsilon) * prob_base + self.epsilon / disponibles.size)
+        return casa
+
+
 def generar_pueblo(
     parametros: Mapping[str, Any],
     config_criterio: ConfigCriterio,
@@ -353,6 +395,30 @@ def generar_pueblo(
     dentro de la semana.
     """
     pueblo = crear_pueblo(parametros, grupo_hogares, fuente_consumos)
+    criterio = CriterioActual(
+        pueblo.nombres_features, config_criterio, np.random.default_rng([semilla_criterio, semilla_pueblo]),
+    )
+    return _generar_episodio(pueblo, semilla_pueblo, lambda pueblo, semilla: criterio, verificar)
+
+
+def generar_pueblo_con_politica(
+    pueblo: Pueblo,
+    politica_de: Callable[[Pueblo, int], Politica],
+    semilla_pueblo: int,
+    *,
+    epsilon: float,
+    semilla_mezcla: int,
+    verificar: bool = True,
+) -> dict[str, NDArray]:
+    """Genera el mismo historial con otra política y registra su propensión con exploración."""
+    def crear(pueblo: Pueblo, semilla: int) -> PoliticaConExploracion:
+        rng = np.random.default_rng([semilla_mezcla, semilla])
+        return PoliticaConExploracion(politica_de(pueblo, semilla), epsilon, rng)
+
+    return _generar_episodio(pueblo, semilla_pueblo, crear, verificar)
+
+
+def _generar_episodio(pueblo: Pueblo, semilla_pueblo: int, politica_de, verificar: bool) -> dict[str, NDArray]:
     config = pueblo.configuracion
     semanas, visitas_semana, n_casas = (
         config.semanas_por_episodio, config.visitas_por_semana, config.n_casas
@@ -361,8 +427,6 @@ def generar_pueblo(
     if pasos > np.iinfo(np.int16).max:
         raise ValueError("El episodio es demasiado largo para guardar el paso como int16.")
     nombres = pueblo.nombres_features
-    criterio = CriterioActual(nombres, config_criterio, np.random.default_rng([semilla_criterio, semilla_pueblo]))
-
     fotos = np.zeros((semanas + 1, n_casas, len(nombres)), dtype=np.float32)
     dtype_accion = np.int16 if n_casas < np.iinfo(np.int16).max + 1 else np.int32
     accion = np.zeros(pasos, dtype=dtype_accion)
@@ -375,6 +439,7 @@ def generar_pueblo(
     hallazgo = np.zeros(pasos, dtype=bool)
 
     obs = pueblo.reset(semilla_pueblo)
+    politica = politica_de(pueblo, semilla_pueblo)
     for t in range(pasos):
         semana, pos = divmod(t, visitas_semana)
         if pos == 0:
@@ -386,7 +451,7 @@ def generar_pueblo(
                 obs, _reconstruir(fotos[semana], marcadas, visitas_semana - pos, False),
                 f"paso {t}, antes",
             )
-        casa = criterio.elegir(obs)
+        casa = politica.elegir(obs)
         obs, recompensa, descuento, fin, info = pueblo.step(casa)
         accion[t] = casa
         r_simple[t] = info["r_simple"]
@@ -394,7 +459,7 @@ def generar_pueblo(
         cobro_kwh[t] = info.get("cobro_kwh", np.nan)
         gamma[t] = descuento
         done[t] = fin
-        prob_accion[t] = criterio.ultima_prob
+        prob_accion[t] = politica.ultima_prob
         hallazgo[t] = info["hallazgo"]
         if verificar and pos < visitas_semana - 1:
             _afirmar_igual(
