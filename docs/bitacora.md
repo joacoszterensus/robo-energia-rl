@@ -2488,3 +2488,64 @@ IQL contra el GBM, pareado en los mismos pueblos:
   distintos se toma como confirmada solo si el IC95 no cruza el cero.
 - Los pueblos de test usan la misma semilla de casas que los de `prod_e005` (otra prevalencia, otro sorteo de robo).
   Nada de lo que salga se usa para elegir la congelada de `prod_e005`.
+
+### 2026-12-17 — Motivo por visita con IQL (#49)
+
+**Método.** Con el normalizador del checkpoint se puntúa la foto de apertura de la semana. El contexto incluye
+todas las casas y el cupo restante. Se calcula una vez y se conserva al reemplazar un grupo de features de una
+casa por las medianas de las 50 candidatas que siguen al top-3. Solo se vuelve a calcular el embedding de esa
+fila y su puntaje. Para IQL se usó Q1 (`argmax_q`). El modo `greedy` de IQL y BC usa los logits de π. La
+lista ordena por prioridad sin revisita y puntaje, con desempate por índice. Completa el cupo con las
+postergadas si hace falta.
+
+**Error del contexto fijo.** En la foto de apertura de la semana 53 del pueblo 1040, después de 52 semanas con
+IQL, se neutralizó por separado cada grupo que cambiaba en las tres elegidas (13 contrafácticos). Para cada uno
+se reemplazó esa fila en el pueblo de 2.000 casas y se recalcularon todos los puntajes con Q1. El error absoluto
+en el puntaje de la casa reemplazada fue de **0,010454** como máximo y **0,001676** de mediana. Se mantuvo la
+prioridad sin revisita de la foto real en los dos rankings. El top-3 ordenado coincidió en 13 de 13
+contrafácticos. Frente a la foto real, el top-3 ordenado cambió en 5 de 13 casos con cada método.
+La medición corresponde a una sola semana y se hizo con un script descartable (no está en el repo); el test
+`test_motivos_red.py` sí fija que, sin neutralizar, el puntuador da los puntajes de la red bit a bit.
+
+**Validación de baja prevalencia (#76).** IQL del paso 3.000 y GBM por probabilidad, ambos con semilla de modelo 0
+y regla sin revisita. Cada modelo armó sus propias listas en los pueblos 1040–1049 durante las 104 semanas del
+episodio (3.120 visitas por modelo). La fidelidad mide cuántas elegidas salen del top-3 al neutralizar su grupo
+principal. El control mide lo mismo para el grupo alternativo de menor aporte absoluto, entre las visitas que
+tienen otro grupo que cambia.
+
+| Política | Grupo principal más frecuente | Fidelidad | Control |
+|---|---|---:|---:|
+| IQL `argmax_q_sin_revisita` | Caída de consumo, 1.235 (39,58 %) | 99,04 % (3.090 / 3.120) | 25,59 % (771 / 3.013) |
+| GBM `prob_sin_revisita` | Factura relativa, 1.189 (38,11 %) | 99,49 % (3.104 / 3.120) | 15,15 % (454 / 2.997) |
+
+La lista explicada es el top-3 de la foto de apertura, no la elección visita por visita de la evaluación: con
+IQL acierta 14,94 % (semilla 0) y la política secuencial en el mismo corte, 14,62 %; con el GBM, 14,78 % y 14,71 %.
+El control de IQL quedó 10,44 puntos porcentuales por encima del de GBM. Los CSV guardan los motivos por visita
+y los informes tienen las frecuencias de todos los grupos. [IQL CSV](../outputs/results/motivos_iql_s0_argmax_q_sin_revisita.csv)
+[IQL informe](../outputs/results/motivos_iql_s0_argmax_q_sin_revisita.md)
+[GBM CSV](../outputs/results/motivos_baja_gbm_s0_prob_sin_revisita.csv)
+[GBM informe](../outputs/results/motivos_baja_gbm_s0_prob_sin_revisita.md)
+
+**Lectura.** Los dos motores se explican igual de bien con el mismo método (fidelidad ≈ 99 %, control 15–26 %), pero
+miran cosas distintas: IQL elige sobre todo por **caída del consumo propio** y el GBM por **factura baja contra su
+transformador**. El control más alto de IQL dice que sus elecciones dependen de más de un grupo a la vez. La lista
+semanal puede salir de cualquiera de los dos con su motivo.
+
+**Ejemplos del pueblo 1040.**
+
+| Política | Semana / casa | Motivo | Hallazgo |
+|---|---|---|---|
+| IQL | 53 / 1759 | Su consumo cayó a 0,73 de su promedio (las siguientes: 0,99). Factura: 0,37 del promedio de su transformador (las siguientes: 0,58 del promedio de su transformador) | Sí |
+| IQL | 54 / 1542 | Su consumo cayó a 0,83 de su promedio (las siguientes: 1,02). Tasa de hallazgos en su zona: 8,00 % (las siguientes: 7,41 %) | No |
+| GBM | 52 / 155 | Factura: 0,27 del promedio de su transformador (las siguientes: 0,50 del promedio de su transformador) | No |
+| GBM | 53 / 112 | Factura: 0,68 del promedio de su transformador (las siguientes: 0,51 del promedio de su transformador). Su consumo cayó a 0,99 de su promedio (las siguientes: 0,98) | No |
+
+**Reproducción.** Con el historial `baja_e005` generado y los modelos de las corridas de #76 en `runs/`:
+
+```sh
+historial=data/processed/historial/baja_e005/manifiesto.yaml
+python scripts/motivos.py runs/vm/20261217T223649Z_prod_baja_e005/checkpoints/iql_s0_p003000.pt "$historial" \
+  --modo argmax_q --nombre-salida motivos_iql_s0_argmax_q_sin_revisita
+python scripts/motivos.py runs/20261217T221213Z_clasificador_baja_e005/modelos/gbm_s0.joblib "$historial" \
+  --variante prob_sin_revisita --nombre-salida motivos_baja_gbm_s0_prob_sin_revisita
+```
