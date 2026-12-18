@@ -2991,6 +2991,11 @@ Datos en `outputs/results/motivos_test_{logistica_s0_valor,gbm_s0_prob,iql_s0_ar
 issue pedía un único `motivos.csv`; quedó un archivo por modelo, con las mismas columnas. Los 20 ejemplos leídos a mano
 y la lista de ejemplo son de validación (17/12, parte B).
 
+**Reporte de calidad de ejemplo.** `outputs/results/reporte_calidad_ejemplo.{md,csv}`: el pueblo de producción exportado
+con `scripts/exportar_pueblo.py` (semilla 0, criterio de producción) y resumido con `scripts/reporte_calidad.py`. El
+simulador no genera lecturas estimadas, ceros ni cambios de medidor, así que esos indicadores dan 0 o "sin dato"; con
+una exportación real son los primeros que hay que mirar.
+
 ### 2026-12-18 — γ = 0 en test: IQL de un paso acierta más que con γ = 0,98 (#43)
 
 **Qué se corrió**, una sola vez, con `configs/prod_e005_gamma0_fino_congelada.yaml` (commit `35be810`, árbol limpio, en la
