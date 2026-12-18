@@ -6,12 +6,13 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from scipy.stats import rankdata
 
 from .datos import Normalizador
 from .evaluacion import FabricaPolitica, evaluar_politicas, fabrica_de_pueblos, politicas_de_modelo, sin_estimador
 from .historial import CriterioActual, criterio_sin_azar
 from .metodos import cargar_modelo
-from .metodos.clasificador import variantes_de_soporte
+from .metodos.clasificador import PoliticaTopK, variantes_de_soporte
 from .metodos.comun import PoliticaGreedy, PoliticaSinRevisita, elegir_maximo, rng_desempate
 from .pueblo import NOMBRE_FEATURE_MEMORIA, Observacion, Politica, Pueblo
 
@@ -120,3 +121,52 @@ def evaluar_checkpoint_soporte(
     )
     print(f"Evaluado {ruta.parent.name}/{ruta.name}", flush=True)
     return metricas, familias
+
+
+def rangos(puntajes: np.ndarray) -> np.ndarray:
+    """Rango de cada puntaje en [0, 1]: la peor 0 y la mejor 1; los empates comparten el rango medio."""
+    if puntajes.size == 1:
+        return np.ones(1)
+    return (rankdata(puntajes) - 1) / (puntajes.size - 1)
+
+
+def promedio_de_rangos(puntajes_a: np.ndarray, puntajes_b: np.ndarray, peso_a: float) -> np.ndarray:
+    """Promedio ponderado de los rangos de dos motores sobre las mismas casas (peso_a = 1 es solo el motor a)."""
+    return peso_a * rangos(puntajes_a) + (1 - peso_a) * rangos(puntajes_b)
+
+
+@dataclass
+class PoliticaEnsamble:
+    """Elige la casa de mayor promedio de rangos entre IQL (argmax de Q) y un clasificador (#78).
+
+    Cada motor puntúa solo las casas disponibles; los empates del promedio los gana el menor índice.
+    """
+
+    iql: PoliticaGreedy
+    normalizador: Normalizador
+    clasificador: PoliticaTopK
+    peso_iql: float = 0.5
+
+    def elegir(self, obs: Observacion) -> int:
+        disponibles = np.flatnonzero(obs.disponibles)
+        if not disponibles.size:
+            raise ValueError("No hay casas disponibles.")
+        entrada = Observacion(self.normalizador.aplicar(obs.features), obs.disponibles, obs.visitas_restantes)
+        puntajes_iql = self.iql.puntajes_crudos(entrada)[:obs.disponibles.size][disponibles]
+        puntajes_clasificador = self.clasificador.puntajes(obs.features[disponibles])
+        mezcla = promedio_de_rangos(puntajes_iql, puntajes_clasificador, self.peso_iql)
+        return int(disponibles[elegir_maximo(mezcla, None)])
+
+
+def fabrica_ensamble(
+    metodo, normalizador: Normalizador, clasificador: PoliticaTopK, peso_iql: float, indice_memoria: int | None,
+) -> FabricaPolitica:
+    """Fábrica del ensamble con la regla sin revisita (si el checkpoint ve la memoria), como las demás."""
+
+    def crear(pueblo: Pueblo, semilla: int) -> Politica:
+        politica = PoliticaEnsamble(metodo.politica_q(), normalizador, clasificador, peso_iql)
+        if indice_memoria is not None and indice_memoria not in normalizador.indices_ocultos:
+            return PoliticaSinRevisita(politica, indice_memoria)
+        return politica
+
+    return crear
