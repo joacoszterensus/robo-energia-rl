@@ -427,7 +427,7 @@ def test_configs_de_produccion_son_coherentes():
         historial = yaml.safe_load((RAIZ / "configs" / archivo).read_text(encoding="utf-8"))
         for variante in historial["variantes"]:
             nombres[variante] = Pueblo(**parametros_pueblo(historial, RAIZ, variante)).nombres_features
-    assert len(_configs_de_produccion()) == 15
+    assert len(_configs_de_produccion()) == 16
     for ruta in _configs_de_produccion():
         config = yaml.safe_load(ruta.read_text(encoding="utf-8"))
         variante = Path(config["historial"]).name
