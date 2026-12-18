@@ -3242,3 +3242,73 @@ ensamble usa el `prob` crudo.
 - IQL difiere en menos de 0,6 puntos por ronda (36,4 contra 36,0 % en la ronda 0), por el no determinismo entre
   máquinas con GPU.
 - Las conclusiones de la entrada de Martín no cambian.
+
+### 2026-12-18 — Decisión: qué motor va al piloto y cuántas inspecciones hacer (#65)
+
+Junta lo que ya está medido. No hay corridas nuevas. Salvo donde dice validación, los números son de test, con las
+configs congeladas (#62, #63, #76 y #43).
+
+**¿RL o clasificador?** El GBM con soporte (`clf_gbm_prob_alfa0.03_sin_revisita`) es la opción por defecto. IQL queda
+como alternativa.
+
+| Test, 5 % de prevalencia | `criterio_e0` | GBM con soporte | IQL γ = 0,98 | IQL γ = 0 |
+|---|---:|---:|---:|---:|
+| Aciertos | 18,5 % | 40,6 % | 36,5 % | 38,4 % |
+| Infractores distintos | 42,1 | 82,0 | 88,6 | 89,6 |
+| Prevalencia final (arranca en 5 %) | 5,00 % | 3,76 % | 3,90 % | — |
+| kWh robados en 2 años | 223.896 | 187.951 | 194.109 | — |
+
+- **Los dos le ganan al criterio** en aciertos, infractores distintos y neto. Entre ellos el neto empata
+  (IQL − GBM: −0,57 ± 0,87 M). El GBM acierta más (4,1 ± 1,3 puntos) e IQL γ = 0,98 encuentra más infractores distintos
+  (+6,6 ± 3,6).
+- **Con 1,25 % de prevalencia** también le ganan al criterio. Entre ellos no hay diferencia confirmada en infractores
+  distintos (+2,4 ± 2,6) y el neto empata.
+- **El GBM es más simple de operar:** CPU, minutos de entrenamiento, y aprovecha mejor reentrenar con sus propias visitas
+  (42,2 contra 39,0 % en la ronda 3, validación, #47).
+- **El RL de varios pasos no hizo falta:** γ = 0 acierta 1,9 ± 0,7 puntos más que γ = 0,98 (#43). Si se usa IQL, que sea el
+  de un paso.
+- **Con poco historial cambia el orden** (validación, #46): con ≈ 300 inspecciones con resultado, la logística; desde
+  ≈ 900, el GBM. IQL recién conviene mirarlo desde ≈ 3.000.
+
+**¿Cuántas inspecciones?** Las tres por semana que hay. Depende de qué se cuente (validación, #60):
+- **Si cuenta la energía que deja de perderse,** conviene usar todas las visitas. Saltear el 68 % ahorra 210,7
+  inspecciones y empeora el neto en 1,81 ± 0,82 M por pueblo.
+- **Si cuenta solo cobrar menos el costo de la visita,** casi ninguna se paga: la regla elige 7,5 de 312. Vale solo si
+  la cuadrilla que no sale ahorra de verdad los ARS 30.000, que es un supuesto.
+- **No se probó una capacidad mayor a tres por semana,** así que no se sabe desde qué visita deja de convenir sumar otra.
+
+**Cuánto baja la prevalencia con cada política** (lo pedía #57). Promedios de test, sin pareada: azar 5,76 %, criterio sin
+azar 5,00 %, IQL 3,90 %, GBM con soporte 3,76 % y oráculo 0,53 % al final de los dos años. Con 1,25 %: azar 1,59 %, criterio
+1,13 %, IQL 0,96 %, GBM (umbral 1e-12) 0,81 % y oráculo 0,06 %.
+
+**Errata a las dos entradas de γ (#43) de hoy.** Explican que el horizonte no suma porque "con `reponer_ladrones` la
+cantidad de ladrones queda fija". En producción no es así: `prod_e005` tiene `reponer_ladrones: false` y entrada y salida
+de ladrones (#57), e inspeccionar sí baja el robo futuro, como muestra la tabla. **El resultado medido no cambia, la
+explicación sí**, y queda sin verificar. Una hipótesis es que el efecto de cada hallazgo es chico y casi igual para
+cualquier ladrón, así que elegir por la recompensa inmediata ya elige bien a futuro. #81 la pone a prueba con robos que
+duran más.
+
+**Lo que puede cambiar esta decisión.** Los supuestos sin dato: duración del robo y volumen de denuncias (#81), y costo de
+la visita y tarifa. Y sobre todo el campo: los aciertos del simulador están inflados (#76) y en Montevideo el modelo que
+ganaba con datos históricos perdió. Los números sirven para ordenar políticas, no para prometer aciertos.
+
+### 2026-12-18 — Sensibilidad a la duración del robo y a las denuncias: método y λ (#81)
+
+**Qué falta probar.** Los barridos que quedaron pendientes en #57 y #58, con modelos entrenados. Las comparaciones están
+fijadas en el issue, antes de correr, y es todo validación.
+
+**λ recalibrada** con la regla de #57, para cambiar la duración sin cambiar la prevalencia (40 pueblos de ajuste, criterio
+con ε = 0,05). La regla y las grillas se commitearon antes de correrlas, y ninguna elegida cae en un borde:
+
+| Duración media | μ | λ elegida | Prevalencia media | Final | Final con el oráculo | Corrida |
+|---|---:|---:|---:|---:|---:|---|
+| 6 meses | 1/26 | 0,0022 | 4,95 % | 5,02 % | 3,30 % | `20261218T214920Z_calibracion_entrada` |
+| 2 años (producción) | 1/104 | 0,0007 | 5,07 % | 5,14 % | 0,57 % | `20261214T202501Z_calibracion_entrada` |
+| 6 años | 1/312 | 0,00035 | 5,07 % | 5,18 % | 0,09 % | `20261218T214939Z_calibracion_entrada` |
+
+Las dos nuevas corrieron en la Mac. La columna del oráculo sale de 10 pueblos de ajuste y muestra cuánto robo futuro se
+puede evitar: poco si los robos terminan solos a los 6 meses, casi todo si duran años. Ahí es donde el horizonte tendría que
+valer, si vale.
+
+**Cómo se corre.** `bash scripts/sensibilidad.sh` en la máquina con GPU: seis variantes, con IQL γ = 0,98, IQL γ = 0 y los
+clasificadores en cada una. Resultado pendiente.
