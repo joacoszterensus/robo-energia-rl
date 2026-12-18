@@ -3144,3 +3144,67 @@ validación, 3 semillas, `diferencia_pareada` entre corridas):
 **Lectura.** Con la grilla fina, la tabla del 18/12 sigue valiendo. Con la recompensa simple, IQL con la acción no
 saltea nunca y queda apenas debajo de IQL sin la acción (−0,8 ± 0,8 puntos). La acción solo se usa con la recompensa
 de cobro (ahorra 210,7 de 312 inspecciones, tabla del 18/12). Nada de esto cambia la lectura ni los supuestos de costo.
+
+### 2026-12-18 — Despliegue simulado por rondas: reentrenar con las visitas propias mejora, no degrada (#47, parte 2)
+
+**Qué se corrió.** `configs/bucle_despliegue.yaml` (`runs/20261218T160435Z_bucle_despliegue`, VM `tpf-gpu-2`, commit
+`6d25573` con el árbol limpio, 3 h 24 min). El método está en la sección del 18/12. El entrenamiento se lleva ≈ 38 min
+por ronda. Salidas: `outputs/results/bucle_despliegue.{csv,md}` (960 filas: 4 rondas × 8 brazos × 3 semillas × 10
+pueblos de validación) y `outputs/figures/bucle_despliegue.png`. La pareada está en
+`outputs/results/bucle_despliegue_pareada.csv`, calculada a mano con `evaluacion.diferencia_pareada` sobre el CSV, con
+las semillas promediadas dentro de cada pueblo y t de 9 gl.
+
+**Ronda 3 contra la ronda 0** (aciertos; el criterio sin azar da 18,7 %):
+
+| Estrategia | Ronda 0 | Propio, ε = 0 | Propio, ε = 0,05 | Más datos del criterio | Congelado |
+|---|---:|---:|---:|---:|---:|
+| GBM `prob` sin revisita | 36,8 | 42,2 (+5,4 ± 1,3) | 41,5 (+5,5 ± 1,6) | 38,5 (+1,6 ± 1,7) | 36,8 |
+| IQL `argmax_q` sin revisita | 36,0 | 39,0 (+2,9 ± 1,3) | 38,9 (+3,6 ± 0,9) | 36,1 (+0,1 ± 0,6) | 36,0 |
+
+Con ε = 0,05, el Δ es contra la ronda 0 con ε = 0,05 (35,96 % el GBM y 35,29 % IQL).
+
+| Comparación, ronda 3 | Δ aciertos | Δ infractores distintos | Δ neto (M ARS) |
+|---|---:|---:|---:|
+| GBM propio − GBM con más datos del criterio | +3,8 ± 1,1 | +8,1 ± 2,4 | +1,30 ± 0,53 |
+| IQL propio − IQL con más datos del criterio | +2,9 ± 1,3 | +3,5 ± 2,0 | +0,34 ± 0,60 |
+| GBM ε = 0,05 − GBM ε = 0 | −0,7 ± 0,6 | −0,7 ± 1,5 | −0,13 ± 0,18 |
+| IQL ε = 0,05 − IQL ε = 0 | −0,0 ± 1,0 | +1,0 ± 1,6 | −0,16 ± 0,35 |
+| IQL − GBM, propio ε = 0 (en la ronda 0: −0,8 ± 1,7 y +11,3 ± 3,6) | −3,3 ± 1,3 | +3,4 ± 1,3 | −0,91 ± 0,63 |
+
+**Lectura.**
+- **Sin exploración, ninguna estrategia se degrada en tres rondas: mejoran.** Ningún brazo cae debajo del criterio.
+  El GBM gana casi todo en la primera ronda (+4,4 ± 1,1) y después se estabiliza. IQL mejora desde la segunda.
+- **Es aprender de las visitas propias, no tener más datos.** Sumar la misma cantidad de episodios del criterio casi
+  no mueve a ninguno de los dos. Una hipótesis, no verificada, es que las visitas propias concentran los positivos donde
+  decide la política. El historial del criterio no cubre esa región: la cobertura del criterio y del congelado queda en
+  16–24 %, y la de los brazos propios llega a ≈ 100 % porque el logit se ajusta sobre un historial que incluye sus
+  visitas.
+- **El GBM aprovecha más el bucle que IQL.** En la ronda 0 empataban en aciertos. En la ronda 3 el GBM acierta 3,3
+  puntos más y la ventaja de IQL en infractores distintos baja de 11,3 a 3,4.
+- **La frase para el informe: mandar 1 de cada 20 visitas al azar cuesta 0,66 hallazgos cada 100 visitas (parte 1)
+  y no hace falta para no degradarse en tres rondas.** En el bucle cuesta entre 0 y 2 puntos según la ronda (−2,0 ± 0,7
+  el GBM en la ronda 2; en la ronda 3, −0,7 ± 0,6). Sirve para poder **medir**: sin sorteo, la cooperativa no puede
+  validar la lista nueva con su historial (parte 1).
+
+**Tamaño del piloto en vivo.** Se compara la lista con el criterio, sorteando semanas o zonas. Las cuentas son por
+brazo, con α = 0,05 bilateral, potencia 0,8 y visitas independientes:
+n = (z₀,₉₇₅ + z₀,₈)² · (p₁q₁ + p₂q₂) / (p₂ − p₁)². Aciertos de validación: criterio 18,7 % y GBM 36,8 %.
+
+| Diferencia a detectar | Visitas por brazo |
+|---|---:|
+| La del simulador (18,7 → 36,8 %) | 92 |
+| La mitad (18,7 → 27,8 %) | 337 |
+| 5 puntos sobre el criterio (18,7 → 23,7 %) | 1.045 |
+| 5 puntos entre dos modelos (36,8 → 41,8 %), como el nuevo contra el vigente del piloto de Montevideo | 1.495 |
+
+Los aciertos absolutos del simulador están inflados (#76), así que conviene presupuestar con la fila de "la mitad" o
+con la de 5 puntos. Si se sortean zonas o semanas, las visitas no son independientes. Hay que multiplicar por el
+efecto de diseño, que no se conoce y se estima con las primeras semanas del piloto. Esta cuenta complementa la de la
+parte 1, que salió de la OPE y era inestable.
+
+**Riesgos y desvíos.**
+- Validación, no test (#62).
+- Tres rondas. Cada ronda usa pueblos nuevos, así que no mide el efecto acumulado sobre la cantidad de ladrones
+  (riesgo del issue).
+- IQL usa 4.000 pasos fijos aunque el historial crece de 40 a 160 pueblos.
+- Las estrategias son el GBM y el argmax de Q, no la logística por valor y la muestreada del issue (sección de método).
