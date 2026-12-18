@@ -2990,3 +2990,30 @@ Los modelos de la VM (scikit-learn 1.9.1) cargados en la Mac (1.10.0) dan los mi
 Datos en `outputs/results/motivos_test_{logistica_s0_valor,gbm_s0_prob,iql_s0_argmax_q}_sin_revisita.{csv,md}`. El
 issue pedía un único `motivos.csv`; quedó un archivo por modelo, con las mismas columnas. Los 20 ejemplos leídos a mano
 y la lista de ejemplo son de validación (17/12, parte B).
+
+### 2026-12-18 — γ = 0 en test: IQL de un paso acierta más que con γ = 0,98 (#43)
+
+**Qué se corrió**, una sola vez, con `configs/prod_e005_gamma0_fino_congelada.yaml` (commit `35be810`, árbol limpio, en la
+VM; `hash_config` 6a459c0): `runs/20261218T160439Z_prod_e005_gamma0_fino_congelada`, IQL γ = 0 y β = 10 hasta 8.000
+pasos, 3 semillas, 10 pueblos de test. Los modelos son idénticos bit a bit a los checkpoints de 8.000 pasos de la
+validación, y las referencias (criterio, `criterio_e0`, azar, oráculo) dan lo mismo pueblo por pueblo que en
+`prod_e005_fino_congelada`. Tabla en `outputs/results/e43_gamma_test.csv` (pareada entre corridas con
+`diferencia_pareada`).
+
+| `iql_argmax_q_sin_revisita` | γ = 0,98 | γ = 0 | Δ (γ = 0 − γ = 0,98) |
+|---|---:|---:|---:|
+| Aciertos | 36,5 % | 38,4 % | **+1,9 ± 0,7** |
+| Infractores distintos | 88,6 | 89,6 | +1,0 ± 1,8 |
+| Tramos encontrados | 39,8 % | 41,6 % | **+1,8 ± 0,6** |
+| Resultado neto (no pre-registrado) | −34,59 M | −34,01 M | +0,58 M ± 0,31 M |
+
+- **Confirmado en test: mirar varias semanas no suma.** IQL de un paso acierta 1,9 ± 0,7 puntos más y encuentra 1,8 ±
+  0,6 puntos más de los tramos de robo. En infractores distintos no hay diferencia. En validación había dado +1,4 ±
+  0,7. La greedy y la muestreada de π no cambian (−0,3 ± 0,3 y −0,1 ± 0,6).
+- No pre-registrado, como referencia: IQL con γ = 0 contra el GBM con soporte elegido acierta −2,2 ± 1,1 puntos y
+  encuentra +7,7 ± 2,5 infractores distintos, con el neto empatado (+0,01 M ± 0,68 M). La brecha de aciertos con el GBM
+  se achica de 4,1 a 2,2 puntos.
+- **Para el informe (§5.3):** la respuesta a "¿hace falta RL de varios pasos?" es que no, en este simulador. Lo que
+  aporta IQL es aprender dentro del soporte del historial y ordenar las casas por su Q; con `reponer_ladrones` una
+  inspección no cambia cuántos ladrones habrá después, y el valor de largo plazo que queda (información) no alcanza
+  para que el horizonte sume.
