@@ -2589,3 +2589,50 @@ Comparaciones pre-registradas (diferencia ± IC95 pareado por pueblo; resultado 
 - Para el producto: con la evidencia de hoy los dos motores sirven y rinden parecido. El GBM con soporte es el más simple
   de entrenar y de operar (CPU, minutos). IQL encuentra más infractores distintos y explica sus elecciones con el mismo
   método. La comparación definitiva en producción (`prod_e005`, 5 %) sale de la tanda "fino" (#61, #62).
+
+### 2026-12-18 — Despliegue simulado por rondas (#47, parte 2): método
+
+La ronda 0 ajusta en los 40 pueblos de `prod_e005` (1000–1039). Se usan tres semillas de modelo para
+IQL `argmax_q_sin_revisita` y GBM `prob_sin_revisita`, cada uno con ε = 0 y ε = 0,05. Los empates
+se resuelven por índice para que la propensión base sea 1 en la elegida. El azar de la mezcla tiene semilla
+fija por pueblo y puede elegir cualquiera de las casas disponibles esa semana, incluidas las que posterga
+la regla sin revisita. Cada ronda usa la política de la ronda anterior durante dos años en 40 pueblos nuevos,
+suma los episodios al historial de ese brazo y reentrena desde cero. Las semillas de los pueblos nuevos son
+comunes a todos los brazos de la ronda (2000–2119 en total).
+
+Cada estrategia tiene dos controles a ε = 0 en validación. Uno conserva el modelo y el historial de la ronda 0.
+El otro reentrena con 40 pueblos más por ronda, generados por el criterio de producción con ε = 0,05 sobre las
+mismas semillas nuevas. Así se compara el efecto de aprender de las visitas propias con el de tener más datos.
+En la ronda 0 cada estrategia y semilla comparte un único modelo entre los brazos. IQL usa una cantidad fija de
+pasos a elegir con el corte de validación de `prod_e005_fino` antes de la corrida completa. El GBM usa los
+hiperparámetros de `clasificador_prod_e005.yaml`.
+
+**Desvíos del issue.** Todas las rondas se evalúan en los diez pueblos de validación (1040–1049), según #62.
+El test se mira una sola vez, con la configuración congelada. Después de #63 y #76 las candidatas para el producto
+son el GBM y el argmax de Q de IQL, en lugar de la logística por valor y la política muestreada de IQL del issue.
+
+**Medición.** Se registran aciertos, infractores distintos y recompensa económica total. Las diferencias parean cada
+pueblo con `criterio_e0` y con la ronda 0 de la misma estrategia, con la misma semilla y ε de evaluación.
+La primera caída es la primera ronda cuya diferencia media de aciertos contra el criterio es negativa.
+Para estimar cobertura se ajusta el logit condicional de #47 con las features crudas y ε libre. Se toma una semana
+sorteada por mitad del episodio en cada pueblo del historial acumulado y se conservan todas las visitas de esas
+semanas. Ajustar sobre las 104 semanas de los 160 pueblos de un brazo llevaría a considerar más de 33 millones
+de alternativas casa-semana en cada pasada del optimizador. La cobertura cuenta qué fracción de las acciones
+realmente tomadas en validación supera la propensión estimada de 5 × 10⁻⁵. El criterio y el control congelado usan
+el ajuste de cobertura inicial.
+
+**Costo.** Con 5.000 pasos fijos son 30 ajustes de IQL (150.000 pasos) y 30 de GBM.
+Hay 1.560 episodios nuevos (1.440 propios y 120 del criterio, compartidos), 670 episodios de evaluación
+y 40 ajustes de logit. A 40 ms por paso de IQL por proceso, la referencia de `docs/tanda-gpu.md`, el
+entrenamiento de IQL solo suma unos 50 min de pared con dos procesos ocupados. Extrapolar la recolección
+y la validación del humo en CPU por cantidad de episodios da unos 20 min más con dos procesos, antes
+del GBM, la carga de historiales y los logits completos. El tiempo depende de la GPU, la concurrencia y
+el corte elegido. El humo tardó 5 min 24 s en CPU con un proceso, una semilla de modelo, dos pueblos de
+ajuste, dos nuevos, diez de validación y 200 pasos de IQL por ajuste. La corrida guarda los tiempos por
+etapa en `runs/*_bucle_despliegue/tiempos.csv`.
+
+El comando de la VM se ejecuta desde la raíz con `prod_e005` ya generado.
+
+```sh
+PYTHONPATH=src python scripts/bucle_despliegue.py --config configs/bucle_despliegue.yaml
+```
