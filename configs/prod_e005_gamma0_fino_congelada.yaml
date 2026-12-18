@@ -1,0 +1,43 @@
+# Config congelada de IQL con γ = 0 (#43), elegida en la validación de runs/20261218T032914Z_prod_e005_gamma0_fino
+# (commit 067bc35, en la VM con GPU). Se mira test una sola vez, para comparar contra prod_e005_fino_congelada.yaml:
+#   python scripts/entrenar_pueblo.py --config configs/prod_e005_gamma0_fino_congelada.yaml --split test
+# Política: iql_argmax_q_sin_revisita, reentrenada hasta su corte (8.000 pasos, 37,4 % de aciertos en validación).
+# β = 10: el argmax de Q no depende de β. Lo demás, igual que prod_e005_gamma0_fino.yaml.
+nombre: prod_e005_gamma0_fino_congelada
+historial: data/processed/historial/prod_e005
+congelada: true
+pueblos_validacion: 10
+recompensa: simple
+semillas: [0, 1, 2]
+dispositivo: cuda      # la tanda corre en la máquina con GPU; en la Mac se prueba con --dispositivo cpu
+hilos: 2
+trabajos: 3
+entrenamiento:
+  pasos: 8000
+  tam_lote: 64
+  cada: 500
+  cada_checkpoint: null
+  truncar_final: true    # #59: en producción no hay final
+  gamma_entre_semanas: 0.0   # γ del último paso de cada semana (null = el del historial, 0,98)
+  gamma_dentro_semana: 0.0   # γ de los demás pasos (null = el del historial, 1)
+normalizacion:         # las 14 features del pueblo de producción (tipos de TIPOS_PUEBLO)
+  consumo_facturado_kwh: log_z
+  consumo_facturado_promedio_transformador_kwh: log_z
+  visitada_esta_semana: identidad
+  denuncia_semana: identidad
+  antecedente_positivo: identidad
+  tasa_hallazgos_zona: z
+  balance_transformador_kwh: z
+  balance_disponible: identidad
+  inspeccion_sin_hallazgo_reciente: identidad
+  cambio_consumo_propio: log_z
+  denuncias_4_semanas: identidad
+  denuncias_12_semanas: identidad
+  anios_desde_hallazgo: identidad
+  inspecciones_previas: identidad
+metodos:
+  iql: {tipo: iql, tau: 0.7, beta: 10.0, pasos: 8000}  # corte de iql_argmax_q_sin_revisita
+evaluacion:
+  modos: [greedy, muestreada]
+  pueblos_test: null
+  sin_revisita: true
