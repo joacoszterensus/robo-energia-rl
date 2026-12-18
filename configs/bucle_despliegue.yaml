@@ -12,7 +12,7 @@ epsilons: [0.0, 0.05]
 estrategias:
   iql: argmax_q_sin_revisita
   gbm: prob_sin_revisita
-pasos: 5000  # Fijar con el corte de validación de prod_e005_fino antes de la corrida completa.
+pasos: 4000  # Corte de iql_argmax_q_sin_revisita en la validación de prod_e005_fino (#62).
 trabajos: 2  # Procesos de entrenamiento, generación o evaluación. Ajustar según RAM y VRAM.
 dispositivo: cuda
 hilos: 2

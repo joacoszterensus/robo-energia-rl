@@ -2603,8 +2603,8 @@ comunes a todos los brazos de la ronda (2000–2119 en total).
 Cada estrategia tiene dos controles a ε = 0 en validación. Uno conserva el modelo y el historial de la ronda 0.
 El otro reentrena con 40 pueblos más por ronda, generados por el criterio de producción con ε = 0,05 sobre las
 mismas semillas nuevas. Así se compara el efecto de aprender de las visitas propias con el de tener más datos.
-En la ronda 0 cada estrategia y semilla comparte un único modelo entre los brazos. IQL usa una cantidad fija de
-pasos a elegir con el corte de validación de `prod_e005_fino` antes de la corrida completa. El GBM usa los
+En la ronda 0 cada estrategia y semilla comparte un único modelo entre los brazos. IQL usa 4.000 pasos fijos, el
+corte de validación de `iql_argmax_q_sin_revisita` en `prod_e005_fino`. El GBM usa los
 hiperparámetros de `clasificador_prod_e005.yaml`.
 
 **Desvíos del issue.** Todas las rondas se evalúan en los diez pueblos de validación (1040–1049), según #62.
@@ -2621,10 +2621,10 @@ de alternativas casa-semana en cada pasada del optimizador. La cobertura cuenta 
 realmente tomadas en validación supera la propensión estimada de 5 × 10⁻⁵. El criterio y el control congelado usan
 el ajuste de cobertura inicial.
 
-**Costo.** Con 5.000 pasos fijos son 30 ajustes de IQL (150.000 pasos) y 30 de GBM.
+**Costo.** Con 4.000 pasos fijos son 30 ajustes de IQL (120.000 pasos) y 30 de GBM.
 Hay 1.560 episodios nuevos (1.440 propios y 120 del criterio, compartidos), 670 episodios de evaluación
 y 40 ajustes de logit. A 40 ms por paso de IQL por proceso, la referencia de `docs/tanda-gpu.md`, el
-entrenamiento de IQL solo suma unos 50 min de pared con dos procesos ocupados. Extrapolar la recolección
+entrenamiento de IQL solo suma unos 40 min de pared con dos procesos ocupados. Extrapolar la recolección
 y la validación del humo en CPU por cantidad de episodios da unos 20 min más con dos procesos, antes
 del GBM, la carga de historiales y los logits completos. El tiempo depende de la GPU, la concurrencia y
 el corte elegido. El humo tardó 5 min 24 s en CPU con un proceso, una semilla de modelo, dos pueblos de
