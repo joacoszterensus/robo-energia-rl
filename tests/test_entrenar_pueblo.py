@@ -417,7 +417,7 @@ def test_reevaluar_una_corrida_de_test_exige_el_mismo_split(tmp_path, escribir_h
 
 
 def _configs_de_produccion():
-    return sorted((RAIZ / "configs").glob("prod_*.yaml"))
+    return sorted(r for r in (RAIZ / "configs").glob("prod_*.yaml") if not r.stem.endswith("_congelada"))
 
 
 def test_configs_de_produccion_son_coherentes():
@@ -441,6 +441,24 @@ def test_configs_de_produccion_son_coherentes():
         for params in config["metodos"].values():
             assert "pasos" not in params
             crear_metodo(params["tipo"], params, 14)
+
+
+def test_configs_congeladas_solo_cambian_lo_que_fija_el_protocolo():
+    """Una congelada (#62) es su config de validación con el corte como `pasos` de cada método y sin cortes."""
+    congeladas = sorted((RAIZ / "configs").glob("prod_*_congelada.yaml"))
+    assert congeladas
+    for ruta in congeladas:
+        config = yaml.safe_load(ruta.read_text(encoding="utf-8"))
+        original = yaml.safe_load((ruta.parent / ruta.name.replace("_congelada", "")).read_text(encoding="utf-8"))
+        assert config["congelada"] is True and config["entrenamiento"]["cada_checkpoint"] is None
+        assert "corte" not in config["entrenamiento"]
+        for nombre, params in config["metodos"].items():
+            assert params.pop("pasos") > 0, (ruta.name, nombre)
+            assert params == original["metodos"][nombre], (ruta.name, nombre)
+        for clave in ("nombre", "congelada", "dispositivo", "entrenamiento", "metodos"):
+            config.pop(clave)
+            original.pop(clave)
+        assert config == original, ruta.name
 
 
 def test_tanda_lanza_el_clasificador_con_su_script():

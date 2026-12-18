@@ -1,0 +1,44 @@
+# Config congelada de la variante de baja prevalencia (#76), elegida en la validación de
+# runs/20261217T223649Z_prod_baja_e005 (commit 7bdfbb4). Se mira test una sola vez:
+#   python scripts/entrenar_pueblo.py --config configs/prod_baja_e005_congelada.yaml --split test
+# Política elegida: iql_argmax_q_sin_revisita, reentrenada hasta su corte (3.000 pasos). BC hasta su corte (1.000)
+# como referencia. Lo demás, igual que prod_baja_e005.yaml.
+nombre: prod_baja_e005_congelada
+historial: data/processed/historial/baja_e005
+congelada: true
+pueblos_validacion: 10
+recompensa: simple
+semillas: [0, 1, 2]
+dispositivo: cpu       # 3.000 pasos: se reentrena en la Mac
+hilos: 2
+trabajos: 3
+entrenamiento:
+  pasos: 3000
+  tam_lote: 64
+  cada: 500
+  cada_checkpoint: null
+  truncar_final: true    # #59: en producción no hay final
+  gamma_entre_semanas: null   # null = el del historial (0,98)
+  gamma_dentro_semana: null   # null = el del historial (1)
+normalizacion:         # las 14 features del pueblo de producción (tipos de TIPOS_PUEBLO)
+  consumo_facturado_kwh: log_z
+  consumo_facturado_promedio_transformador_kwh: log_z
+  visitada_esta_semana: identidad
+  denuncia_semana: identidad
+  antecedente_positivo: identidad
+  tasa_hallazgos_zona: z
+  balance_transformador_kwh: z
+  balance_disponible: identidad
+  inspeccion_sin_hallazgo_reciente: identidad
+  cambio_consumo_propio: log_z
+  denuncias_4_semanas: identidad
+  denuncias_12_semanas: identidad
+  anios_desde_hallazgo: identidad
+  inspecciones_previas: identidad
+metodos:
+  bc: {tipo: bc, pasos: 1000}                          # corte de bc_greedy_sin_revisita y de bc_muestreada
+  iql: {tipo: iql, tau: 0.7, beta: 10.0, pasos: 3000}  # corte de iql_argmax_q_sin_revisita, la política elegida
+evaluacion:
+  modos: [greedy, muestreada]
+  pueblos_test: null
+  sin_revisita: true

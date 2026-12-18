@@ -14,6 +14,7 @@ from robo_energia.historial import (
     ConfigCriterio, CriterioActual, DatasetHistorial, cargar_pueblo, generar_pueblo, parametros_pueblo,
 )
 from robo_energia.metodos.clasificador import (
+    SOPORTES,
     DatasetSupervisado,
     PoliticaTopK,
     UMBRAL_SIMPLE,
@@ -491,7 +492,7 @@ def test_configs_de_clasificador_de_produccion_son_coherentes():
         historial = yaml.safe_load((RAIZ / "configs" / archivo).read_text(encoding="utf-8"))
         for variante in historial["variantes"]:
             historiales[variante] = historial
-    rutas = sorted((RAIZ / "configs").glob("clasificador_prod_*.yaml"))
+    rutas = sorted(r for r in (RAIZ / "configs").glob("clasificador_prod_*.yaml") if not r.stem.endswith("_congelada"))
     assert len(rutas) == 4
     primera = None
     for ruta in rutas:
@@ -506,6 +507,23 @@ def test_configs_de_clasificador_de_produccion_son_coherentes():
         if primera is None:
             primera = config
         assert config == primera, ruta.name
+
+
+def test_configs_de_clasificador_congeladas_llevan_un_valor_por_tipo():
+    """La congelada (#62) es la de validación con un solo valor por tipo de soporte, elegido en validación."""
+    congeladas = sorted((RAIZ / "configs").glob("clasificador_prod_*_congelada.yaml"))
+    assert congeladas
+    for ruta in congeladas:
+        config = yaml.safe_load(ruta.read_text(encoding="utf-8"))
+        original = yaml.safe_load((ruta.parent / ruta.name.replace("_congelada", "")).read_text(encoding="utf-8"))
+        assert config["congelada"] is True
+        soporte, grilla = config.pop("soporte"), original.pop("soporte")
+        assert set(soporte["bases"]) <= set(grilla["bases"])
+        for tipo in SOPORTES:
+            assert len(soporte[tipo]) == 1 and soporte[tipo][0] in grilla[tipo], (ruta.name, tipo)
+        config.pop("congelada")
+        original.pop("congelada")
+        assert config == original, ruta.name
 
 
 def test_soporte_con_varios_valores_no_corre_en_test(tmp_path, escribir_historial, monkeypatch):
