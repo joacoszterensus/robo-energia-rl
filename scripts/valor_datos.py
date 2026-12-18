@@ -5,6 +5,8 @@ Uso:
     python scripts/valor_datos.py base=runs/<base> sin_denuncia=runs/<sin_denuncia>
 
 Sin rutas explícitas toma la corrida completa más reciente de cada brazo en `runs/`.
+Las corridas de IQL de un brazo (`datos46_iql_<brazo>`, o `iql_<brazo>=RUTA`) suman sus políticas `iql_*` a
+las del clasificador del mismo brazo; las referencias (criterio, azar, oráculo) quedan las del clasificador.
 `dif_criterio` resta el criterio con el ε del historial del brazo y `dif_base` resta la
 misma política en base. La fila `criterio` del balance degradado mide cuánto cambió el
 acierto del propio criterio. Cada `ic95` es el margen ± de la diferencia pareada
@@ -38,6 +40,22 @@ def buscar_corridas(raiz: Path) -> dict[str, Path]:
     return {brazo: ultimas[brazo][1] for brazo in sorted(ultimas, key=lambda b: (b != "base", b))}
 
 
+def unir_iql(metricas: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    """Suma las políticas `iql_*` de cada corrida `iql_<brazo>` a las métricas del brazo."""
+    unidas = {brazo: m for brazo, m in metricas.items() if not brazo.startswith("iql_")}
+    for brazo, m in metricas.items():
+        if not brazo.startswith("iql_"):
+            continue
+        destino = brazo.removeprefix("iql_")
+        if destino not in unidas:
+            raise ValueError(f"{brazo}: falta la corrida del clasificador del brazo {destino}.")
+        propias = m[m["politica"].astype(str).str.startswith("iql_")]
+        if propias.empty:
+            raise ValueError(f"{brazo}: la corrida no tiene políticas iql_*.")
+        unidas[destino] = pd.concat([unidas[destino], propias], ignore_index=True)
+    return unidas
+
+
 def main(argv: list[str] | None = None) -> pd.DataFrame:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("corridas", nargs="*", metavar="BRAZO=RUTA", help="rutas a las carpetas de corrida")
@@ -56,7 +74,7 @@ def main(argv: list[str] | None = None) -> pd.DataFrame:
 
     try:
         metricas = {brazo: pd.read_csv(ruta / "metricas.csv") for brazo, ruta in rutas.items()}
-        tabla = tabla_valor_datos(metricas)
+        tabla = tabla_valor_datos(unir_iql(metricas))
     except (OSError, ValueError) as error:
         parser.error(str(error))
     args.salida.parent.mkdir(parents=True, exist_ok=True)

@@ -254,3 +254,23 @@ def test_configs_de_datos46_son_coherentes():
     actual = parametros_pueblo(produccion, CONFIGS.parent, "prod_e005")
     esperado = dict(actual, n_transformadores=20, casas_por_transformador=100, ruido_balance_relativo=0.05)
     assert parametros_pueblo(degradado, CONFIGS.parent, "prod_degradado_e005") == esperado
+
+
+def test_configs_de_iql_de_datos46_cambian_solo_el_brazo():
+    """#46 con IQL: prod_e005_fino con solo IQL a 4.000 pasos y la misma máscara, tamaño o historial que el clasificador."""
+    fino = registro.cargar_config(CONFIGS / "prod_e005_fino.yaml")
+    for ruta in sorted(CONFIGS.glob("datos46_iql_*.yaml")):
+        brazo = ruta.stem.removeprefix("datos46_iql_")
+        config = registro.cargar_config(ruta)
+        clasificador = registro.cargar_config(CONFIGS / f"datos46_{brazo}.yaml")
+        assert config["nombre"] == f"datos46_iql_{brazo}" and config["congelada"] is False
+        assert config["metodos"] == {"iql": fino["metodos"]["iql"]}
+        sin_corte = {k: v for k, v in fino["entrenamiento"].items() if k != "corte"}
+        assert config["entrenamiento"] == dict(sin_corte, pasos=4000, cada_checkpoint=None)
+        assert config["historial"] == clasificador["historial"]
+        assert config.get("pueblos_ajuste") == clasificador.get("pueblos_ajuste")
+        assert config["normalizacion"] == clasificador["normalizacion"]
+        assert config["evaluacion"] == dict(fino["evaluacion"], modos=["greedy"])
+        for clave in ("pueblos_validacion", "recompensa", "semillas", "dispositivo", "hilos", "trabajos"):
+            assert config[clave] == fino[clave], clave
+    assert len(list(CONFIGS.glob("datos46_iql_*.yaml"))) == 9

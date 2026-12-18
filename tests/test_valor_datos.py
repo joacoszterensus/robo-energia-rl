@@ -72,3 +72,37 @@ def test_valor_datos_lee_rutas_explicitas_o_la_corrida_completa_mas_reciente(tmp
     assert pd.read_csv(salida)["aciertos_pct_media"].to_list() == [30]
     main([f"base={raiz / (fecha + '_datos46_base')}", "--salida", str(salida)])
     assert pd.read_csv(salida)["aciertos_pct_media"].to_list() == [10]
+
+
+def test_valor_datos_suma_iql_al_brazo_y_deja_las_referencias_del_clasificador(tmp_path):
+    raiz = tmp_path / "runs"
+    fecha = "20261218T160000Z"
+    for nombre, filas in (
+        ("datos46_base", [_fila("criterio", p, 10) for p in range(1, 4)]
+         + [_fila(POLITICA, p, 12, 0) for p in range(1, 4)]),
+        ("datos46_iql_base", [_fila("criterio", p, 99) for p in range(1, 4)]
+         + [_fila("iql_argmax_q_sin_revisita", p, 14 + p, s) for p in range(1, 4) for s in (0, 1)]),
+    ):
+        ruta = raiz / f"{fecha}_{nombre}"
+        ruta.mkdir(parents=True)
+        pd.DataFrame(filas).to_csv(ruta / "metricas.csv", index=False)
+        (ruta / "resumen.csv").touch()
+    salida = tmp_path / "tabla.csv"
+    tabla = main(["--raiz-runs", str(raiz), "--salida", str(salida)]).set_index(["brazo", "politica"])
+
+    assert set(tabla.index.get_level_values("brazo")) == {"base"}
+    assert tabla.loc[("base", "criterio"), "aciertos_pct_media"] == 10
+    iql = tabla.loc[("base", "iql_argmax_q_sin_revisita")]
+    assert iql["aciertos_pct_media"] == 16 and iql["aciertos_pct_dif_criterio"] == 6
+    assert iql["aciertos_pct_n_pueblos_criterio"] == 3
+
+
+def test_valor_datos_rechaza_iql_sin_el_clasificador_del_brazo(tmp_path):
+    ruta = tmp_path / "iql"
+    ruta.mkdir()
+    pd.DataFrame([_fila("iql_greedy", 1, 5, 0)]).to_csv(ruta / "metricas.csv", index=False)
+    base = tmp_path / "base"
+    base.mkdir()
+    pd.DataFrame([_fila("criterio", 1, 5)]).to_csv(base / "metricas.csv", index=False)
+    with pytest.raises(SystemExit):
+        main([f"base={base}", f"iql_sin_balance={ruta}", "--salida", str(tmp_path / "t.csv")])

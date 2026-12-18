@@ -1,0 +1,41 @@
+# #46 con IQL. El modelo no recibe el balance del transformador. El criterio sí lo usa.
+# Igual que prod_e005_fino.yaml salvo: solo IQL, 4.000 pasos sin cortes (el corte de validación de producción,
+# como los hiperparámetros fijos del clasificador en sus brazos) y solo el modo greedy además de argmax_q.
+nombre: datos46_iql_sin_balance
+historial: data/processed/historial/prod_e005
+congelada: false
+pueblos_validacion: 10
+recompensa: simple
+semillas: [0, 1, 2]
+dispositivo: cuda      # la tanda corre en la máquina con GPU; en la Mac se prueba con --dispositivo cpu
+hilos: 2
+trabajos: 3
+entrenamiento:
+  pasos: 4000            # corte de iql_argmax_q_sin_revisita en prod_e005_fino, fijo en todos los brazos
+  tam_lote: 64
+  cada: 500
+  cada_checkpoint: null
+  truncar_final: true    # #59: en producción no hay final
+  gamma_entre_semanas: null   # null = el del historial (0,98)
+  gamma_dentro_semana: null   # null = el del historial (1)
+normalizacion:         # las 14 features del pueblo de producción (tipos de TIPOS_PUEBLO)
+  consumo_facturado_kwh: log_z
+  consumo_facturado_promedio_transformador_kwh: log_z
+  visitada_esta_semana: identidad
+  denuncia_semana: identidad
+  antecedente_positivo: identidad
+  tasa_hallazgos_zona: z
+  balance_transformador_kwh: oculta
+  balance_disponible: oculta
+  inspeccion_sin_hallazgo_reciente: identidad
+  cambio_consumo_propio: log_z
+  denuncias_4_semanas: identidad
+  denuncias_12_semanas: identidad
+  anios_desde_hallazgo: identidad
+  inspecciones_previas: identidad
+metodos:
+  iql: {tipo: iql, tau: 0.7, beta: 10.0}
+evaluacion:
+  modos: [greedy]      # IQL suma argmax_q siempre
+  pueblos_test: null
+  sin_revisita: true
