@@ -3176,9 +3176,9 @@ Con ε = 0,05, el Δ es contra la ronda 0 con ε = 0,05 (35,96 % el GBM y 35,29 
   El GBM gana casi todo en la primera ronda (+4,4 ± 1,1) y después se estabiliza. IQL mejora desde la segunda.
 - **Es aprender de las visitas propias, no tener más datos.** Sumar la misma cantidad de episodios del criterio casi
   no mueve a ninguno de los dos. Una hipótesis, no verificada, es que las visitas propias concentran los positivos donde
-  decide la política. El historial del criterio no cubre esa región: la cobertura del criterio y del congelado queda en
-  16–24 %, y la de los brazos propios llega a ≈ 100 % porque el logit se ajusta sobre un historial que incluye sus
-  visitas.
+  decide la política. El historial del criterio cubre bien sus propias visitas (cobertura ≈ 99 %), pero no las de los
+  modelos. Las del congelado y del control con más datos del criterio quedan en 16–24 % en promedio. La de los brazos
+  propios llega a ≈ 100 % porque el logit se ajusta sobre un historial que incluye sus visitas.
 - **El GBM aprovecha más el bucle que IQL.** En la ronda 0 empataban en aciertos. En la ronda 3 el GBM acierta 3,3
   puntos más y la ventaja de IQL en infractores distintos baja de 11,3 a 3,4.
 - **La frase para el informe: mandar 1 de cada 20 visitas al azar cuesta 0,66 hallazgos cada 100 visitas (parte 1)
