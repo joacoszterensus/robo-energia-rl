@@ -3344,8 +3344,8 @@ los tres) y a los 20.000 pasos, con el crítico convergido. Δ aciertos ± IC95 
 | τ 0,9 | 33,5 % | −1,1 ± 0,6 | 32,5 % | −1,0 ± 0,5 | −1,4 ± 1,0 |
 
 Ninguna variante con λ 0,05 alcanza a la elegida (τ 0,7, λ 0,005, 4.000 pasos, 36,0 %): en el corte quedan entre −0,9
-y −2,6 puntos, y a 20.000 pasos entre −2,2 y −3,6. La π (`greedy_sin_revisita`) no se mueve con τ: ±0,3 puntos en
-todos los casos.
+y −2,6 puntos, y a 20.000 pasos entre −2,2 y −3,6. La π (`greedy_sin_revisita`) no se mueve con τ: ±0,3 puntos contra
+τ 0,7 con λ 0,05 en el mismo paso.
 
 **Subestimación (E2, primera semana, modelo de 20.000 pasos):**
 
