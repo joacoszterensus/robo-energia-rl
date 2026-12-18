@@ -17,6 +17,7 @@ from robo_energia.historial import PUEBLOS_VALIDACION, splits_efectivos  # noqa:
 from robo_energia.motivos import (  # noqa: E402
     REFERENCIA, MotivoVisita, cargar_politica, explicar_semana, postergadas_por_memoria,
 )
+from robo_energia.motivos_red import MODOS, ModeloRed, cargar_modelo_red  # noqa: E402
 from robo_energia.registro import cargar_config  # noqa: E402
 
 _COLUMNAS = ("pueblo", "semana", *(campo.name for campo in fields(MotivoVisita)), "hallazgo")
@@ -30,10 +31,13 @@ def visitas_de_validacion(politica, manifiesto: dict, semillas: list[int], n_ref
         obs = pueblo.reset(semilla)
         done = False
         while not done:
-            visitas = explicar_semana(
-                politica, obs.features, pueblo.nombres_features, obs.disponibles, obs.visitas_restantes,
-                n_referencia=n_referencia, postergadas=postergadas_por_memoria(politica, obs.features),
-            )
+            if isinstance(politica, ModeloRed):
+                visitas = politica.explicar(obs, n_referencia=n_referencia)
+            else:
+                visitas = explicar_semana(
+                    politica, obs.features, pueblo.nombres_features, obs.disponibles, obs.visitas_restantes,
+                    n_referencia=n_referencia, postergadas=postergadas_por_memoria(politica, obs.features),
+                )
             for visita in visitas:
                 obs, _, _, done, info = pueblo.step(visita.casa)
                 yield {"pueblo": semilla, "semana": info["semana"], **vars(visita), "hallazgo": info["hallazgo"]}
@@ -71,25 +75,38 @@ def guardar_resultados(ruta: Path, filas: list[dict], semillas: list[int], n_ref
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("modelo", type=Path, help="archivo .joblib de un entrenamiento propio")
+    parser.add_argument("modelo", type=Path, help="archivo .joblib o .pt de un entrenamiento propio")
     parser.add_argument("manifiesto", type=Path, help="manifiesto.yaml del historial")
     parser.add_argument("--variante", help="variante del archivo de modelos (por defecto prob)")
+    parser.add_argument("--modo", choices=MODOS, help="puntaje del .pt (por defecto argmax_q para IQL y greedy para BC)")
     parser.add_argument("--pueblos-validacion", type=int, default=PUEBLOS_VALIDACION,
                         help="cantidad reservada para validación al final del historial de entrenamiento")
     parser.add_argument("--pueblos", type=int, help="solo los primeros N pueblos de validación")
     parser.add_argument("--referencia", type=int, default=REFERENCIA, help="cantidad de candidatas después del corte")
     parser.add_argument("--salida", type=Path, default=RAIZ / "outputs" / "results", help="carpeta de los resultados")
+    parser.add_argument("--nombre-salida", help="nombre base para el CSV y el Markdown, sin extensión")
     args = parser.parse_args(argv)
     if args.referencia < 1 or (args.pueblos is not None and args.pueblos < 1):
         parser.error("--referencia y --pueblos deben ser mayores que cero.")
+    if args.nombre_salida is not None and Path(args.nombre_salida).name != args.nombre_salida:
+        parser.error("--nombre-salida debe ser un nombre de archivo.")
 
     try:
         manifiesto = cargar_config(args.manifiesto)
         semillas = splits_efectivos(manifiesto, args.pueblos_validacion)["validacion"][:args.pueblos]
-        politica = cargar_politica(args.modelo, args.variante, manifiesto["features"])
+        if args.modelo.suffix == ".pt":
+            if args.variante is not None:
+                parser.error("--variante se usa con modelos .joblib.")
+            politica = cargar_modelo_red(args.modelo, args.modo, manifiesto["features"])
+            variante_base = politica.modo
+        else:
+            if args.modo is not None:
+                parser.error("--modo necesita un modelo .pt.")
+            politica = cargar_politica(args.modelo, args.variante, manifiesto["features"])
+            variante_base = politica.variante
         sufijo = "_sin_revisita" if politica.indice_memoria is not None else ""
-        variante = args.variante or f"{politica.variante}{sufijo}"
-        destino = args.salida / f"motivos_{args.modelo.stem}_{variante}"
+        variante = args.variante or f"{variante_base}{sufijo}"
+        destino = args.salida / (args.nombre_salida or f"motivos_{args.modelo.stem}_{variante}")
         with threadpool_limits(limits=1):
             filas = list(visitas_de_validacion(politica, manifiesto, semillas, args.referencia))
         guardar_resultados(destino, filas, semillas, args.referencia)

@@ -154,13 +154,14 @@ def _texto(grupo: str, casa: dict, referencia: dict, valores: dict) -> str:
 
 def explicar_semana(
     puntuador: Puntuador, features: NDArray, nombres: Sequence[str], disponibles: NDArray, k: int,
-    *, n_referencia: int = REFERENCIA, postergadas: NDArray | None = None,
+    *, n_referencia: int = REFERENCIA, postergadas: NDArray | None = None, puntajes_reales: NDArray | None = None,
 ) -> list[MotivoVisita]:
     """Explica las elegidas contra hasta N candidatas que siguen al top-k.
 
     Desempata por índice. Las postergadas se ordenan detrás de las demás y solo
     entran al top-k si queda lugar. La fidelidad vuelve a ubicar cada casa con su
     puntaje neutralizado, manteniendo fijos el resto del ranking y la elegibilidad.
+    Si ya se puntuó el pueblo completo, `puntajes_reales` los trae por índice de casa.
     """
     if k < 1 or n_referencia < 1:
         raise ValueError("La cantidad de visitas y de candidatas de referencia debe ser positiva.")
@@ -170,7 +171,7 @@ def explicar_semana(
     crudas = features[candidatas]
     if not np.issubdtype(crudas.dtype, np.floating):
         crudas = crudas.astype(np.float64)
-    puntajes = np.asarray(puntuador.puntajes(crudas))
+    puntajes = np.asarray(puntuador.puntajes(crudas)) if puntajes_reales is None else puntajes_reales[candidatas]
     prioridad = np.zeros(len(candidatas), dtype=bool) if postergadas is None else postergadas[candidatas]
     ranking = np.lexsort((candidatas, -puntajes, prioridad))
     elegidas, referencia = ranking[:k], ranking[k:k + n_referencia]

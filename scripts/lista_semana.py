@@ -19,6 +19,7 @@ from robo_energia.metodos.clasificador import PoliticaTopK  # noqa: E402
 from robo_energia.motivos import (  # noqa: E402
     REFERENCIA, cargar_politica, explicar_semana, postergadas_por_memoria,
 )
+from robo_energia.motivos_red import MODOS, ModeloRed, cargar_modelo_red  # noqa: E402
 from robo_energia.pueblo import Observacion  # noqa: E402
 from robo_energia.registro import cargar_config  # noqa: E402
 
@@ -44,18 +45,21 @@ class CriterioPorPuntaje(CriterioActual):
 
 
 def filas_lista(
-    datos: Exportacion, semana: date, criterio: CriterioPorPuntaje | PoliticaTopK, visitas: int,
+    datos: Exportacion, semana: date, criterio: CriterioPorPuntaje | PoliticaTopK | ModeloRed, visitas: int,
     *, calendario: Calendario = Calendario(), n_referencia: int = REFERENCIA,
 ) -> list[tuple]:
     """Devuelve hasta `visitas` recomendaciones en el orden del CSV de salida."""
     if visitas < 1:
         raise ValueError("La cantidad de visitas debe ser positiva.")
     obs = datos.observacion(semana, calendario=calendario, visitas=visitas)
-    postergadas = None if isinstance(criterio, CriterioPorPuntaje) else postergadas_por_memoria(criterio, obs.features)
-    explicadas = explicar_semana(
-        criterio, obs.features, NOMBRES_FEATURES_CONTRATO, obs.disponibles, visitas,
-        n_referencia=n_referencia, postergadas=postergadas,
-    )
+    if isinstance(criterio, ModeloRed):
+        explicadas = criterio.explicar(obs, n_referencia=n_referencia)
+    else:
+        postergadas = None if isinstance(criterio, CriterioPorPuntaje) else postergadas_por_memoria(criterio, obs.features)
+        explicadas = explicar_semana(
+            criterio, obs.features, NOMBRES_FEATURES_CONTRATO, obs.disponibles, visitas,
+            n_referencia=n_referencia, postergadas=postergadas,
+        )
     suministros = datos.suministros.iloc[[visita.casa for visita in explicadas]]
     return [
         (semana, orden, casa, zona, visita.puntaje, visita.motivo)
@@ -70,8 +74,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("carpeta", type=Path, help="carpeta con los CSV de la cooperativa")
     parser.add_argument("--semana", required=True, help="lunes de planificación (AAAA-MM-DD)")
     parser.add_argument("--visitas", type=int, default=3)
-    parser.add_argument("--modelo", type=Path, help="archivo .joblib de un entrenamiento propio")
+    parser.add_argument("--modelo", type=Path, help="archivo .joblib o .pt de un entrenamiento propio")
     parser.add_argument("--variante", help="variante del archivo de modelos (por defecto prob)")
+    parser.add_argument("--modo", choices=MODOS, help="puntaje del .pt (por defecto argmax_q para IQL y greedy para BC)")
     parser.add_argument("--referencia", type=int, default=REFERENCIA, help="cantidad de candidatas después del corte")
     parser.add_argument("--calendario", choices=("real", "simulador"), default="real")
     parser.add_argument("--fecha-base", default=FECHA_BASE.isoformat())
@@ -81,7 +86,13 @@ def main(argv: list[str] | None = None) -> None:
     try:
         semana = leer_fecha(args.semana)
         calendario = Calendario(args.calendario, leer_fecha(args.fecha_base))
-        if args.modelo is not None:
+        if args.modelo is not None and args.modelo.suffix == ".pt":
+            if args.variante is not None:
+                parser.error("--variante se usa con modelos .joblib.")
+            criterio = cargar_modelo_red(args.modelo, args.modo, NOMBRES_FEATURES_CONTRATO)
+        elif args.modo is not None:
+            parser.error("--modo necesita un modelo .pt.")
+        elif args.modelo is not None:
             criterio = cargar_politica(args.modelo, args.variante, NOMBRES_FEATURES_CONTRATO)
         else:
             if args.variante is not None:
