@@ -6,7 +6,7 @@ pueblo_base: configs/pueblo_produccion.yaml
 pueblo_overrides:
   anios: 2
   tasa_salida_ladrones: 0.0032051  # μ = 1/312 por semana
-  tasa_entrada_ladrones: 0.00037  # PROVISORIO hasta correr --calibrar-entrada
+  tasa_entrada_ladrones: 0.00035  # calibrado (#81): runs/20261218T214939Z_calibracion_entrada, media 5,07 %, final 5,18 %
 fuente_consumos: sintetica
 grupo_hogares: null
 semillas:
