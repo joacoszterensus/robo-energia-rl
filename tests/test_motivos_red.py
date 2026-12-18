@@ -71,6 +71,7 @@ def test_puntajes_reales_identicos_a_la_politica(tmp_path, tipo, pedido, modo):
     calculados = puntuador.puntajes(contrafactuales)
     gancho.remove()
     contexto, = resumenes
+    np.testing.assert_array_equal(cargado.puntajes_foto(obs), puntuador.puntajes_reales)
     with torch.no_grad():
         casas = torch.from_numpy(normalizador.aplicar(contrafactuales))[None]
         por_casa = cargado.red.resumen.phi(casas)

@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 import numpy as np
 from numpy.typing import NDArray
@@ -10,6 +11,12 @@ from .motivos import Puntuador
 from .pueblo import Observacion, no_inspeccionar
 
 ESTRATEGIAS = ("libre", "zona", "barrido")
+
+
+class PuntuadorDeFoto(Protocol):
+    """Puntúa todas las casas mirando el pueblo entero (IQL y BC usan un resumen del pueblo como contexto)."""
+
+    def puntajes_foto(self, obs: Observacion) -> NDArray: ...
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -116,7 +123,7 @@ class PoliticaJornada:
     """Arma un plan con la foto del primer paso y emite sus acciones en orden."""
 
     def __init__(
-        self, puntuador: Puntuador, nombres_features: Sequence[str], config: ConfigJornada,
+        self, puntuador: Puntuador | PuntuadorDeFoto, nombres_features: Sequence[str], config: ConfigJornada,
         estrategia: str, *, umbral_barrido_kwh: float = 200, indice_memoria: int | None = None,
         rng: np.random.Generator | None = None,
     ) -> None:
@@ -157,7 +164,10 @@ class PoliticaJornada:
         if not candidatas.size:
             return PlanJornada(())
         puntajes = np.empty(obs.disponibles.size)
-        puntajes[candidatas] = self._puntuador.puntajes(obs.features[candidatas])
+        if hasattr(self._puntuador, "puntajes_foto"):
+            puntajes[candidatas] = np.asarray(self._puntuador.puntajes_foto(obs))[candidatas]
+        else:
+            puntajes[candidatas] = self._puntuador.puntajes(obs.features[candidatas])
         if self._rng is not None:
             candidatas = self._rng.permutation(candidatas)
         ranking = candidatas[np.argsort(-puntajes[candidatas], kind="stable")]

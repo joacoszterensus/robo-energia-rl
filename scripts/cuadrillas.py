@@ -17,14 +17,53 @@ from robo_energia.evaluacion import diferencia_pareada, fabrica_de_pueblos, medi
 from robo_energia.historial import CriterioActual, config_criterio_de, splits_efectivos  # noqa: E402
 from robo_energia.metodos.comun import rng_desempate  # noqa: E402
 from robo_energia.motivos import cargar_politica  # noqa: E402
+from robo_energia.motivos_red import ModeloRed, cargar_modelo_red  # noqa: E402
+from robo_energia.pueblo import Observacion  # noqa: E402
 from robo_energia.registro import cargar_config, guardar_csv  # noqa: E402
 
 MODELOS = RAIZ.parent / "elec-datos/runs/20261217T224627Z_datos46_base/modelos"
+# IQL de un paso (γ = 0, #43), congelado: su Q se ajusta a la recompensa inmediata y da una probabilidad.
+MODELOS_IQL = RAIZ / "runs/vm/PENDIENTE_prod_e005_gamma0_fino_congelada/modelos"
+# r_simple de pueblo.py: +1 con hallazgo y −0,1 sin hallazgo.
+R_HALLAZGO, R_SIN_HALLAZGO = 1.0, -0.1
 HISTORIAL = RAIZ / "data/processed/historial/prod_e005"
 VARIANTES = {"logistica": "valor_sin_revisita", "gbm": "prob_sin_revisita"}
 UMBRALES = (0, 100, 200, 400, 800)  # SUPUESTO: grilla en kWh del último mes cerrado.
 METRICAS = ("visitas", "hallazgos", "cobro_kwh", "saldo_ars", "infractores_distintos")
 OPERATIVAS = ("cambios_zona", "unidades_jornada", "jornadas_barridas")
+
+
+class IQLComoProbabilidad:
+    """Probabilidad de hallazgo estimada con la Q de IQL de un paso, con el cupo del historial como contexto.
+
+    La mochila de `zona` suma puntajes, así que necesita un valor por visita. La Q de γ = 0.98 es valor futuro con
+    una base común a todas las casas: la suma premia la cantidad de visitas. Con γ = 0 y la recompensa simple, la Q
+    se ajusta por MSE a r_simple, así que Q ≈ 1,1·P − 0,1 y P̂ = (Q + 0,1) / 1,1, recortada a [0, 1].
+    La red se entrenó con 3 lugares por semana; el cupo de la foto se recorta a 3 al puntuar (SUPUESTO).
+    """
+
+    indices_ocultos = ()
+
+    def __init__(self, modelo: ModeloRed, cupo: int) -> None:
+        self.modelo = modelo
+        self.cupo = cupo
+        self.indice_memoria = modelo.indice_memoria
+
+    def puntajes_foto(self, obs: Observacion) -> np.ndarray:
+        visitas = min(obs.visitas_restantes, self.cupo)
+        q = self.modelo.puntajes_foto(Observacion(obs.features, obs.disponibles, visitas))
+        return np.clip((q - R_SIN_HALLAZGO) / (R_HALLAZGO - R_SIN_HALLAZGO), 0.0, 1.0)
+
+
+def revisar_iql_de_un_paso(modelos: Path) -> None:
+    """La conversión a probabilidad solo vale para IQL con γ = 0 y la recompensa simple sin escalar."""
+    config = cargar_config(modelos.parent / "config.yaml")
+    entrenamiento = config["entrenamiento"]
+    if (
+        entrenamiento.get("gamma_entre_semanas") != 0 or entrenamiento.get("gamma_dentro_semana") != 0
+        or config.get("recompensa") != "simple" or config.get("escala_recompensa", 1.0) != 1.0
+    ):
+        raise ValueError(f"{modelos.parent.name}: IQL tiene que ser de un paso (γ = 0) con la recompensa simple.")
 
 
 def evaluar_pueblo(crear, politica, config: ConfigJornada, datos: dict) -> tuple[list[dict], dict]:
@@ -89,7 +128,7 @@ def resumir(pueblos: list[dict]) -> tuple[list[dict], list[dict]]:
 
 def escribir_md(
     destino: Path, resumen: list[dict], diferencias: list[dict], config: ConfigJornada,
-    capacidad: int, pueblos: list[int], semillas_modelo: list[int], modelos: Path,
+    capacidad: int, pueblos: list[int], semillas_modelo: list[int], modelos: Path, modelos_iql: Path | None = None,
 ) -> None:
     def numero(valor: float, decimales: int = 1, *, signo: bool = False) -> str:
         return format(valor, f"{'+' if signo else ''},.{decimales}f").translate(str.maketrans(",.", ".,"))
@@ -108,7 +147,9 @@ def escribir_md(
         "",
         f"Validación de `prod_e005`. Pueblos {', '.join(map(str, pueblos))}. "
         f"Semillas de los modelos {', '.join(map(str, semillas_modelo))}. "
-        f"Modelos en `{modelos.parent.name}/{modelos.name}`.",
+        f"Modelos en `{modelos.parent.name}/{modelos.name}`"
+        + (f" e IQL de un paso en `{modelos_iql.parent.name}/{modelos_iql.name}` (P̂ = (Q + 0,1) / 1,1, cupo 3)."
+           if modelos_iql else "."),
         "",
         f"SUPUESTOS. {config.transformadores_por_zona} transformadores contiguos por zona, "
         f"{config.casas_por_transformador} casas por transformador, {config.presupuesto_jornada} unidades "
@@ -182,6 +223,11 @@ def correr(args: argparse.Namespace) -> None:
         for semilla in args.semillas_modelo:
             modelo = cargar_politica(args.modelos / f"{tipo}_s{semilla}.joblib", variante, nombres)
             puntuadores.append((tipo, semilla, modelo))
+    if args.modelos_iql is not None:
+        revisar_iql_de_un_paso(args.modelos_iql)
+        for semilla in args.semillas_modelo:
+            modelo = cargar_modelo_red(args.modelos_iql / f"iql_s{semilla}.pt", "argmax_q", nombres)
+            puntuadores.append(("iql", semilla, IQLComoProbabilidad(modelo, parametros["visitas_por_semana"])))
 
     estrategias = [("referencia_3", None), ("libre", None), ("zona", None)]
     estrategias += [("barrido", umbral) for umbral in args.umbrales_barrido_kwh]
@@ -198,7 +244,13 @@ def correr(args: argparse.Namespace) -> None:
                 crear = crear_jornada
                 if estrategia == "referencia_3":
                     crear = crear_referencia
-                    if semilla_modelo is not None:
+                    if tipo == "iql":
+                        # La lista de IQL sin restricciones: top-3 de la foto, sin traslados y sin revisitar.
+                        politica = PoliticaJornada(
+                            puntuador, nombres, replace(config, presupuesto_jornada=3, costo_traslado=0), "libre",
+                            indice_memoria=indice_memoria, rng=rng,
+                        )
+                    elif semilla_modelo is not None:
                         politica = replace(puntuador, rng=rng)
                     else:
                         # Una jornada libre de tres lugares y traslado gratis da el top-3 del criterio.
@@ -225,7 +277,7 @@ def correr(args: argparse.Namespace) -> None:
     guardar_csv(args.salida, jornadas + pueblos + resumen + diferencias)
     escribir_md(
         args.salida.with_suffix(".md"), resumen, diferencias, config, capacidad, semillas,
-        args.semillas_modelo, args.modelos,
+        args.semillas_modelo, args.modelos, args.modelos_iql,
     )
     print(f"{len(jornadas)} jornadas y {len(pueblos)} episodios en {args.salida}")
 
@@ -234,6 +286,8 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--historial", type=Path, default=HISTORIAL, help="carpeta del manifiesto prod_e005")
     parser.add_argument("--modelos", type=Path, default=MODELOS, help="carpeta con los modelos .joblib")
+    parser.add_argument("--modelos-iql", type=Path, default=MODELOS_IQL, help="carpeta con iql_s<semilla>.pt")
+    parser.add_argument("--sin-iql", action="store_const", const=None, dest="modelos_iql", help="sin IQL")
     parser.add_argument("--salida", type=Path, default=RAIZ / "outputs/results/cuadrillas.csv")
     parser.add_argument("--pueblos", type=int, help="usar los primeros N pueblos de validación para una prueba")
     parser.add_argument("--semillas-modelo", type=int, nargs="+", default=[0, 1, 2])

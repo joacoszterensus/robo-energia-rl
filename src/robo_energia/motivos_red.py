@@ -54,6 +54,10 @@ class ModeloRed:
                 return indice
         return None
 
+    def puntajes_foto(self, obs: Observacion) -> NDArray:
+        """Puntaje de cada casa con el pueblo entero como contexto: el mismo que usa la política."""
+        return PuntuadorRed(self.red, self.normalizador, obs).puntajes_reales
+
     def explicar(self, obs: Observacion, *, n_referencia: int = REFERENCIA) -> list[MotivoVisita]:
         """Explica el top-k de casas, postergando las visitas recientes sin hallazgo."""
         if not obs.disponibles.any():

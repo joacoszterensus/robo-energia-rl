@@ -116,3 +116,79 @@ def test_metricas_por_jornada_y_pueblo_cuentan_solo_visitas_hechas():
     for metrica in ("hallazgos", "cobro_kwh", "saldo_ars"):
         assert pueblo[metrica] == pytest.approx(sum(fila[metrica] for fila in jornadas))
     assert pueblo["infractores_distintos"] <= min(pueblo["hallazgos"], 1)
+
+
+class PuntajeConContexto:
+    """Puntúa cada casa contra el máximo del pueblo entero, también las no disponibles."""
+
+    def __init__(self):
+        self.fotos = []
+
+    def puntajes_foto(self, obs):
+        self.fotos.append(obs)
+        return obs.features[:, 0] - obs.features[:, 0].max() * obs.features[:, 1]
+
+    def puntajes(self, features):
+        raise AssertionError("Con puntajes_foto no se puntúan filas sueltas.")
+
+
+def test_puntuador_de_foto_recibe_el_pueblo_entero_y_ordena_las_disponibles():
+    config = ConfigJornada(casas_por_transformador=4, transformadores_por_zona=1, presupuesto_jornada=3)
+    puntuador = PuntajeConContexto()
+    politica = PoliticaJornada(puntuador, (), config, "libre")
+    obs = foto([(1, 0), (2, 0), (50, 1), (3, 0)], 2, [1, 1, 1, 0])
+
+    assert politica.elegir(obs) == 1
+    assert politica.plan.casas == (1, 0)
+    assert puntuador.fotos == [obs]
+
+
+def _script_cuadrillas():
+    ruta = Path(__file__).resolve().parent.parent / "scripts" / "cuadrillas.py"
+    espec = importlib.util.spec_from_file_location("cuadrillas_script", ruta)
+    modulo = importlib.util.module_from_spec(espec)
+    espec.loader.exec_module(modulo)
+    return modulo
+
+
+class QFija:
+    indice_memoria = 1
+
+    def __init__(self, q):
+        self.q = np.asarray(q, dtype=float)
+        self.cupos = []
+
+    def puntajes_foto(self, obs):
+        self.cupos.append(obs.visitas_restantes)
+        return self.q
+
+
+def test_iql_de_un_paso_pasa_q_a_probabilidad_con_el_cupo_del_historial():
+    script = _script_cuadrillas()
+    modelo = QFija([1.0, -0.1, 0.45, -0.5, 2.0])
+    puntuador = script.IQLComoProbabilidad(modelo, 3)
+
+    np.testing.assert_allclose(puntuador.puntajes_foto(foto([0] * 5, 6)), [1.0, 0.0, 0.5, 0.0, 1.0])
+    assert modelo.cupos == [3] and puntuador.indice_memoria == 1
+
+
+@pytest.mark.parametrize(("entrenamiento", "recompensa", "valido"), [
+    ({"gamma_entre_semanas": 0.0, "gamma_dentro_semana": 0.0}, "simple", True),
+    ({"gamma_entre_semanas": None, "gamma_dentro_semana": None}, "simple", False),
+    ({"gamma_entre_semanas": 0.0, "gamma_dentro_semana": None}, "simple", False),
+    ({"gamma_entre_semanas": 0.0, "gamma_dentro_semana": 0.0}, "cobro", False),
+])
+def test_solo_se_acepta_iql_de_un_paso_con_la_recompensa_simple(tmp_path, entrenamiento, recompensa, valido):
+    import yaml
+
+    script = _script_cuadrillas()
+    (tmp_path / "modelos").mkdir()
+    (tmp_path / "config.yaml").write_text(
+        yaml.safe_dump({"entrenamiento": entrenamiento, "recompensa": recompensa, "escala_recompensa": 1.0}),
+        encoding="utf-8",
+    )
+    if valido:
+        script.revisar_iql_de_un_paso(tmp_path / "modelos")
+    else:
+        with pytest.raises(ValueError, match="un paso"):
+            script.revisar_iql_de_un_paso(tmp_path / "modelos")
