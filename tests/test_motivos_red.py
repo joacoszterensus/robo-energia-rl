@@ -151,3 +151,40 @@ def test_motivos_con_checkpoint_en_validacion(tmp_path, checkpoint):
     assert {fila["pueblo"] for fila in filas} == {"1040"}
     assert len({fila["semana"] for fila in filas}) == 52
     assert "Fidelidad:" in csv_salida.with_suffix(".md").read_text(encoding="utf-8")
+
+
+def test_motivos_en_test_exigen_una_corrida_congelada_evaluada_en_test(tmp_path, checkpoint):
+    script = _script("motivos")
+    ruta = tmp_path / "manifiesto.yaml"
+    manifiesto = {
+        "features": list(NOMBRES_FEATURES_CONTRATO),
+        "splits": {"entrenamiento": [1000, 1040], "test": [910000]},
+        "fuente_consumos": "sintetica",
+        "parametros": {
+            "n_transformadores": 2, "casas_por_transformador": 4, "visitas_por_semana": 2, "anios": 1,
+            "usar_balance": True, "usar_memoria_inspeccion": True, "usar_cambio_consumo": True,
+            "usar_historia_casa": True,
+        },
+    }
+    ruta.write_text(yaml.safe_dump(manifiesto), encoding="utf-8")
+    corrida = tmp_path / "corrida"
+    (corrida / "modelos").mkdir(parents=True)
+    modelo = corrida / "modelos" / checkpoint.name
+    modelo.write_bytes(checkpoint.read_bytes())
+    argumentos = [str(modelo), str(ruta), "--salida", str(tmp_path), "--split", "test"]
+
+    with pytest.raises(SystemExit):  # sin config de la corrida
+        script.main(argumentos)
+    (corrida / "config.yaml").write_text(
+        yaml.safe_dump({"congelada": False, "evaluacion": {"split": "validacion"}}), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        script.main(argumentos)
+    (corrida / "config.yaml").write_text(
+        yaml.safe_dump({"congelada": True, "evaluacion": {"split": "test"}}), encoding="utf-8")
+    script.main(argumentos)
+
+    csv_salida = tmp_path / "motivos_test_iql_s0_argmax_q_sin_revisita.csv"
+    with csv_salida.open(encoding="utf-8") as archivo:
+        filas = list(csv.DictReader(archivo))
+    assert {fila["pueblo"] for fila in filas} == {"910000"} and len(filas) == 104
+    assert "Pueblos de test: 910000" in csv_salida.with_suffix(".md").read_text(encoding="utf-8")

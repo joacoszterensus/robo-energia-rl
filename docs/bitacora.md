@@ -2960,3 +2960,32 @@ Comparaciones pre-registradas (diferencia ± IC95 pareado por pueblo; resultado 
 - **Para el producto:** el GBM con soporte es la opción por defecto (más aciertos, CPU, minutos de entrenamiento).
   IQL es la alternativa cuando importa cortar más conexiones distintas y no volver a las mismas casas. El ensamble de
   los dos (#78) apunta justo a esa diferencia.
+
+### 2026-12-18 — Motivo por visita en los pueblos de test, con los modelos congelados (#49)
+
+**Qué se corrió.** `scripts/motivos.py --split test` con los modelos de las corridas congeladas de producción, semilla de
+modelo 0, en los 10 pueblos de test (910000–910009), 104 semanas cada uno (3.120 visitas por modelo): la logística
+por valor y el GBM por probabilidad de `runs/20261218T153922Z_clasificador_prod_e005` y el IQL de
+`runs/20261218T154323Z_prod_e005_fino_congelada` (`argmax_q`, 4.000 pasos). Los tres con la regla sin revisita. En
+test el script exige que el modelo venga de una corrida congelada que ya se evaluó en test: explica, no elige nada.
+Los modelos de la VM (scikit-learn 1.9.1) cargados en la Mac (1.10.0) dan los mismos aciertos por semilla en el pueblo
+910000 que la corrida de test.
+
+| Política | Grupo principal más frecuente | Fidelidad | Control | Aciertos de la lista explicada |
+|---|---|---:|---:|---:|
+| Logística por valor | Balance, 1.241 (39,8 %) | 98,46 % (3.072 / 3.120) | 19,59 % (588 / 3.002) | 25,1 % |
+| GBM por probabilidad | Factura relativa, 898 (28,8 %) | 98,59 % (3.076 / 3.120) | 9,05 % (271 / 2.995) | 38,9 % |
+| IQL `argmax_q` | Caída de consumo, 1.359 (43,6 %) | 99,33 % (3.099 / 3.120) | 15,75 % (472 / 2.997) | 36,7 % |
+
+- La fidelidad se sostiene en test (98,5–99,3 %, contra 9–20 % del control): el grupo citado es el que sostiene la
+  elección.
+- Los tres motores miran cosas distintas, como en validación y en baja prevalencia (#76): la logística por valor se
+  apoya en el **balance del transformador**, el GBM reparte entre **factura relativa, caída de consumo e historia de
+  inspecciones** (esta última, en el 33 % de sus hallazgos: vuelve a casas con antecedente) e IQL en la **caída del
+  consumo propio** (56 % de sus hallazgos).
+- La lista explicada es el top-3 de la foto de apertura de cada semana; acierta lo mismo que la política secuencial
+  en test (GBM 38,9 contra 38,9 % del promedio de semillas; IQL 36,7 contra 36,5 %).
+
+Datos en `outputs/results/motivos_test_{logistica_s0_valor,gbm_s0_prob,iql_s0_argmax_q}_sin_revisita.{csv,md}`. El
+issue pedía un único `motivos.csv`; quedó un archivo por modelo, con las mismas columnas. Los 20 ejemplos leídos a mano
+y la lista de ejemplo son de validación (17/12, parte B).
