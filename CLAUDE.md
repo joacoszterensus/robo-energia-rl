@@ -29,7 +29,7 @@ archivo es la sección 1. Ante la duda, preguntar en el issue antes de tocar alg
    ```
    **En curso** · <persona> · <AAAA-MM-DD>
    - Qué: <qué parte del issue tomo>
-   - Dónde: rama `feature/<n>-...` | directo a main | VM `tpf-gpu-2` (`~/robo2`, tmux `cola5`)
+   - Dónde: rama `feature/<n>-...` | directo a main | VM `tpf-gpu-2` (`~/robo2`, tmux `cola5`) | PC propia
    - Toca: <archivos o carpetas principales>
    - Estimado: <cuándo termina o la próxima actualización>
    ```
@@ -47,10 +47,18 @@ quién antes de proponer trabajo. No tomar un issue de otro aunque parezca aband
 reescribir secciones de otros (una corrección va como errata o sección nueva) y `git pull --rebase` justo antes de
 commitear.
 
-**Recursos compartidos.** La VM con GPU (`tpf-gpu-2`, una sola L4 de cuota en el proyecto) se anuncia en el issue
-antes de usarla: carpeta y sesión de tmux. No lanzar nada en un árbol de la VM donde corre otra cosa. Apagarla al
-terminar (stop, no borrar) si nadie más la está usando, y avisarlo. Los assignees de cada issue los maneja cada
-persona: no cambiar los de otros.
+**Recursos compartidos.** La VM con GPU del proyecto GCP `tpf-robo-energia-rl` no existe entre corridas: queda solo
+el snapshot `tpf-gpu-2-20261218` (Ubuntu, driver NVIDIA, `~/venv` con torch para CUDA, `~/robo` y `~/robo2`), que cuesta
+≈ USD 1 por mes. El crédito es limitado: la VM prendida cuesta ≈ USD 0,85 por hora y su disco, ≈ USD 10 por mes
+(precios de lista). Para usarla, anunciarlo en el issue y crearla desde el snapshot en una zona con L4 libre (la cuota es una sola L4):
+```sh
+gcloud compute instances create tpf-gpu-2 --project tpf-robo-energia-rl --zone us-central1-b \
+  --machine-type g2-standard-8 --maintenance-policy TERMINATE --metadata install-nvidia-driver=True \
+  --create-disk=boot=yes,source-snapshot=tpf-gpu-2-20261218,size=100,type=pd-balanced,auto-delete=yes
+```
+Los clones de la VM pueden estar atrasados: `git pull` antes de lanzar. No lanzar nada en un árbol de la VM donde corre
+otra cosa. Al terminar: bajar las corridas, sacar un snapshot nuevo, borrar la VM y su disco (no dejarla parada: el
+disco se cobra igual) y avisarlo en el issue. Los assignees de cada issue los maneja cada persona: no cambiar los de otros.
 
 ## 2. Git
 
