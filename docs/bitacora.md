@@ -3208,3 +3208,37 @@ parte 1, que salió de la OPE y era inestable.
   (riesgo del issue).
 - IQL usa 4.000 pasos fijos aunque el historial crece de 40 a 160 pueblos.
 - Las estrategias son el GBM y el argmax de Q, no la logística por valor y la muestreada del issue (sección de método).
+
+### 2026-12-18 — Ensamble de IQL y el GBM en validación: no pasa el pre-registro (#78)
+
+**Corrida.**
+- **Dónde:** VM `tanda-robo` (L4), commit 1cbeb0d.
+- **Producción:** IQL de `prod_e005_fino` (corte 4.000) con `clasificador_prod_e005` (GBM `prob_sin_revisita`).
+- **Baja prevalencia:** IQL de `prod_baja_e005` (corte de su `corte_validacion.csv`) con `clasificador_prod_baja_e005`.
+- **Evaluación:** 10 pueblos de validación, 3 semillas, peso 0,5 fijo.
+- **Tablas:** `outputs/results/ensamble/{prod_e005,baja_e005}/`.
+
+**Resultado** (validación, diferencias pareadas, media ± IC95 sobre 10 pueblos)
+
+| Variante | Política | Aciertos | Ensamble − política: aciertos | Ensamble − política: infractores distintos | Ensamble − política: neto (M$) |
+|---|---|---:|---:|---:|---:|
+| 5 % | Ensamble | 36,9 % | | | |
+| 5 % | IQL | 36,4 % | +0,5 ± 0,6 | **−1,7 ± 1,8** | −0,05 ± 0,14 |
+| 5 % | GBM | 37,0 % | −0,1 ± 1,6 | +10,3 ± 2,6 | +0,65 ± 0,24 |
+| 1,25 % | Ensamble | 14,7 % | | | |
+| 1,25 % | IQL | 14,8 % | −0,1 ± 0,8 | **−1,8 ± 1,5** | **−0,23 ± 0,21** |
+| 1,25 % | GBM | 14,7 % | 0,0 ± 0,9 | +4,4 ± 1,6 | +0,38 ± 0,15 |
+
+**Lectura.** El ensamble **no pasa el pre-registro**: tenía que ganarle a los dos motores en infractores distintos sin
+perder aciertos, y queda **por debajo de IQL** en infractores distintos en las dos variantes (en baja prevalencia
+también en neto). No va a test. Los tres empatan en aciertos. IQL solo encuentra 6 a 12 infractores distintos más que
+el GBM y deja 0,6 a 0,7 M$ más de neto. Mezclar los rangos con el GBM le saca a IQL justamente lo que lo distingue.
+A diferencia de DAICE y DeepDAICE, que usan datos distintos, acá los dos motores ven las mismas variables y la
+complementariedad es menor. El GBM con soporte (#63, 40,1 % de aciertos en validación) no entró al ensamble: el
+ensamble usa el `prob` crudo.
+
+**Control del despliegue por rondas (#47).** Se repitió sin querer en esta VM con la misma config y 4.000 pasos.
+- El GBM da idéntico.
+- IQL difiere en menos de 0,6 puntos por ronda (36,4 contra 36,0 % en la ronda 0), por el no determinismo entre
+  máquinas con GPU.
+- Las conclusiones de la entrada de Martín no cambian.
