@@ -3073,7 +3073,10 @@ política elegida en validación. El issue pedía la muestreada, pero en validac
 (criterio, criterio sin azar, azar, oráculo) son idénticas pueblo por pueblo entre cada brazo de IQL y su brazo del
 clasificador. El clasificador corrió en la Mac, con commit `2798b98`. `scripts/valor_datos.py` une los dos y las filas
 del clasificador no cambian. Tablas: `outputs/results/valor_datos.csv` (los 18 brazos, contra el criterio y contra la
-base) y `outputs/results/valor_datos_iql_pareada.csv` (IQL contra el GBM, la logística y el criterio sin azar).
+base) y `outputs/results/valor_datos_iql_pareada.csv` (IQL contra el GBM, la logística y el criterio sin azar). La
+segunda se calculó a mano con `evaluacion.diferencia_pareada(..., metricas_b=<corrida del clasificador del brazo>)`:
+IQL sale de la corrida de la VM y la política de referencia, de la corrida de la Mac. Las diferencias se toman sobre
+los 10 pueblos de validación, con las semillas promediadas dentro de cada pueblo.
 
 **Resultado.** Aciertos y diferencia contra el criterio del mismo brazo. En las dos últimas columnas, IQL menos el GBM
 `prob` sin revisita, pareado por pueblo.
@@ -3097,14 +3100,17 @@ base) y `outputs/results/valor_datos_iql_pareada.csv` (IQL contra el GBM, la log
   ≥ 3.000 inspecciones encuentra entre 8 y 14 infractores distintos más que el GBM en todos los brazos.
 - **Con poco historial gana la logística.** Con 312 inspecciones, solo la logística queda claramente arriba del
   criterio (+4,8 ± 1,8). El GBM queda apenas arriba e IQL queda **debajo** (−2,6 ± 1,6, y −2,7 ± 1,0 contra el
-  criterio sin azar). Con ≈ 900, el GBM le saca 8,4 puntos a IQL. IQL alcanza al GBM recién desde ≈ 3.000
-  inspecciones (−1,8 ± 1,7).
+  criterio sin azar). Con ≈ 900, el GBM le saca 8,4 puntos a IQL. Con ≈ 3.000, IQL ya está 13,6 puntos arriba del
+  criterio y encuentra +8,2 ± 2,2 infractores distintos más que el GBM, pero el GBM todavía acierta 1,8 ± 1,7
+  puntos más (el IC no cruza el cero). IQL empata con el GBM en aciertos recién desde ≈ 7.800 inspecciones
+  (−1,4 ± 1,5).
 - **No hay brazo en el que no gane ninguno:** en todos, al menos un modelo queda arriba del criterio.
 - **El balance degradado** le cuesta a IQL −3,5 ± 1,2 contra su base y lo deja empatado con el GBM.
 
 **Para la tabla de qué pedirle a la cooperativa** (17/12): con IQL, la denuncia vale +2,3 puntos y el balance +4,1. El
-historial pesa más con IQL que con el clasificador: para usar IQL hacen falta ≥ 3.000 inspecciones con resultado. Con
-menos, arrancar con la logística o el GBM.
+historial pesa más con IQL que con el clasificador. Con ≥ 3.000 inspecciones con resultado, IQL le gana al criterio
+y encuentra más infractores distintos que el GBM. Para empatarlo en aciertos hacen falta ≈ 7.800. Con menos de 3.000,
+arrancar con la logística o el GBM.
 
 **Riesgos y desvíos.**
 - Validación, no test. Lo de IQL contra el GBM no estaba pre-registrado: no cuenta como confirmado.
