@@ -3312,3 +3312,62 @@ valer, si vale.
 
 **Cómo se corre.** `bash scripts/sensibilidad.sh` en la máquina con GPU: seis variantes, con IQL γ = 0,98, IQL γ = 0 y los
 clasificadores en cada una. Resultado pendiente.
+
+### 2026-12-18 — τ con el crítico convergido: la Q calibra mejor con τ alto, pero el ranking no mejora (#61)
+
+**Qué se corrió.** `configs/prod_e005_tau_tasa05_fino.yaml` (`runs/20261218T190331Z_prod_e005_tau_tasa05_fino`, VM
+`tpf-gpu-2`, commit `1ea2031` con el árbol limpio, 3 h 21 min). Son τ 0,5 y τ 0,9 con `tasa_objetivo` λ 0,05, 20.000
+pasos con cortes cada 1.000, 3 semillas y 10 pueblos de validación. τ 0,7 con λ 0,05 es `iql_to05` de
+`20261218T063025Z_prod_e005_tasa_objetivo_fino`, con commit `1fecc3e`. Entre los dos commits, `src/` solo suma funciones
+nuevas (ensamble, cuadrillas): no cambia el entrenamiento ni la evaluación. Las referencias son iguales pueblo por pueblo.
+
+Las pareadas y la E2 se calcularon a mano con `diferencia_pareada` entre corridas, sobre `cortes_metricas.csv` en el
+paso indicado, y con `valores.csv` en la primera semana (paso < 3). Están en `outputs/results/e61_tau_tasa05_pareada.csv`
+y `outputs/results/e2_critico_convergido_tau.csv`. Cortes y resumen: `outputs/results/tanda_gcp/prod_e005_tau_tasa05_fino/`.
+Curvas: `outputs/figures/curvas_20261218T190331Z_prod_e005_tau_tasa05_fino.png`.
+
+**La Q converge con los tres τ** (`q_medio`, promedio de 3 semillas):
+
+| λ 0,05 | 1.000 | 4.000 | 8.000 | 12.000 | 16.000 | 20.000 |
+|---|---:|---:|---:|---:|---:|---:|
+| τ 0,5 | 3,00 | 9,71 | 12,46 | 12,90 | 12,75 | 12,45 |
+| τ 0,7 | 4,67 | 15,53 | 20,19 | 21,25 | 21,21 | 21,02 |
+| τ 0,9 | 7,85 | 27,23 | 35,36 | 37,96 | 38,55 | 38,57 |
+
+**Ranking de `iql_argmax_q_sin_revisita`.** El Δ es contra τ 0,7 con λ 0,05 en el mismo paso: en el corte (1.000 para
+los tres) y a los 20.000 pasos, con el crítico convergido. Δ aciertos ± IC95 pareado.
+
+| λ 0,05 | Aciertos en el corte | Δ en el corte | Aciertos a 20.000 | Δ a 20.000 | Δ infractores distintos a 20.000 |
+|---|---:|---:|---:|---:|---:|
+| τ 0,5 | 35,1 % | +0,5 ± 0,6 | 33,8 % | +0,4 ± 0,8 | +1,3 ± 1,5 |
+| τ 0,7 | 34,6 % | — | 33,4 % | — | — |
+| τ 0,9 | 33,5 % | −1,1 ± 0,6 | 32,5 % | −1,0 ± 0,5 | −1,4 ± 1,0 |
+
+Ninguna variante con λ 0,05 alcanza a la elegida (τ 0,7, λ 0,005, 4.000 pasos, 36,0 %): en el corte quedan entre −0,9
+y −2,6 puntos, y a 20.000 pasos entre −2,2 y −3,6. La π (`greedy_sin_revisita`) no se mueve con τ: ±0,3 puntos en
+todos los casos.
+
+**Subestimación (E2, primera semana, modelo de 20.000 pasos):**
+
+| λ 0,05 | Q | Retorno real | Q / retorno |
+|---|---:|---:|---:|
+| τ 0,5 | 8,6 | 32,0 | 0,27 |
+| τ 0,7 | 16,5 | 31,8 | 0,52 |
+| τ 0,9 | 32,2 | 31,3 | 1,03 |
+
+**Lectura (lo que pedía el "Terminado cuando").**
+- **Con el crítico convergido, la sensibilidad a τ es la misma que sin converger.** τ más bajo da apenas un mejor
+  ranking y τ 0,9, uno peor: con λ 0,05, +0,5 ± 0,6 y −1,1 ± 0,6; con λ 0,005 (18/12), +0,7 ± 0,4 y −0,7 ± 0,6. La π
+  no cambia.
+- **La subestimación depende de τ.** Con τ 0,9 la Q convergida coincide con el retorno real de la política greedy sobre
+  Q (1,03), porque el expectil alto se acerca al máximo del soporte. Pero esa Q ordena peor las casas (−1,0 ± 0,5). Una
+  Q bien calibrada no es una Q que rankea mejor. Para elegir casas importa el orden, no el nivel.
+- **El acierto no mejora al converger.** Lo mejor sigue siendo τ 0,7, λ 0,005 y 4.000 pasos, la config congelada que
+  se miró en test (#62). Con esto queda contestado #61: dónde converge la Q, el número de pasos (4.000), y si con el
+  crítico convergido cambian el acierto (no mejora), la subestimación (depende de τ) y la sensibilidad a τ (igual).
+
+**Riesgos y desvíos.**
+- Validación, no test.
+- Con λ 0,05 el corte de los tres τ cae en 1.000, el primer checkpoint. El máximo podría estar antes y no se refinó:
+  esa config no tenía regla de borde. No cambia la lectura, porque las diferencias contra τ 0,7 se repiten a 20.000.
+- β: `frac_peso_recortado` en el corte es 1,4 % (τ 0,5) y 0,5 % (τ 0,9). No se satura.
