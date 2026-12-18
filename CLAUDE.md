@@ -50,7 +50,8 @@ commitear.
 **Recursos compartidos.** La VM con GPU del proyecto GCP `tpf-robo-energia-rl` no existe entre corridas: queda solo
 el snapshot `tpf-gpu-2-20261218` (Ubuntu, driver NVIDIA, `~/venv` con torch para CUDA, `~/robo` y `~/robo2`), que cuesta
 ≈ USD 1 por mes. El crédito es limitado: la VM prendida cuesta ≈ USD 0,85 por hora y su disco, ≈ USD 10 por mes
-(precios de lista). Para usarla, anunciarlo en el issue y crearla desde el snapshot en una zona con L4 libre (la cuota es una sola L4):
+(precios de lista). El proyecto es de una cuenta personal de Martin y hoy nadie más tiene acceso: para usarla, pedirle
+acceso o que la cree. Anunciarlo en el issue y crearla desde el snapshot en una zona con L4 libre (la cuota es una sola L4):
 ```sh
 gcloud compute instances create tpf-gpu-2 --project tpf-robo-energia-rl --zone us-central1-b \
   --machine-type g2-standard-8 --maintenance-policy TERMINATE --metadata install-nvidia-driver=True \
