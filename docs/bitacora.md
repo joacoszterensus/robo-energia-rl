@@ -2752,3 +2752,106 @@ La fila de IQL con soporte sale de `soporte_metricas.csv` de la corrida de IQL, 
   encuentra más infractores distintos que el GBM.
 - Nada de lo que salga de test se usa para elegir otra cosa. El ensamble de #78 se valida aparte y, si pasa, tiene su
   propia congelada.
+
+### 2026-12-18 — Crítico convergido, τ, tasa del objetivo y γ con cortes cada 1.000 (#61, #43)
+
+**Qué se corrió** (VM con GPU, árbol limpio; 20.000 pasos con cortes cada 1.000, 3 semillas, 10 pueblos de validación):
+
+| config | corrida | commit | duración |
+|---|---|---|---|
+| `prod_e005_fino` (τ 0,7, λ 0,005, γ 0,98) | `20261218T004135Z_prod_e005_fino` | `067bc35` | 2 h 48 min |
+| `prod_e005_gamma0_fino` | `20261218T032914Z_prod_e005_gamma0_fino` | `067bc35` | 1 h 01 min |
+| `prod_e005_tau_fino` (τ 0,5 y 0,9) | `20261218T043143Z_prod_e005_tau_fino` | `1fecc3e` | 1 h 59 min |
+| `prod_e005_tasa_objetivo_fino` (λ 0,01 y 0,05) | `20261218T063025Z_prod_e005_tasa_objetivo_fino` | `1fecc3e` | 2 h 00 min |
+| `prod_e005_gamma0_semana_fino` | `20261218T083019Z_prod_e005_gamma0_semana_fino` | `1fecc3e` | 59 min |
+| `prod_e005_gamma0_b30_fino` | `20261218T092918Z_prod_e005_gamma0_b30_fino` | `1fecc3e` | 59 min |
+
+Entre los dos commits no cambió el código de entrenamiento ni de evaluación (solo módulos nuevos); las referencias
+(criterio, azar, oráculo) dan lo mismo pueblo por pueblo en las dos. Cortes y resúmenes en
+`outputs/results/tanda_gcp/<config>/`; curvas en `outputs/figures/curvas_<corrida>.png` (fino, τ y tasa del objetivo).
+
+**El crítico (#61).** `q_medio` de `entrenamiento.csv`, promedio de 3 semillas:
+
+| | 1.000 | 4.000 | 8.000 | 12.000 | 16.000 | 20.000 |
+|---|---:|---:|---:|---:|---:|---:|
+| IQL τ 0,7, λ 0,005 (fino) | 0,44 | 2,26 | 4,44 | 6,26 | 7,75 | 9,02 |
+| IQL τ 0,5 | 0,35 | 1,56 | 2,97 | 4,05 | 4,82 | 5,39 |
+| IQL τ 0,9 | 0,62 | 3,74 | 7,56 | 10,79 | 13,53 | 15,89 |
+| IQL λ 0,01 | 0,92 | 4,42 | 8,14 | 10,91 | 12,96 | 14,49 |
+| IQL λ 0,05 | 4,67 | 15,53 | 20,19 | 21,25 | 21,21 | 21,02 |
+| DQN (fino) | 1,88 | 9,92 | 20,72 | 31,63 | 41,92 | 51,61 |
+
+- Con la tasa por defecto (λ = 0,005) la Q sigue subiendo a los 20.000 pasos. **Con λ = 0,05 converge**: se aplana en
+  ≈ 21 desde el paso 12.000. DQN crece en línea recta.
+- **Converger no mejora el ranking.** `iql_argmax_q_sin_revisita` tiene su corte en 4.000 (36,0 %) con λ 0,005; con
+  λ 0,05 el corte cae en 1.000 (34,6 %, −1,4 ± 1,1 contra fino) y a los 20.000 pasos todas dan 33,4–33,7 %. La Q que
+  mejor elige casas es la de los primeros pasos, que todavía refleja ventajas de corto plazo. El número de pasos
+  elegido en validación es 4.000 (#62).
+
+**E2 con el crítico convergido** (`outputs/results/e2_critico_convergido.csv`). Modelo a los 20.000 pasos (los cortes se
+evalúan sin estimador); Q de la acción tomada contra el retorno descontado real desde esa visita, truncado a 2 años;
+promedio de 10 pueblos y 3 semillas, en la primera semana del episodio, donde el truncado pesa menos:
+
+| | Q | retorno real | Q / retorno |
+|---|---:|---:|---:|
+| `iql_argmax_q_sin_revisita`, λ 0,005 | 6,5 | 31,5 | 0,21 |
+| `iql_argmax_q_sin_revisita`, λ 0,05 (convergido) | 16,5 | 31,8 | 0,52 |
+| `iql_greedy_sin_revisita`, λ 0,05 (convergido) | 16,4 | 23,7 | 0,69 |
+| `iql_t09_argmax_q_sin_revisita`, λ 0,005 | 12,5 | 31,1 | 0,40 |
+| `criterio_e0`, retorno desde el inicio (`resumen.csv`) | — | 13,1 | — |
+
+- La subestimación se achica al converger (0,21 → 0,52) pero no desaparece, y es lo esperable en IQL: la Q se aprende
+  con el expectil (τ = 0,7) de las acciones del historial, así que estima el valor de una política cercana a la del
+  criterio (≈ 13 desde el inicio), no el de la greedy sobre Q, que acierta el doble. Con τ = 0,9 la Q sube. El "cree
+  5–6 y obtiene 13–19" del informe se explica por las dos cosas: el crítico no había convergido y la Q valúa una
+  política dentro del soporte. DQN, en cambio, sobreestima: Q ≈ 49 contra un retorno de 24,5 (`valores.csv` de fino).
+
+**β (#61).** `frac_peso_recortado` en los cortes: 0,6–2,4 % en todas las corridas con γ = 0,98 (1,7 % en fino a los 4.000
+pasos; 1,2 % con λ 0,05). Los pesos no se saturan: no hace falta volver a elegir β.
+
+**τ y λ (#61)**, cada uno en su corte, pareados contra fino (`outputs/results/pareada_e61_tau_tasa.md`, de
+`analizar_resultados.py pareada --corte --contra iql_argmax_q_sin_revisita`):
+
+| Variante | Corte de `argmax_q_sin_revisita` | Aciertos | Δ aciertos | Δ infractores distintos | Δ aciertos de `greedy_sin_revisita` |
+|---|---:|---:|---:|---:|---:|
+| τ 0,7, λ 0,005 (fino) | 4.000 | 36,0 % | — | — | — |
+| τ 0,5 | 4.000 | 36,7 % | +0,7 ± 0,4 | +1,5 ± 0,5 | −0,2 ± 0,2 |
+| τ 0,9 | 4.000 | 35,3 % | −0,7 ± 0,6 | −2,5 ± 1,2 | −0,1 ± 0,2 |
+| λ 0,01 | 4.000 | 35,5 % | −0,5 ± 0,5 | −2,7 ± 1,0 | −0,2 ± 0,4 |
+| λ 0,05 | 1.000 | 34,6 % | −1,4 ± 1,1 | −3,8 ± 2,1 | +0,0 ± 0,2 |
+
+- τ cambia poco: un τ más bajo mejora apenas el ranking de la Q (+0,7) y la π no se mueve. Es con λ 0,005; la
+  sensibilidad a τ con λ 0,05 no se corrió, pero con λ 0,05 el ranking ya empeora, así que no es el régimen útil.
+
+**γ (#43)**, cada uno en su corte, pareado contra γ = 0,98 (`outputs/results/e43_gamma_pareada.csv`; las corridas
+comparten nombres de política, así que se pareó con `diferencia_pareada` entre corridas, el mismo cálculo de
+`analizar_resultados.py pareada`):
+
+| γ | β | Corte | Aciertos (Δ) | Infractores distintos (Δ) | Tramos encontrados (Δ) | Δ greedy | Δ muestreada |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 0,98 | 10 | 4.000 | 36,0 % | 86,3 | 38,8 % | — | — |
+| 0 | 10 | 8.000 | 37,4 % (+1,4 ± 0,7) | 86,2 (−0,1 ± 1,2) | 40,1 % (+1,2 ± 0,6) | −0,1 ± 0,2 | +0,3 ± 0,5 |
+| 0 | 30 | 8.000 | 37,4 % (+1,4 ± 0,7) | 86,2 (−0,1 ± 1,2) | 40,1 % (+1,2 ± 0,6) | +0,9 ± 0,4 | +1,0 ± 0,8 |
+| 0 entre semanas, 1 dentro | 10 | 6.000 | 36,2 % (+0,2 ± 0,6) | 85,1 (−1,2 ± 1,7) | 39,0 % (+0,2 ± 0,6) | +0,0 ± 0,2 | +0,1 ± 0,4 |
+
+Las columnas Δ greedy y Δ muestreada son aciertos de `greedy_sin_revisita` y `muestreada_sin_revisita`, cada una en su
+propio corte.
+
+- **Mirar varias semanas no suma.** IQL de un paso (γ = 0) acierta 1,4 ± 0,7 puntos más que con γ = 0,98, con los
+  mismos infractores distintos, y la Q de γ = 0,98 que más acierta es la apenas entrenada (4.000 pasos, ver arriba).
+  Lo que aporta IQL es extraer la política dentro del soporte de los datos (AWR) y ordenar por Q, no el horizonte. Con
+  `reponer_ladrones` la cantidad de ladrones queda fija y una inspección no baja el robo futuro: el único valor de
+  largo plazo es de información.
+- **Los dos β con γ = 0.** La Q no depende de β (los mismos resultados con 10 y con 30), como corresponde en IQL: β solo
+  entra en la extracción de la política. Con γ = 0, β = 10 ya da un recorte (1,3 % en el corte) y un peso medio (3,1)
+  parecidos a los de γ = 0,98 (1,7 % y 3,4): la escala de la ventaja no cambió tanto como se temía. β = 30 recorta el
+  6,3 % (peso medio 8,9) y mejora la π en +0,9 puntos.
+- Desvío del issue: se evaluó en validación (#62), no en test. El test se mira una vez, con la config congelada.
+
+**Pre-registro para test (#43)** (se escribe antes de correrlo):
+- `configs/prod_e005_gamma0_fino_congelada.yaml`: IQL con γ = 0 y β = 10, reentrenado hasta su corte (8.000 pasos), en
+  la VM.
+- Comparación: `iql_argmax_q_sin_revisita` con γ = 0 menos la misma política de `prod_e005_fino_congelada` (γ = 0,98,
+  4.000 pasos), pareada por pueblo en los 10 pueblos de test: aciertos, infractores distintos y % de tramos
+  encontrados. Se toma como confirmada solo si el IC95 no cruza el cero.
+- Nada de esto se usa para elegir el IQL de la comparación contra el GBM (#62), que ya está pre-registrada.
