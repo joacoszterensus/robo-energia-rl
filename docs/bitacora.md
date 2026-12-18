@@ -2867,7 +2867,8 @@ borró). Tabla completa en `outputs/results/e60_no_inspeccionar_pareada.csv` (di
 
 **Reproducción.**
 - La regla de umbral dio byte a byte las mismas tablas que la del 16/12 (`outputs/results/tanda_gcp/clasificador_umbral_prod_e005/`).
-- IQL **no se reprodujo exacto** en otra VM con la misma GPU: con la recompensa simple, los cortes de
+- IQL **no se reprodujo exacto**. Cambiaron la VM (la del equipo, borrada, contra `tpf-gpu-2`, las dos con una L4) y el
+  commit (`bc478df` o `d40692e`, los de la tanda del 16/12, contra `1fecc3e`), así que no se puede atribuir la diferencia a una sola causa (#64). Con la recompensa simple, los cortes de
   `iql_no_argmax_q_sin_revisita` (1.000) y de `iql_argmax_q_sin_revisita` (4.000) quedaron iguales, con valores a menos de
   1,3 de recompensa. Con la de cobro, el corte de `iql_cobro_no_argmax_q_sin_revisita` **pasó de 4.000 a 15.000**: la
   curva del neto es casi plana y la tolerancia es de 100.000 ARS. A 4.000 pasos la repetición da 47,9 inspecciones y
