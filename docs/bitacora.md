@@ -2636,3 +2636,33 @@ El comando de la VM se ejecuta desde la raíz con `prod_e005` ya generado.
 ```sh
 PYTHONPATH=src python scripts/bucle_despliegue.py --config configs/bucle_despliegue.yaml
 ```
+
+### 2026-12-18 — Dos papers de UTE–Udelar que llegaron por los mails (#46, #76, #47)
+
+**Fuentes.** Las mandaron los contactos que respondieron los pedidos de datos. Los PDF quedan fuera del repo.
+- Acevedo, Schmidt, Silva, Mariño, Gómez, Fernández, Martins, Caudullo y Berois, "NTL Detection: Multi-Modal
+  Architecture for Smart Meter Fraud Detection in a Realistic Deployment" (ISGT, aceptado). DeepDAICE contra DAICE, el
+  modelo en producción de UTE.
+- Cardozo, Mariño y Gómez, "Leveraging Self Supervised Learning for Non-Technical Loss Detection" (ICPRAM 2026,
+  pp. 371-379). Preentrenamiento autosupervisado sobre lecturas cada 15 minutos de 1,6 millones de clientes.
+
+**Datos nuevos que sirven al simulador y al producto**
+
+| Dato | Valor | Fuente | Qué hacemos con él |
+|---|---|---|---|
+| Fracción de clientes inspeccionados por año en UTE | 5–10 % | ISGT e ICPRAM | El simulador inspecciona 312 casas de 2.000 en 2 años, **7,8 % por año**: el cupo está en el rango real |
+| Tasa base de irregularidades estimada (Canelones) | ≈ 6 % | ISGT, sección IX | Junto con el 1,2 % del recambio de medidores de UTE (2018-19), acota la prevalencia entre ≈ 1 y 6 %. Las dos variantes del simulador (`pueblo_produccion` al 5 % y `historial_produccion_baja` al 1,25 %) quedan en los extremos. "Irregularidad" incluye fallas del medidor, no solo robo |
+| Acierto histórico del modelo de UTE en campo | 14,6 % (DAICE, XGBoost con consumo mensual y 17 variables de contexto) | ISGT | Referencia de "política con datos" en campo, entre la tradicional (13–16 %) y las de ML publicadas (20–31 %) |
+| Piloto 1 (Canelones, nov-2024) | 17,1–17,4 % con DeepDAICE en 437 inspecciones; varía por oficina de 4,8 % a más de 40 % | ISGT | Las mejoras dependen mucho de la zona, como los focos de #76 |
+| Piloto 2 (Montevideo, mar-2025) | DAICE 35,7 % contra DeepDAICE 24,0 % en 163 inspecciones | ISGT | **Un modelo mejor offline perdió en campo**: el piloto tiene que comparar contra el modelo vigente en la misma zona y período, con sorteo (#47) |
+| Irregulares entre los inspeccionados | 4,4–6,7 % (124.000 y 172.000 clientes) | ISGT | Inspecciones dirigidas que incluyen barridos de barrio y edificios enteros: no es prevalencia |
+| Acuerdo entre dos modelos | Kendall τ = 0,48 entre DAICE y DeepDAICE; un promedio ponderado de los dos puntajes mejora a cada uno en casi toda la curva | ISGT, tabla IV y fig. 2 | **Nuevo para correr:** IQL y el GBM encuentran infractores distintos (#76); probar el ensamble |
+| Variables de contexto de UTE | días de atraso en el pago, irregularidades e inspecciones previas, tiempo desde el último contrato, la última inspección y la instalación del medidor, potencia contratada, tarifa | ISGT, sección III | Las de historia ya están en el simulador. Atraso en el pago y fecha del contrato van al contrato de datos (#49) |
+| Lecturas cada 15 minutos y alarmas del medidor | mejoran P@10 de 0,30 a 0,34, pero solas rinden poco (0,18) | ISGT e ICPRAM | No aplica a cooperativas sin medidores inteligentes. Queda fuera |
+| Partición temporal | entrenamiento antes de una fecha de corte y test después | ISGT e ICPRAM | Con datos reales hay que partir por fecha, no por cliente (#49, #62) |
+
+**Lectura.** Los papers confirman el cupo de inspecciones y que las ganancias de un modelo varían mucho por zona. Dejan
+dos cosas para hacer: (1) probar el **ensamble de IQL y el GBM**, porque los dos motores no eligen a los mismos
+infractores; y (2) diseñar el piloto **contra el modelo vigente, en la misma zona y período**, porque en Montevideo el
+modelo nuevo perdió en campo pese a ganar offline. El preentrenamiento autosupervisado (ICPRAM) queda fuera: necesita
+lecturas cada 15 minutos, empata con el modelo supervisado y pide GPU A100.
