@@ -1,0 +1,17 @@
+familia,soporte,parametro,politica,aciertos_pct_media,infractores_distintos_media,recompensa_economica_total_media,n_valores
+bc_greedy_top_n,top_n,100,bc_greedy_top_n100,10.30982905982906,23.266666666666666,-15678533.11360895,5
+bc_greedy_top_n_sin_revisita,top_n,30,bc_greedy_top_n30_sin_revisita,11.955128205128204,24.566666666666666,-15268213.215932794,5
+bc_greedy_umbral,umbral,0.0001,bc_greedy_umbral0.0001,10.160256410256409,23.033333333333335,-15669274.656649811,4
+bc_greedy_umbral_sin_revisita,umbral,0.0001,bc_greedy_umbral0.0001_sin_revisita,11.965811965811964,24.633333333333333,-15285000.167424338,4
+bc_greedy_alfa,alfa,0.1,bc_greedy_alfa0.1,10.235042735042734,23.0,-15693724.171812499,4
+bc_greedy_alfa_sin_revisita,alfa,0.03,bc_greedy_alfa0.03_sin_revisita,12.051282051282051,24.933333333333334,-15251637.144948961,4
+iql_greedy_top_n,top_n,300,iql_greedy_top_n300,12.126068376068378,26.933333333333334,-15178255.608567845,5
+iql_greedy_top_n_sin_revisita,top_n,300,iql_greedy_top_n300_sin_revisita,13.429487179487182,28.1,-14912098.24333903,5
+iql_greedy_umbral,umbral,1e-08,iql_greedy_umbral1e-08,12.040598290598293,26.933333333333334,-15208296.18736747,4
+iql_greedy_umbral_sin_revisita,umbral,1e-08,iql_greedy_umbral1e-08_sin_revisita,13.354700854700855,28.0,-14953664.21261857,4
+iql_greedy_alfa,alfa,0.01,iql_greedy_alfa0.01,11.869658119658121,26.466666666666665,-15288507.87606603,4
+iql_greedy_alfa_sin_revisita,alfa,0.01,iql_greedy_alfa0.01_sin_revisita,13.333333333333334,28.066666666666666,-14973404.854350042,4
+iql_argmax_q_top_n,top_n,300,iql_argmax_q_top_n300,15.010683760683763,35.3,-13770525.491258578,5
+iql_argmax_q_top_n_sin_revisita,top_n,300,iql_argmax_q_top_n300_sin_revisita,15.096153846153843,35.666666666666664,-13725405.509759868,5
+iql_argmax_q_umbral,umbral,1e-16,iql_argmax_q_umbral1e-16,14.39102564102564,34.36666666666667,-14200319.58373674,4
+iql_argmax_q_umbral_sin_revisita,umbral,1e-16,iql_argmax_q_umbral1e-16_sin_revisita,15.16025641025641,36.13333333333333,-13824938.293733675,4

@@ -2407,3 +2407,84 @@ El arXiv 2608.12489 que menciona el issue no se revisó.
 **Reproducción.** `PYTHONPATH=src python scripts/generar_historial.py --config configs/historial_produccion.yaml
 --variantes prod_e000 prod_e005 prod_e020` y `python scripts/ope_franja.py` (144 filas, ≈ 4 min con un hilo). Los
 50 pueblos de e005 regenerados coincidieron byte por byte con los de #46.
+
+### 2026-12-17 — Variante de baja prevalencia: 1,25 % de casas que roban y focos por zona (#76)
+
+**Pregunta.** Con la prevalencia de los datos públicos (≈ 1–1,5 %, unos 25 ladrones en 2.000 casas), ¿el aprendizaje
+le sigue ganando al criterio? La variante no reemplaza a `pueblo_produccion.yaml`: es una prueba de robustez.
+
+**Cambios en el simulador** (apagados por defecto; las huellas de producción no cambian):
+- `recargo_cobro`: lo cobrado se multiplica por (1 + recargo). OCEBA, Subanexo E: 12 meses con 40 % de recargo.
+- `concentracion_zonas` (κ): riesgo Gamma(κ, 1/κ) por transformador (media 1, varianza 1/κ) que pondera los ladrones
+  iniciales y multiplica λ en cada casa. Usa una décima semilla y re-elige los ladrones iniciales después del sorteo
+  uniforme, así consumos, ruido del balance y el resto de los sorteos son los mismos que sin focos.
+
+**Config** (`configs/historial_produccion_baja.yaml`, fijada antes de mirar resultados): prevalencia inicial 1,25 %,
+duración media del robo 1,4 años (Ofgem: μ = 1/(1,4·52) = 0,0137363), recargo 0,4 y κ = 3. Con κ = 3 el 54 % de las
+zonas queda entre 1 y 3 % y el cociente entre la zona del percentil 95 y la del 5 es ≈ 8 (EPE: 4–40 % con el mismo
+operativo, ≈ 10); con κ = 2 sería 13 y 48 %. Mismo criterio que producción, sin recalibrar: cambia cuánto se roba, no
+cómo elige la cooperativa. Mismos pueblos (ajuste 1000–1039, validación 1040–1049).
+
+**Calibración de λ** (regla de #57 con objetivo 1,25 % ± 0,25; `runs/20261217T220413Z_calibracion_entrada`, árbol
+limpio; `outputs/results/calibracion_entrada_baja.csv`): gana λ = 0,00026, con prevalencia media y final de 1,27 %.
+En 10 pueblos de ajuste el criterio acierta 9,3 %, el azar 1,2 % (×7,8; en producción ×3,4) y el oráculo 38,6 % (no
+hay ladrones para llenar las visitas). Historial `baja_e005`: criterio 9,4 % en entrenamiento y 8,7 % en test, igual
+en la Mac y en la VM.
+
+**Qué se corrió** (código igual en los dos commits: `8d322de` y `7bdfbb4` solo difieren en tests y docs; árbol limpio):
+IQL y BC con `configs/prod_baja_e005.yaml` en la VM (`runs/20261217T223649Z_prod_baja_e005`, 20.000 pasos, cortes
+cada 1.000, 2 h 04 min en la L4) y el clasificador con soporte con `configs/clasificador_prod_baja_e005.yaml` en la Mac
+(`runs/20261217T221213Z_clasificador_baja_e005`). Además, `scripts/evaluar_soporte.py --corte` sobre la corrida de IQL
+(2 min 23 s en la Mac). Tablas en `outputs/results/tanda_gcp/prod_baja_e005/`, `clasificador_baja_e005*.csv` y
+`pareada_baja_e005*`.
+
+**Resultado en validación** (10 pueblos, 3 semillas; IQL y BC en su corte; diferencia contra `criterio_e0` ± IC95
+pareado por pueblo; resultado neto en ARS por pueblo en 2 años):
+
+| Política | Aciertos | Δ aciertos | Infractores distintos | Hallazgos por infractor | Δ resultado neto |
+|---|---:|---:|---:|---:|---:|
+| `azar` | 1,1 % | −8,2 ± 1,6 | 3,4 | — | — |
+| `criterio_e0` | 9,3 % | — | 21,2 | 1,37 | — |
+| `bc_greedy_sin_revisita` (corte 1.000) | 12,0 % | +2,7 ± 0,9 | 24,6 | — | — |
+| `iql_greedy_sin_revisita` (corte 1.000) | 13,3 % | +4,0 ± 0,9 | 28,0 | — | — |
+| `iql_argmax_q_sin_revisita` (corte 3.000) | 14,9 % | +5,6 ± 0,8 | 35,3 | 1,31 | +1,78 M ± 0,53 M |
+| ídem con soporte `umbral1e-16` | 15,2 % | +5,9 ± 0,8 | 36,1 | 1,31 | +1,91 M ± 0,57 M |
+| `clf_logistica_prob_sin_revisita` | 14,1 % | +4,8 ± 1,3 | 32,1 | — | — |
+| `clf_gbm_prob_sin_revisita` | 14,7 % | +5,4 ± 1,6 | 29,4 | 1,56 | — |
+| `clf_gbm_prob_umbral1e-12_sin_revisita` | 15,8 % | +6,5 ± 1,5 | 31,6 | 1,56 | — |
+| `oraculo` | 39,2 % | +29,9 ± 1,8 | 76,0 | — | — |
+
+IQL contra el GBM, pareado en los mismos pueblos:
+
+| Comparación | Δ aciertos | Δ infractores distintos | Δ resultado neto |
+|---|---:|---:|---:|
+| `iql_argmax_q_sin_revisita` − `clf_gbm_prob_sin_revisita` | +0,1 ± 1,5 | +5,9 ± 2,8 | +0,80 M ± 0,60 M |
+| `iql_argmax_q_sin_revisita` − `clf_gbm_prob_umbral1e-12_sin_revisita` | −1,0 ± 1,5 | +3,7 ± 2,6 | +0,24 M ± 0,57 M |
+| ídem, IQL con soporte `umbral1e-16` | −0,6 ± 1,5 | +4,5 ± 2,8 | +0,36 M ± 0,56 M |
+
+**Lectura.**
+- **Sí: con ≈ 25 ladrones, IQL le sigue ganando al criterio**, por +5,6 ± 0,8 puntos (de 9,3 a 14,9 %, ×1,6) y con
+  14 infractores distintos más por pueblo. En producción (5 %) la ganancia era ×1,9. La caída relativa es esperable: con
+  menos ladrones también baja el techo (oráculo 39 %, contra 97 % en producción).
+- **IQL y el GBM empatan en aciertos, pero no encuentran a los mismos ladrones.** El GBM repite infractores (1,56
+  hallazgos por infractor) y IQL reparte (1,31): IQL encuentra 3,7 a 5,9 infractores distintos más por pueblo. Una
+  hipótesis, no comprobada: el GBM aprende que un antecedente positivo predice el próximo hallazgo y vuelve a esa casa,
+  mientras IQL, con γ = 0,98, valora también lo que la visita destapa a futuro. Para una cooperativa, más infractores
+  distintos es más robo que se corta, no solo más multas.
+- **El soporte del criterio casi no le suma a IQL** (+0,3 puntos, contra +1,1 al GBM). Es lo que se espera de IQL, que
+  aprende solo con acciones del historial (regresión de expectiles dentro de la muestra): ya se queda cerca del soporte.
+- **La Q de IQL se sobreajusta con los pasos:** `iql_argmax_q_sin_revisita` llega a su máximo en el paso 3.000
+  (14,9 %) y cae a 11,5 % a los 20.000. La greedy de π queda estable (13,3–13,7 %). Por eso hay que elegir el corte.
+- **Las cifras de validación son optimistas** para los dos: el corte de IQL sale del máximo de 20 cortes y el soporte
+  del GBM del mejor de 4–5 valores, mirando los mismos 10 pueblos. Por eso se mira test.
+
+**Pre-registro para test** (se escribe antes de correrlo):
+- `configs/prod_baja_e005_congelada.yaml`: IQL reentrenado hasta su corte (3.000 pasos) y BC hasta el suyo (1.000), en
+  CPU. Política elegida: `iql_argmax_q_sin_revisita`, sin soporte (`evaluar_soporte.py` no corre en test).
+- `configs/clasificador_prod_baja_e005_congelada.yaml`: base `prob` y un valor por tipo de soporte (top_n 300, umbral
+  1e-12, alfa 0,1). Política elegida: `clf_gbm_prob_umbral1e-12_sin_revisita`.
+- Se reportan IQL contra criterio_e0, GBM contra criterio_e0 e IQL contra GBM (aciertos, infractores distintos y
+  resultado neto), en los 10 pueblos de test (semillas 910000+ de este historial). La ventaja de IQL en infractores
+  distintos se toma como confirmada solo si el IC95 no cruza el cero.
+- Los pueblos de test usan la misma semilla de casas que los de `prod_e005` (otra prevalencia, otro sorteo de robo).
+  Nada de lo que salga se usa para elegir la congelada de `prod_e005`.
