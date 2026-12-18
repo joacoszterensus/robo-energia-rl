@@ -2684,3 +2684,71 @@ python scripts/evaluar_ensamble.py --corrida-iql runs/<prod_baja_e005> --corrida
 
 **Resultado: pendiente.** Se pasa a test solo si en validación le gana a los dos motores en infractores distintos sin
 perder aciertos (IC95 pareado); en ese caso se congela y se mira test una sola vez (#62).
+
+### 2026-12-18 — Producción en validación: qué se eligió y pre-registro para test (#62, #63)
+
+**Qué se corrió** (commit `067bc35`, árbol limpio, en la VM con GPU): `configs/prod_e005_fino.yaml`
+(`runs/20261218T004135Z_prod_e005_fino`, BC, DQN e IQL hasta 20.000 pasos con cortes cada 1.000, 2 h 48 min) y
+`configs/clasificador_prod_e005.yaml` (`runs/20261217T224735Z_clasificador_prod_e005`, CPU). El clasificador repitió
+byte a byte las tablas de la tanda anterior (`outputs/results/tanda_gcp/clasificador_prod_e005/`). Además,
+`scripts/evaluar_soporte.py --corte` sobre la corrida de IQL (5 min 33 s en la Mac; reproduce el 36,03 % de la VM).
+Tablas en `outputs/results/tanda_gcp/prod_e005_fino/` y pareada en `outputs/results/pareada_prod_e005_fino*`.
+
+**Cortes** (regla de #62: primer checkpoint a ≤ 0,5 puntos del máximo): `iql_argmax_q_sin_revisita` en **4.000 pasos**
+(36,0 %; la tanda anterior, con cortes cada 5.000, lo había puesto en 5.000 con 35,9 %), `iql_greedy_sin_revisita` en
+1.000, `dqn_greedy_sin_revisita` en 2.000 y `bc_greedy_sin_revisita` en 1.000.
+
+**Resultado en validación** (10 pueblos, 3 semillas; diferencia contra `criterio_e0` ± IC95 pareado por pueblo;
+resultado neto en ARS por pueblo en 2 años):
+
+| Política | Aciertos | Δ aciertos | Infractores distintos | Hallazgos por infractor | Δ resultado neto |
+|---|---:|---:|---:|---:|---:|
+| `azar` | 5,4 % | −13,3 ± 0,7 | 16,5 | — | — |
+| `criterio_e0` | 18,7 % | — | 42,7 | 1,37 | — |
+| `bc_greedy_sin_revisita` (corte 1.000) | 23,9 % | +5,3 ± 1,2 | 47,7 | — | — |
+| `iql_greedy_sin_revisita` (corte 1.000) | 26,4 % | +7,7 ± 1,0 | 53,3 | — | — |
+| `dqn_greedy_sin_revisita` (corte 2.000) | 35,3 % | +16,6 ± 1,8 | 83,5 | 1,32 | +5,01 M ± 1,00 M |
+| `iql_argmax_q_sin_revisita` (corte 4.000) | 36,0 % | +17,3 ± 1,6 | 86,3 | 1,30 | +5,47 M ± 0,83 M |
+| ídem con soporte `umbral1e-16` | 36,5 % | +17,9 ± 1,7 | 86,8 | 1,31 | +5,76 M ± 0,81 M |
+| `clf_logistica_prob_sin_revisita` | 32,0 % | +13,3 ± 1,4 | 69,8 | 1,43 | +4,38 M ± 1,30 M |
+| `clf_gbm_prob_sin_revisita` | 37,0 % | +18,3 ± 2,3 | 75,1 | 1,54 | +5,21 M ± 1,16 M |
+| `clf_gbm_prob_umbral1e-12_sin_revisita` | 39,9 % | +21,2 ± 2,2 | 78,8 | 1,58 | +6,45 M ± 0,98 M |
+| `clf_gbm_prob_alfa0.03_sin_revisita` | 40,1 % | +21,4 ± 2,1 | 80,7 | 1,55 | +6,19 M ± 1,22 M |
+| `oraculo` | 99,9 % | +81,2 ± 0,8 | 193,7 | — | — |
+
+IQL contra el GBM, pareado en los mismos pueblos:
+
+| Comparación | Δ aciertos | Δ infractores distintos | Δ resultado neto |
+|---|---:|---:|---:|
+| `iql_argmax_q_sin_revisita` − `clf_gbm_prob_sin_revisita` | −0,9 ± 1,8 | +11,2 ± 3,7 | +0,26 M ± 0,72 M |
+| `iql_argmax_q_sin_revisita` − `clf_gbm_prob_alfa0.03_sin_revisita` | −4,1 ± 1,8 | +5,6 ± 2,9 | −0,72 M ± 0,66 M |
+| `iql_argmax_q_sin_revisita` − `clf_gbm_prob_umbral1e-12_sin_revisita` | −3,9 ± 2,0 | +7,5 ± 3,3 | −0,98 M ± 0,55 M |
+| ídem con soporte, contra `alfa0.03` | −3,5 ± 1,9 | +6,1 ± 3,2 | −0,43 M ± 0,73 M |
+
+La fila de IQL con soporte sale de `soporte_metricas.csv` de la corrida de IQL, pareada con el mismo cálculo que
+`analizar_resultados.py pareada` (que no lee ese archivo; las demás filas coinciden con su salida).
+
+**Lectura.**
+- **En producción (5 %) el GBM con soporte acierta más que IQL**: 40,1 contra 36,0 %, −4,1 ± 1,8 puntos para IQL, y
+  0,7–1,0 M menos de resultado neto por pueblo, en el borde de lo significativo. Sin soporte, el GBM e IQL empatan en
+  aciertos (−0,9 ± 1,8).
+- **IQL encuentra más infractores distintos** (+5,6 ± 2,9 contra el GBM elegido, +11,2 ± 3,7 contra el GBM sin
+  soporte). Es el mismo patrón que en baja prevalencia (#76): el GBM vuelve a los mismos infractores (1,55 hallazgos
+  por infractor) e IQL reparte (1,30).
+- **El soporte casi no le suma a IQL** (+0,5 puntos), como en #76; al GBM le suma 3,1.
+- **DQN en su corte queda cerca de IQL** (35,3 contra 36,0 %). La ventaja de IQL sobre DQN en producción es chica.
+- Las cifras de validación son optimistas para los dos: el corte sale del máximo de 20 y el soporte del mejor de 4–5
+  valores, mirando los mismos 10 pueblos. Por eso se mira test.
+
+**Pre-registro para test** (se escribe antes de correrlo):
+- `configs/prod_e005_fino_congelada.yaml`: IQL reentrenado hasta su corte (4.000 pasos), BC hasta 1.000 y DQN hasta
+  2.000, en la VM con GPU (las mismas versiones que la validación). Política elegida: `iql_argmax_q_sin_revisita`, sin
+  soporte (`evaluar_soporte.py` no corre en test).
+- `configs/clasificador_prod_e005_congelada.yaml`: base `prob` y un valor por tipo de soporte (top_n 300, umbral 1e-12,
+  alfa 0,03), en la VM. Política elegida: `clf_gbm_prob_alfa0.03_sin_revisita`.
+- Se reportan IQL contra `criterio_e0`, GBM contra `criterio_e0` e IQL contra GBM (aciertos, infractores distintos y
+  resultado neto), en los 10 pueblos de test del historial `prod_e005` (semillas 910000+). Una diferencia se toma como
+  confirmada solo si su IC95 no cruza el cero. Las dos que se ponen a prueba: el GBM acierta más que IQL e IQL
+  encuentra más infractores distintos que el GBM.
+- Nada de lo que salga de test se usa para elegir otra cosa. El ensamble de #78 se valida aparte y, si pasa, tiene su
+  propia congelada.
