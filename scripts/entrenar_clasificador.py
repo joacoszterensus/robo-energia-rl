@@ -47,7 +47,7 @@ from robo_energia.datos import Normalizador  # noqa: E402
 from robo_energia.evaluacion import (  # noqa: E402
     diferencia_pareada, evaluar_politicas, fabrica_de_pueblos, referencias, resumir, sin_estimador,
 )
-from robo_energia.historial import ConfigCriterio, CriterioActual, carpeta_de_split, splits_efectivos  # noqa: E402
+from robo_energia.historial import carpeta_de_split, criterio_sin_azar, splits_efectivos  # noqa: E402
 from robo_energia.metodos.clasificador import (  # noqa: E402
     PoliticaTopK, armar_dataset, elegir_soporte, entrenar_clasificador, entrenar_regresor, fabrica_topk,
     SOPORTES, medir_empates, variantes_de_soporte,
@@ -87,12 +87,6 @@ def indice_de_memoria(nombres: tuple[str, ...]) -> int:
     if "inspeccion_sin_hallazgo_reciente" not in nombres:
         raise ValueError("El historial no tiene la memoria de inspección; la variante sin revisita no aplica.")
     return nombres.index("inspeccion_sin_hallazgo_reciente")
-
-
-def criterio_sin_azar(manifiesto: dict) -> CriterioActual:
-    """El criterio del historial con ε = 0 (#63): π del soporte, recalculada en vivo con lo que ve la cooperativa."""
-    config = replace(ConfigCriterio(**manifiesto["criterio"]), epsilon=0.0)
-    return CriterioActual(tuple(manifiesto["features"]), config, None)  # sin rng: solo se usan probabilidades
 
 
 def guardar_politicas(

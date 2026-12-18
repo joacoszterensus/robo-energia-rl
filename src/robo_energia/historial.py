@@ -14,7 +14,7 @@ elegidas. La verdad del pueblo (quién roba) no se guarda.
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from itertools import product
 from pathlib import Path
 from typing import Any
@@ -165,6 +165,12 @@ class CriterioActual:
             casa = int(self._rng.choice(softmax.size, p=softmax))
         self.ultima_prob = float(probabilidades[casa])
         return casa
+
+
+def criterio_sin_azar(manifiesto: Mapping[str, Any]) -> CriterioActual:
+    """El criterio del historial con ε = 0, para recalcular la propensión en vivo (#63)."""
+    config = replace(ConfigCriterio(**manifiesto["criterio"]), epsilon=0.0)
+    return CriterioActual(tuple(manifiesto["features"]), config, None)  # solo se usan las probabilidades
 
 
 PERCENTIL_BALANCE = 90

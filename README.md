@@ -411,6 +411,13 @@ python scripts/analizar_resultados.py pareada runs/<prod_e005> runs/<clasificado
 `--corte` toma IQL en el corte elegido en validación y `--todos-los-clasificadores` incluye las variantes sin la
 regla de no revisitar; la tabla pareada agrega el resultado neto.
 
+Para BC, DQN e IQL, `python scripts/evaluar_soporte.py --corrida runs/<prod_e005> --corte --trabajos 3` evalúa
+sin reentrenar en los mismos pueblos de validación. `--corte` evalúa cada modo (greedy, argmax_q) en el corte de
+su política base sin revisita y, sin él,
+se usan los modelos finales. La grilla se puede pisar con `--top-n`, `--umbral` y `--alfa` (solo para logits).
+Deja `soporte_{metricas,resumen,validacion}.csv` en la corrida. Con `--copia` publica el resumen como
+`outputs/results/soporte_<corrida>.csv`, junto con el detalle y la selección por familia.
+
 En test, la config congelada lleva un solo valor por tipo (el elegido en validación; con más de uno, el script corta).
 Si los ganadores difieren entre modelos o bases, se arma una congelada por modelo o por base, y en test se reporta
 solo la fila de cada familia que figura en `soporte_validacion.csv`. Ojo con los empates de `top_n`: en las primeras

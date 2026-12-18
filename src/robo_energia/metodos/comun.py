@@ -62,6 +62,12 @@ class PoliticaGreedy:
         puntajes = puntajes.masked_fill(~mascara, -torch.inf)[0].cpu().numpy()
         return elegir_maximo(puntajes, self._rng)
 
+    @torch.no_grad()
+    def puntajes_crudos(self, obs: Observacion) -> np.ndarray:
+        """Puntajes antes de enmascarar, para aplicar reglas de evaluación sobre las casas."""
+        casas, visitas, _ = a_tensores(obs, self._dispositivo)
+        return self._puntajes(casas, visitas)[0].cpu().numpy()
+
 
 class PoliticaMuestreada:
     """Sortea la casa con π(·|s) = softmax(logits / T) sobre las disponibles, con un rng propio.
