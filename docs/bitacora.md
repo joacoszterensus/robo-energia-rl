@@ -2338,3 +2338,72 @@ como "fraud: 1, not fraud: 0": no dice si 0 es "inspeccionado sin fraude" o "no 
 notas del lector en la visita ("if the counter shows something wrong, the agent gives a bad score") y puede filtrar la
 etiqueta. Con eso no sirve para un producto ni para medir acierto de inspecciones: se cierra esta parte. Para usarlo
 en investigación habría que pedir permiso a Zindi y a STEG.
+
+### 2026-12-17 — Evaluar antes de desplegar: propensión estimada y OPE (#47, parte 1)
+
+**Método.** Para cada historial de producción (ε = 0, 0,05 y 0,20), se ajustó el logit condicional por máxima
+verosimilitud en las 12.480 visitas de los 40 pueblos de ajuste. Cada decisión usa el conjunto de casas que
+quedaba disponible esa semana. La variante con todo incorpora también las dos señales recortadas del criterio
+(caída de consumo y balance disponible). Con ε conocido, es la cota optimista. El segundo ajuste oculta las
+tres columnas de denuncias con ε conocido. El tercero usa todas las señales y ajusta ε en la mezcla con uniforme.
+Se compararon contra la propensión registrada de la casa elegida en las 3.120 visitas de validación.
+
+IPS y DR estiman acierto por decisión. DR usa una logística de hallazgo ajustada también en los 40 pueblos de
+ajuste. Se recortaron los pesos π/μ en 20 y se midió la masa de π por encima de μ = 0,00005. Se marcó «no sé»
+cuando la cobertura media quedó debajo de 90 % o el tamaño efectivo con pesos recortados quedó debajo de 100.
+Estos cortes son diagnósticos fijados para el barrido. El comparador en vivo usa los mismos 10 pueblos de
+validación (1040–1049), con el criterio ε = 0 a T = 0,05 y a T = 0,10, GBM a T = 0,02, 0,05 y 0,10,
+logística a T = 0,05 y mezclas del criterio con GBM T = 0,05 al 25 %, 50 % y 75 %. Se incluyeron los límites
+top-k, con desempate por índice. GBM y logística conservan la regla sin revisita y se promedian sobre las tres
+semillas guardadas de `20261217T224627Z_datos46_base` (#46).
+
+**Propensión.** El ε ajustado fue prácticamente 0, 0,0526 y 0,1943, respectivamente. Con todas las señales,
+el error relativo absoluto medio de la propensión elegida fue 2,12 %, 1,83 % y 1,55 %. Al sacar las denuncias
+subió a 86,06 %, 50,33 % y 45,72 %. En e005, el log-loss pasó de 2,182 con la propensión verdadera a 2,183
+con todas las señales y 5,024 sin denuncias. El ε libre dio 2,183.
+
+**OPE.** Con propensión verdadera, 9 de las 12 políticas quedaron en «no sé» tanto en e000 como en e005,
+y 4 en e020. La tabla muestra el acierto en vivo, el error de DR (estimado menos acierto en vivo) y su
+margen IC95 pareado por pueblo. El asterisco marca «no sé».
+
+| Política | Acierto en vivo | Error DR e000 (pp) | Error DR e005 (pp) | Error DR e020 (pp) |
+|---|---:|---:|---:|---:|
+| Criterio ε = 0 | 18,69 % | +0,14 ± 0,30 | +0,90 ± 1,01 | +1,54 ± 1,24 |
+| Mezcla 50 % GBM | 31,06 % | −4,63 ± 2,34* | −1,69 ± 6,23* | −5,46 ± 2,21 |
+| GBM T = 0,02 | 36,87 % | −3,73 ± 4,34* | −1,74 ± 6,69* | −7,79 ± 3,60* |
+| GBM top-k | 36,83 % | −3,98 ± 3,57* | −3,38 ± 4,10* | −8,97 ± 4,86* |
+
+El GBM top-k cubrió 38,2 %, 42,1 % y 100,0 % de su masa. En e020 el piso uniforme cubre todas las casas
+con el umbral elegido, pero el GBM top-k tuvo un tamaño efectivo de 22 entre 3.120 visitas. Con e005,
+el logit sin denuncias dio un error de −11,38 puntos incluso para el criterio ε = 0. En e020 la mezcla
+50:50 pasó los cortes de cobertura y tamaño efectivo, con un error DR de −5,46 puntos. La tabla completa
+incluye ambos estimadores y las cuatro propensiones en [el CSV](../outputs/results/ope_franja.csv)
+y [el informe](../outputs/results/ope_franja.md).
+
+**Piloto.** Para la mezcla 50:50 contra el criterio ε = 0, se usó la varianza por decisión de la diferencia
+pareada de DR con propensión verdadera y sin recorte. Para un margen IC95 de 5 puntos, la cuenta
+`techo(1,96² × varianza / 0,05²)` dio 105.658 visitas de propensión conocida en e005 (≈ 5.283 uniformes)
+y 1.430.895 en e020 (≈ 286.179 uniformes). La cuenta supone visitas independientes y describe precisión,
+sin fijar potencia. Una sola decisión aportó el 86,3 % de la suma de cuadrados de e005 y el 93,1 % de e020.
+Los tamaños quedaron dominados por visitas de peso extremo y son inestables como presupuesto de piloto.
+En validación de e005, el azar acertó 5,42 % y el criterio 18,59 %. Mandar **1 de cada 20
+visitas al azar te cuesta 0,66 hallazgos esperados cada 100 visitas**, valuando cada reemplazo con esa
+diferencia de acierto. Con 1 de cada 5, cuesta 2,63 hallazgos cada 100 visitas.
+
+**Riesgos.** La aproximación de bandido ignora cómo elegir otras casas cambia las fotos, las visitas que
+quedan en la semana y los hallazgos futuros. El recorte reduce la influencia de los pesos grandes a costa
+de sesgo. Las propensiones estimadas pueden aparentar superposición donde el criterio casi nunca visitó.
+El arXiv 2608.12489 que menciona el issue no se revisó.
+
+**Lectura para el piloto.**
+- Con su propio historial, una cooperativa **no puede validar** un top-k antes de usarlo: el GBM queda en «no sé» o
+  con un DR 4–9 puntos por debajo de la verdad, aun con la propensión verdadera. La comparación tiene que ser en vivo:
+  semanas o zonas sorteadas entre la lista nueva y el criterio, con hallazgos cada 100 visitas como métrica.
+- Desde el primer día del piloto hay que **registrar con qué probabilidad se eligió cada visita** (o sortear una
+  franja): sin denuncias en el registro la propensión estimada se equivoca 46–86 %, porque el criterio las usa.
+- La franja al azar sale barata: 1 de cada 20 visitas cuesta 0,66 hallazgos cada 100. Sirve para reentrenar sin
+  degradarse (parte 2, pendiente) más que para la OPE.
+
+**Reproducción.** `PYTHONPATH=src python scripts/generar_historial.py --config configs/historial_produccion.yaml
+--variantes prod_e000 prod_e005 prod_e020` y `python scripts/ope_franja.py` (144 filas, ≈ 4 min con un hilo). Los
+50 pueblos de e005 regenerados coincidieron byte por byte con los de #46.
