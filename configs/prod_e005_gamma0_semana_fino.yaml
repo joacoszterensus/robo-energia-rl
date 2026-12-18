@@ -1,0 +1,42 @@
+# #43: γ = 0 solo entre semanas (lo que queda de la semana cuenta sin descuento), como prod_e005_gamma0_semana pero
+# con 20.000 pasos y cortes cada 1.000, para la pareada contra γ = 0,98 (prod_e005_fino) y γ = 0
+# (prod_e005_gamma0_fino) en los mismos pueblos. Se evalúa solo en validación.
+nombre: prod_e005_gamma0_semana_fino
+historial: data/processed/historial/prod_e005
+congelada: false      # la congelada para test se escribe después de mirar validación (README, protocolo de #62)
+pueblos_validacion: 10
+recompensa: simple
+semillas: [0, 1, 2]
+dispositivo: cuda      # la tanda corre en la máquina con GPU; en la Mac se prueba con --dispositivo cpu
+hilos: 2
+trabajos: 3
+entrenamiento:
+  pasos: 20000           # #61: en prod_e005 el corte cayó en 5.000 (el primero) y a 100.000 estaban peor
+  tam_lote: 64
+  cada: 500
+  cada_checkpoint: 1000  # 20 cortes; se evalúan en validación y se elige con `corte`
+  corte: {metrica: aciertos_pct, tolerancia: 0.5}   # primer paso a ≤ 0,5 puntos del máximo de la curva
+  truncar_final: true    # #59: en producción no hay final
+  gamma_entre_semanas: 0.0   # γ del último paso de cada semana (null = el del historial, 0,98)
+  gamma_dentro_semana: null  # null = el del historial (1)
+normalizacion:         # las 14 features del pueblo de producción (tipos de TIPOS_PUEBLO)
+  consumo_facturado_kwh: log_z
+  consumo_facturado_promedio_transformador_kwh: log_z
+  visitada_esta_semana: identidad
+  denuncia_semana: identidad
+  antecedente_positivo: identidad
+  tasa_hallazgos_zona: z
+  balance_transformador_kwh: z
+  balance_disponible: identidad
+  inspeccion_sin_hallazgo_reciente: identidad
+  cambio_consumo_propio: log_z
+  denuncias_4_semanas: identidad
+  denuncias_12_semanas: identidad
+  anios_desde_hallazgo: identidad
+  inspecciones_previas: identidad
+metodos:
+  iql: {tipo: iql, tau: 0.7, beta: 10.0}
+evaluacion:
+  modos: [greedy, muestreada]
+  pueblos_test: null
+  sin_revisita: true   # #62: si se usa la regla de no revisitar se elige en validación ⇒ se evalúan las dos

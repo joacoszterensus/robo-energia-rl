@@ -23,7 +23,7 @@ Sale de ≈ 40 ms por paso para IQL y ≈ 20 ms por paso para BC y DQN, en una G
 | `prod_e005_gamma0` | ≈ 3,5 |
 | `prod_e005_gamma0_semana` | ≈ 1,9 |
 | **Total** | **≈ 23 (rango 16 a 34)** |
-| `prod_e005_tasa_objetivo` (opcional) | ≈ 7 |
+| `prod_e005_tasa_objetivo_fino` (opcional, 20.000 pasos) | ≈ 2 |
 | Clasificador con soporte, las tres en paralelo (#63), después de la tanda | ≈ 2 (CPU) |
 
 ## 0. Requisitos
@@ -179,7 +179,7 @@ bash scripts/tanda.sh 2>&1 | tee -a runs/tanda/tanda.log
 - Si se cortó solo la evaluación (hay `modelos/` completos pero no `corte_validacion.csv`):
   `python scripts/entrenar_pueblo.py --reevaluar runs/<corrida> --sin-copia`; esto también rehace la curva de
   validación. Después, `echo runs/<corrida> > runs/tanda/<nombre>.hecho` a mano.
-- La opcional se lanza aparte: `bash scripts/tanda.sh configs/prod_e005_tasa_objetivo.yaml`.
+- La opcional se lanza aparte: `bash scripts/tanda.sh configs/prod_e005_tasa_objetivo_fino.yaml`.
 
 ## 9. Traer los resultados a la Mac
 

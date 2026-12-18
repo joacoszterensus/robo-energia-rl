@@ -1,6 +1,7 @@
-# #61 (opcional en la tanda): igual que prod_e005 con la red objetivo de IQL más rápida (tasa 0,01 y 0,05), para
-# que la Q propague el valor antes. Se evalúa en validación.
-nombre: prod_e005_tasa_objetivo
+# #43: γ = 0 en todos los pasos con el segundo β (30), como iql_b30 de prod_e005_gamma0: con γ = 0 la ventaja
+# cambia de escala y β = 10 recorta distinto. prod_e005_gamma0_fino tiene β = 10. La Q no depende de β, así que
+# solo cambian las políticas de π (greedy y muestreada). 20.000 pasos y cortes cada 1.000. Solo validación.
+nombre: prod_e005_gamma0_b30_fino
 historial: data/processed/historial/prod_e005
 congelada: false      # la congelada para test se escribe después de mirar validación (README, protocolo de #62)
 pueblos_validacion: 10
@@ -10,15 +11,14 @@ dispositivo: cuda      # la tanda corre en la máquina con GPU; en la Mac se pru
 hilos: 2
 trabajos: 3
 entrenamiento:
-  pasos: 100000          # #61: a 10.000 la Q seguía subiendo; horizonte ≈ 150 pasos con γ = 0,98 por semana
-                         # y truncar_final, red objetivo con tasa 0,005 ⇒ ≈ 200 pasos por salto
+  pasos: 20000           # #61: en prod_e005 el corte cayó en 5.000 (el primero) y a 100.000 estaban peor
   tam_lote: 64
   cada: 500
-  cada_checkpoint: 5000  # 20 cortes; se evalúan en validación y se elige con `corte`
+  cada_checkpoint: 1000  # 20 cortes; se evalúan en validación y se elige con `corte`
   corte: {metrica: aciertos_pct, tolerancia: 0.5}   # primer paso a ≤ 0,5 puntos del máximo de la curva
   truncar_final: true    # #59: en producción no hay final
-  gamma_entre_semanas: null   # null = el del historial (0,98)
-  gamma_dentro_semana: null   # null = el del historial (1)
+  gamma_entre_semanas: 0.0   # γ del último paso de cada semana (null = el del historial, 0,98)
+  gamma_dentro_semana: 0.0   # γ de los demás pasos (null = el del historial, 1)
 normalizacion:         # las 14 features del pueblo de producción (tipos de TIPOS_PUEBLO)
   consumo_facturado_kwh: log_z
   consumo_facturado_promedio_transformador_kwh: log_z
@@ -35,8 +35,7 @@ normalizacion:         # las 14 features del pueblo de producción (tipos de TIP
   anios_desde_hallazgo: identidad
   inspecciones_previas: identidad
 metodos:
-  iql_to01: {tipo: iql, tau: 0.7, beta: 10.0, tasa_objetivo: 0.01}
-  iql_to05: {tipo: iql, tau: 0.7, beta: 10.0, tasa_objetivo: 0.05}
+  iql_b30: {tipo: iql, tau: 0.7, beta: 30.0}
 evaluacion:
   modos: [greedy, muestreada]
   pueblos_test: null
