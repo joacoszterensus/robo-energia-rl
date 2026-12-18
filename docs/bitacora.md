@@ -2666,3 +2666,21 @@ dos cosas para hacer: (1) probar el **ensamble de IQL y el GBM**, porque los dos
 infractores; y (2) diseñar el piloto **contra el modelo vigente, en la misma zona y período**, porque en Montevideo el
 modelo nuevo perdió en campo pese a ganar offline. El preentrenamiento autosupervisado (ICPRAM) queda fuera: necesita
 lecturas cada 15 minutos, empata con el modelo supervisado y pide GPU A100.
+
+### 2026-12-18 — Ensamble de IQL y el GBM por promedio de rangos (#78): método
+
+En cada paso, IQL (`argmax_q`) y el GBM (`prob`) puntúan las casas disponibles. Cada puntaje pasa a rango en [0, 1]
+(el mejor = 1; los empates comparten el rango medio), se promedian con peso fijo 0,5 y se elige el máximo; los empates
+del promedio los gana el menor índice. Se aplica la regla sin revisita como a los demás. El peso no se busca en validación.
+Sin reentrenar: se empareja la semilla `s` de IQL (checkpoint del corte de `corte_validacion.csv`, o `--paso`) con
+`gbm_s{s}.joblib`. Se reportan aciertos, infractores distintos, hallazgos por infractor y resultado neto del ensamble,
+de IQL solo, del GBM solo y de `criterio_e0` en los mismos pueblos, con diferencias pareadas ± IC95. Si el GBM elegido
+lleva soporte, el ensamble puntúa con su `prob` sin filtrar. En test el script exige `--config` congelada.
+
+```
+python scripts/evaluar_ensamble.py --corrida-iql runs/<prod_e005_fino> --corrida-gbm runs/<clasificador_prod_e005> --copia
+python scripts/evaluar_ensamble.py --corrida-iql runs/<prod_baja_e005> --corrida-gbm runs/<clasificador_baja_e005> --copia
+```
+
+**Resultado: pendiente.** Se pasa a test solo si en validación le gana a los dos motores en infractores distintos sin
+perder aciertos (IC95 pareado); en ese caso se congela y se mira test una sola vez (#62).
