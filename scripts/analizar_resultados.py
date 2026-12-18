@@ -161,7 +161,7 @@ def figura_curvas(corrida: dict, destino: Path) -> None:
     if ent is None:
         return
     metricas = []
-    for metrica in ("perdida_pi", "perdida_q", "perdida_v", "q_medio"):
+    for metrica in ("perdida_pi", "perdida_q", "perdida_v", "q_medio", "v_medio", "frac_peso_recortado"):
         if metrica in ent and ent[metrica].notna().any():
             metricas.append(metrica)
     if not metricas:
