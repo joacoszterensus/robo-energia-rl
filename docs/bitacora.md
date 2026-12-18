@@ -2464,8 +2464,8 @@ IQL contra el GBM, pareado en los mismos pueblos:
 
 **Lectura.**
 - **Sí: con ≈ 25 ladrones, IQL le sigue ganando al criterio**, por +5,6 ± 0,8 puntos (de 9,3 a 14,9 %, ×1,6) y con
-  14 infractores distintos más por pueblo. En producción (5 %) la ganancia era ×1,9. La caída relativa es esperable: con
-  menos ladrones también baja el techo (oráculo 39 %, contra 97 % en producción).
+  14 infractores distintos más por pueblo. En producción (5 %) la ganancia era ×1,9 (18,7 → 35,9 %). La caída relativa es esperable: con
+  menos ladrones también baja el techo (oráculo 39 %, contra 99,9 % en producción).
 - **IQL y el GBM empatan en aciertos, pero no encuentran a los mismos ladrones.** El GBM repite infractores (1,56
   hallazgos por infractor) y IQL reparte (1,31): IQL encuentra 3,7 a 5,9 infractores distintos más por pueblo. Una
   hipótesis, no comprobada: el GBM aprende que un antecedente positivo predice el próximo hallazgo y vuelve a esa casa,
