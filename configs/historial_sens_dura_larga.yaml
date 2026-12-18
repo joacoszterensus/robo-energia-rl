@@ -1,0 +1,34 @@
+# #81: robos que duran 6 años en promedio. Igual que historial_produccion.yaml salvo la duración media del robo (μ) y λ, que se
+# recalibra con la regla de #57 para que la prevalencia siga en 5 % y cambie solo la duración.
+#   python scripts/generar_historial.py --config configs/historial_sens_dura_larga.yaml --calibrar-entrada
+#   python scripts/generar_historial.py --config configs/historial_sens_dura_larga.yaml
+pueblo_base: configs/pueblo_produccion.yaml
+pueblo_overrides:
+  anios: 2
+  tasa_salida_ladrones: 0.0032051  # μ = 1/312 por semana
+  tasa_entrada_ladrones: 0.00037  # PROVISORIO hasta correr --calibrar-entrada
+fuente_consumos: sintetica
+grupo_hogares: null
+semillas:
+  criterio: 7
+  entrenamiento: {inicio: 1000, n: 50}   # ajuste 1000–1039, validación 1040–1049 (splits_efectivos)
+  test: {inicio: 910000, n: 10}          # este barrido no lo evalúa (#62)
+criterio:            # el de historial.yaml (calibrado en #7) más la caída y el balance (#58)
+  peso_denuncia: 2.0
+  peso_antecedente: 1.0
+  peso_zona: 0.1
+  peso_memoria: 2.0
+  temperatura: 0.05
+  peso_caida: 0.5      # calibrado en #58 (runs/20261214T202424Z_calibracion_criterio: media 19,3 %, 100 % de los pueblos en rango)
+  peso_balance: 0.5    # calibrado en #58 (misma corrida)
+  escala_balance_kwh: 200.0  # SUPUESTO fijado antes de calibrar: ≈ 2 ladrones medios por transformador
+variantes:
+  sens_dura_larga: {epsilon: 0.05}
+calibracion_entrada:
+  # La regla de #57 sin cambios. Sin hallazgos, λ = μ·p/(1 − p) ≈ 0,00017; los hallazgos piden algo más.
+  variante: sens_dura_larga
+  objetivo: 5.0      # % de casas que roban
+  tolerancia: 1.0    # puntos
+  salida: calibracion_entrada_sens_dura_larga
+  tasas: [0.0001, 0.00015, 0.0002, 0.00025, 0.0003, 0.00035, 0.0004, 0.00045, 0.0005,
+          0.00055, 0.0006, 0.00065, 0.0007]

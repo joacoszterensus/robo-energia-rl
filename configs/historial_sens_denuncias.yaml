@@ -1,0 +1,25 @@
+# #81: historiales con los niveles de denuncias de `barrido_denuncias` (historial_produccion.yaml, #58). Lo demás es
+# igual a producción, con el mismo criterio y la misma λ, sin recalibrar: cambia solo cuántas denuncias hay.
+#   python scripts/generar_historial.py --config configs/historial_sens_denuncias.yaml
+pueblo_base: configs/pueblo_produccion.yaml
+pueblo_overrides:
+  anios: 2
+fuente_consumos: sintetica
+grupo_hogares: null
+semillas:
+  criterio: 7
+  entrenamiento: {inicio: 1000, n: 50}   # ajuste 1000–1039, validación 1040–1049 (splits_efectivos)
+  test: {inicio: 910000, n: 10}          # este barrido no lo evalúa (#62)
+criterio:            # el de historial.yaml (calibrado en #7) más la caída y el balance (#58)
+  peso_denuncia: 2.0
+  peso_antecedente: 1.0
+  peso_zona: 0.1
+  peso_memoria: 2.0
+  temperatura: 0.05
+  peso_caida: 0.5      # calibrado en #58 (runs/20261214T202424Z_calibracion_criterio: media 19,3 %, 100 % de los pueblos en rango)
+  peso_balance: 0.5    # calibrado en #58 (misma corrida)
+  escala_balance_kwh: 200.0  # SUPUESTO fijado antes de calibrar: ≈ 2 ladrones medios por transformador
+variantes:
+  sens_den_actual: {epsilon: 0.05, pueblo: {prob_denuncia_conexion_directa: 0.30, prob_denuncia_medidor: 0.30, prob_denuncia_sin_robo: 0.05}}
+  sens_den_media: {epsilon: 0.05, pueblo: {prob_denuncia_conexion_directa: 0.036, prob_denuncia_medidor: 0.0036, prob_denuncia_sin_robo: 0.0014}}
+  sens_den_nula: {epsilon: 0.05, pueblo: {prob_denuncia_conexion_directa: 0.0, prob_denuncia_medidor: 0.0, prob_denuncia_sin_robo: 0.0}}
