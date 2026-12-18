@@ -3062,3 +3062,54 @@ kWh, −5,58 ± 0,85 (99,0); 400 kWh, −0,81 ± 0,53 (55,2); 800 kWh, +0,06 ± 
 **Reproducción.** `python scripts/cuadrillas.py` usa por defecto los modelos de `../elec-datos/runs/20261217T224627Z_datos46_base`
 (logística y GBM) y `runs/vm/20261218T160439Z_prod_e005_gamma0_fino_congelada` (IQL). Las dos carpetas están fuera de git
 y solo en la Mac donde se corrió; sin ellas hay que pasar `--modelos` y `--modelos-iql` (o `--sin-iql`).
+
+### 2026-12-18 — Qué datos necesita una cooperativa: IQL en los nueve brazos (#46)
+
+**Qué se corrió.** `configs/datos46_iql_<brazo>.yaml` (nueve configs), en la VM con GPU, commit `6d25573` con el árbol
+limpio, 2 h 29 min en total (`runs/20261218T160436Z_datos46_iql_base` a `runs/20261218T182024Z_datos46_iql_balance_degradado`).
+Son `prod_e005_fino` con solo IQL, **4.000 pasos fijos** (el corte de producción elegido en validación, #62) y la
+misma máscara, tamaño o historial que el brazo del clasificador del 17/12. Se reporta `iql_argmax_q_sin_revisita`, la
+política elegida en validación. El issue pedía la muestreada, pero en validación quedó 11 puntos abajo. Las referencias
+(criterio, criterio sin azar, azar, oráculo) son idénticas pueblo por pueblo entre cada brazo de IQL y su brazo del
+clasificador. El clasificador corrió en la Mac, con commit `2798b98`. `scripts/valor_datos.py` une los dos y las filas
+del clasificador no cambian. Tablas: `outputs/results/valor_datos.csv` (los 18 brazos, contra el criterio y contra la
+base) y `outputs/results/valor_datos_iql_pareada.csv` (IQL contra el GBM, la logística y el criterio sin azar).
+
+**Resultado.** Aciertos y diferencia contra el criterio del mismo brazo. En las dos últimas columnas, IQL menos el GBM
+`prob` sin revisita, pareado por pueblo.
+
+| Brazo | Criterio | GBM | Logística | IQL | Δ IQL vs. criterio | IQL − GBM, aciertos | IQL − GBM, infractores distintos |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Base (todo, 40 pueblos) | 18,6 | 37,0 | 32,1 | 36,0 | +17,4 ± 2,1 | −0,9 ± 1,8 | +11,2 ± 3,7 |
+| Sin denuncias | 18,6 | 31,4 | 27,1 | **33,7** | +15,1 ± 2,4 | **+2,3 ± 1,4** | +14,1 ± 3,1 |
+| Sin balance | 18,6 | 32,8 | 32,8 | 32,0 | +13,4 ± 2,0 | −0,9 ± 2,2 | +10,7 ± 3,4 |
+| Sin las dos | 18,6 | 29,3 | 26,1 | **30,8** | +12,2 ± 2,3 | **+1,5 ± 1,3** | +14,4 ± 2,0 |
+| 1 pueblo (312 inspecciones) | 18,6 | 21,3 | **23,4** | 16,0 | **−2,6 ± 1,6** | −5,3 ± 2,2 | −4,2 ± 4,2 |
+| 3 pueblos (936) | 18,6 | **30,7** | 24,6 | 22,3 | +3,7 ± 1,6 | −8,4 ± 1,4 | −6,3 ± 2,6 |
+| 10 pueblos (3.120) | 18,6 | 34,0 | 29,1 | 32,2 | +13,6 ± 1,7 | −1,8 ± 1,7 | +8,2 ± 2,2 |
+| 25 pueblos (7.800) | 18,6 | 36,1 | 31,1 | 34,7 | +16,2 ± 2,1 | −1,4 ± 1,5 | +9,5 ± 3,4 |
+| Balance degradado | 16,2 | 32,8 | 33,3 | 32,5 | +16,4 ± 2,0 | −0,3 ± 1,5 | +9,5 ± 2,7 |
+
+**Con qué datos gana cada uno** (lo que pedía el "Terminado cuando"):
+- **IQL sigue por encima del criterio con cualquier combinación de denuncias y balance** y desde ≈ 900 inspecciones
+  de historial. Sin denuncias es el que menos pierde: −2,3 ± 1,0 contra su base, contra −5,5 del GBM y −5,0 de la
+  logística. Sin denuncias, solas o junto con el balance, le gana al GBM en aciertos (+2,3 ± 1,4 y +1,5 ± 1,3). Con
+  ≥ 3.000 inspecciones encuentra entre 8 y 14 infractores distintos más que el GBM en todos los brazos.
+- **Con poco historial gana la logística.** Con 312 inspecciones, solo la logística queda claramente arriba del
+  criterio (+4,8 ± 1,8). El GBM queda apenas arriba e IQL queda **debajo** (−2,6 ± 1,6, y −2,7 ± 1,0 contra el
+  criterio sin azar). Con ≈ 900, el GBM le saca 8,4 puntos a IQL. IQL alcanza al GBM recién desde ≈ 3.000
+  inspecciones (−1,8 ± 1,7).
+- **No hay brazo en el que no gane ninguno:** en todos, al menos un modelo queda arriba del criterio.
+- **El balance degradado** le cuesta a IQL −3,5 ± 1,2 contra su base y lo deja empatado con el GBM.
+
+**Para la tabla de qué pedirle a la cooperativa** (17/12): con IQL, la denuncia vale +2,3 puntos y el balance +4,1. El
+historial pesa más con IQL que con el clasificador: para usar IQL hacen falta ≥ 3.000 inspecciones con resultado. Con
+menos, arrancar con la logística o el GBM.
+
+**Riesgos y desvíos.**
+- Validación, no test. Lo de IQL contra el GBM no estaba pre-registrado: no cuenta como confirmado.
+- Los 4.000 pasos fijos son el corte de la base. Con 1 o 3 pueblos, IQL ve 312 o 936 decisiones y probablemente
+  sobreajusta en esa cantidad de pasos. No se verificó: las corridas guardan solo el último checkpoint, y elegir el
+  corte por brazo mirando validación cambiaría el protocolo.
+- IQL corrió en la VM y el clasificador en la Mac. Las referencias coinciden pueblo por pueblo, pero los modelos no
+  son comparables bit a bit entre máquinas (#64).
