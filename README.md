@@ -418,6 +418,9 @@ se usan los modelos finales. La grilla se puede pisar con `--top-n`, `--umbral` 
 Deja `soporte_{metricas,resumen,validacion}.csv` en la corrida. Con `--copia` publica el resumen como
 `outputs/results/soporte_<corrida>.csv`, junto con el detalle y la selección por familia.
 
+Ensamble (#78): `python scripts/evaluar_ensamble.py --corrida-iql runs/<prod_e005> --corrida-gbm runs/<clasificador_prod_e005> --copia`
+promedia con peso 0,5 los rangos de IQL (`argmax_q`) y del GBM (`prob`) y lo compara pareado contra cada motor y `criterio_e0`, sin reentrenar.
+
 En test, la config congelada lleva un solo valor por tipo (el elegido en validación; con más de uno, el script corta).
 Si los ganadores difieren entre modelos o bases, se arma una congelada por modelo o por base, y en test se reporta
 solo la fila de cada familia que figura en `soporte_validacion.csv`. Ojo con los empates de `top_n`: en las primeras
